@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 import { Card, CardHeader, CardContent, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { X, Plus, ChevronUp, ChevronDown, Save, Settings, ChevronRight, Cpu, HardDrive, Filter, Sliders, Crosshair } from "lucide-react";
 import { useEnsemblePivConfig } from "@/hooks/useEnsemblePivConfig";
-import { mergeUpdatedSections, useConfigUpdate } from "@/hooks/useConfigUpdate";
+import { useConfigUpdate, type UpdateConfigValue } from "@/hooks/useConfigUpdate";
+import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { useFftSizes } from "@/hooks/useFftSizes";
 import { WindowSizeSelect } from "./WindowSizeSelect";
 import ImagePairViewer from "@/components/viewer/ImagePairViewer";
@@ -17,17 +18,23 @@ import OutlierDetectionSettings from "@/components/shared/OutlierDetectionSettin
 import InfillingSettings from "@/components/shared/InfillingSettings";
 import PerformanceSettings from "@/components/shared/PerformanceSettings";
 import GainNormalisationToggle from "@/components/shared/GainNormalisationToggle";
-import CameraSelector from "@/components/shared/CameraSelector";
-import { useNumericInput } from "@/hooks/useNumericInput";
+import CameraSelectionSummary from "@/components/shared/CameraSelectionSummary";
+import { useNumberField } from "@/hooks/useNumberField";
+import { WHOLE_NUMBER } from "@/lib/numberField";
+import { FieldError, NumberInput } from "@/components/shared/NumberField";
+import { cn } from "@/lib/utils";
 
 interface EnsemblePIVProps {
   config: any;
   updateConfig: (path: string[], value: any) => void;
+  /** Open the Setup tab, where the cameras to process are chosen. */
+  onGoToSetup: () => void;
 }
 
-export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) {
+export default function EnsemblePIV({ config, updateConfig, onGoToSetup }: EnsemblePIVProps) {
   const {
     passes,
+    fieldErrors,
     addPass,
     removePass,
     movePass,
@@ -49,10 +56,6 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
   // Valid FFT window sizes (served by backend; codelet engine only supports these)
   const { sizes: fftSizes, singleModeSizes, singleModeError } = useFftSizes();
 
-  // Camera selection state
-  const cameraCount = config?.paths?.camera_count || 1;
-  const [selectedCameras, setSelectedCameras] = useState<number[]>([]);
-
   // Collapsible sections state
   const [performanceOpen, setPerformanceOpen] = useState(false);
   const [outlierOpen, setOutlierOpen] = useState(false);
@@ -61,51 +64,8 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
   const [predictorSettingsOpen, setPredictorSettingsOpen] = useState(false);
   const [correlationFittingOpen, setCorrelationFittingOpen] = useState(false);
 
-  // Helper function to save camera selection to backend
-  const saveCameraSelection = useCallback(async (cameras: number[]) => {
-    const payload = {
-      paths: {
-        camera_numbers: cameras
-      }
-    };
-
-    const result = await updateConfigBackend(payload);
-
-    if (result.success && result.data?.updated) {
-      // The response carries the pair status too: a camera change can re-pair the run.
-      mergeUpdatedSections(result.data.updated, config, updateConfig);
-    } else if (result.error) {
-      console.error('Failed to save camera selection:', result.error);
-    }
-  }, [updateConfigBackend, updateConfig, config]);
-
-  useEffect(() => {
-    // Sync selected cameras state with config
-    const currentCameras = config?.paths?.camera_numbers || [];
-
-    if (currentCameras.length > 0) {
-      // Filter out invalid camera numbers
-      const validCameras = currentCameras.filter((c: number) => c >= 1 && c <= cameraCount);
-
-      if (validCameras.length > 0) {
-        setSelectedCameras(validCameras);
-      } else {
-        // If no valid cameras, default to camera 1
-        setSelectedCameras([1]);
-      }
-    } else {
-      // If camera_numbers is empty, default to camera 1
-      setSelectedCameras([1]);
-    }
-  }, [config?.paths?.camera_numbers, cameraCount]);
-
-  const handleCameraSelectionChange = useCallback(async (cameras: number[]) => {
-    setSelectedCameras(cameras);
-    await saveCameraSelection(cameras);
-  }, [saveCameraSelection]);
-
   // Helper function to update config - memoized to prevent re-renders
-  const updateConfigValue = useCallback(async (path: string[], value: any) => {
+  const updateConfigValue: UpdateConfigValue = useCallback(async (path: string[], value: unknown) => {
     const pathParts = [...path];
     const payload: any = {};
     let current = payload;
@@ -117,33 +77,34 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
     current[pathParts[pathParts.length - 1]] = value;
 
     const result = await updateConfigBackend(payload);
+    const setting = path.join('.');
 
-    if (result.success) {
-      updateConfig(path, value);
-    } else if (result.error) {
-      console.error('Failed to update config:', result.error);
+    if (!result.success) {
+      toastSaveError(setting, result.error);
+      return false;
     }
+    clearSaveError(setting);
+    updateConfig(path, value);
+    return true;
   }, [updateConfigBackend, updateConfig]);
 
-  // Local-buffered numeric inputs for sum_fitting_window
-  const sumFitHeight = useNumericInput({
-    configValue: config?.ensemble_piv?.sum_fitting_window?.[0],
-    defaultValue: 32,
+  // sum_fitting_window is (height, width)
+  const sumFitHeight = useNumberField({
+    value: config.ensemble_piv.sum_fitting_window[0],
+    rule: WHOLE_NUMBER,
     onCommit: (val) => {
-      const current = config?.ensemble_piv?.sum_fitting_window || [32, 32];
-      updateConfigValue(['ensemble_piv', 'sum_fitting_window'], [val, current[1]]);
+      const current = config.ensemble_piv.sum_fitting_window;
+      return updateConfigValue(['ensemble_piv', 'sum_fitting_window'], [val, current[1]]);
     },
-    min: 1,
   });
 
-  const sumFitWidth = useNumericInput({
-    configValue: config?.ensemble_piv?.sum_fitting_window?.[1],
-    defaultValue: 32,
+  const sumFitWidth = useNumberField({
+    value: config.ensemble_piv.sum_fitting_window[1],
+    rule: WHOLE_NUMBER,
     onCommit: (val) => {
-      const current = config?.ensemble_piv?.sum_fitting_window || [32, 32];
-      updateConfigValue(['ensemble_piv', 'sum_fitting_window'], [current[0], val]);
+      const current = config.ensemble_piv.sum_fitting_window;
+      return updateConfigValue(['ensemble_piv', 'sum_fitting_window'], [current[0], val]);
     },
-    min: 1,
   });
 
   return (
@@ -162,10 +123,10 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Camera Selection */}
-          <CameraSelector
-            cameraCount={cameraCount}
-            selectedCameras={selectedCameras}
-            onSelectionChange={handleCameraSelectionChange}
+          <CameraSelectionSummary
+            cameraNumbers={config.paths.camera_numbers}
+            cameraCount={config.paths.camera_count}
+            onGoToSetup={onGoToSetup}
           />
 
           <div className="flex items-center gap-4 flex-wrap mb-6">
@@ -195,24 +156,33 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                   {/* Single passes admit the small Frame-A sizes (4, 6): their
                       window_size is the Frame-A mask support, not an FFT length
                       (the FFT runs at sum_window). Std passes stay FFT-only. */}
-                  <WindowSizeSelect
-                    className="col-span-2"
-                    value={p.windowX}
-                    sizes={p.type === 'single' ? singleModeSizes : fftSizes}
-                    onChange={v => updatePassField(i, 'windowX', v)}
-                  />
-                  <WindowSizeSelect
-                    className="col-span-2"
-                    value={p.windowY}
-                    sizes={p.type === 'single' ? singleModeSizes : fftSizes}
-                    onChange={v => updatePassField(i, 'windowY', v)}
-                  />
-                  <Input
-                    className="col-span-2"
-                    type="text"
-                    value={p.overlap}
-                    onChange={e => updatePassField(i, 'overlap', e.target.value)}
-                  />
+                  <div className="col-span-2">
+                    <WindowSizeSelect
+                      value={p.windowX}
+                      sizes={p.type === 'single' ? singleModeSizes : fftSizes}
+                      onChange={v => updatePassField(i, 'windowX', v)}
+                    />
+                    <FieldError error={fieldErrors?.passes?.[i]?.windowX} />
+                  </div>
+                  <div className="col-span-2">
+                    <WindowSizeSelect
+                      value={p.windowY}
+                      sizes={p.type === 'single' ? singleModeSizes : fftSizes}
+                      onChange={v => updatePassField(i, 'windowY', v)}
+                    />
+                    <FieldError error={fieldErrors?.passes?.[i]?.windowY} />
+                  </div>
+                  <div className="col-span-2">
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      value={p.overlap}
+                      aria-invalid={fieldErrors?.passes?.[i]?.overlap !== undefined}
+                      className={cn(fieldErrors?.passes?.[i]?.overlap && "border-red-500")}
+                      onChange={e => updatePassField(i, 'overlap', e.target.value)}
+                    />
+                    <FieldError error={fieldErrors?.passes?.[i]?.overlap} />
+                  </div>
                   <div className="col-span-2">
                     <Select
                       value={p.type}
@@ -274,6 +244,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                       onChange={v => updateSumWindow(0, v)}
                       className="h-8"
                     />
+                    <FieldError error={fieldErrors?.sumWindow[0]} />
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs">Height (Y)</Label>
@@ -283,6 +254,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                       onChange={v => updateSumWindow(1, v)}
                       className="h-8"
                     />
+                    <FieldError error={fieldErrors?.sumWindow[1]} />
                   </div>
                 </div>
               </div>
@@ -291,43 +263,27 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                 <div className="flex items-center justify-between mb-1">
                   <Label className="text-sm font-semibold text-blue-800">Sum Fitting Window</Label>
                   <Button
-                    variant={(config?.ensemble_piv?.sum_fitting_window_enabled ?? true) ? "default" : "outline"}
+                    variant={config.ensemble_piv.sum_fitting_window_enabled ? "default" : "outline"}
                     size="sm"
-                    onClick={() => updateConfigValue(['ensemble_piv', 'sum_fitting_window_enabled'], !(config?.ensemble_piv?.sum_fitting_window_enabled ?? true))}
+                    onClick={() => updateConfigValue(['ensemble_piv', 'sum_fitting_window_enabled'], !config.ensemble_piv.sum_fitting_window_enabled)}
                   >
-                    {(config?.ensemble_piv?.sum_fitting_window_enabled ?? true) ? "Enabled" : "Disabled"}
+                    {config.ensemble_piv.sum_fitting_window_enabled ? "Enabled" : "Disabled"}
                   </Button>
                 </div>
                 <p className="text-xs text-blue-600 mb-2">
                   Extract a central sub-region from the summed correlation plane before peak fitting. Reduces memory and speeds up fitting.
                 </p>
-                {(config?.ensemble_piv?.sum_fitting_window_enabled ?? true) && (
+                {config.ensemble_piv.sum_fitting_window_enabled && (
                   /* Displayed X-then-Y to match the pass table and Sum Window above;
                      storage stays backend-native [height, width] = [Y, X]. */
                   <div className="grid grid-cols-2 gap-4 mt-2">
                     <div className="space-y-1">
                       <Label className="text-xs">Width (X)</Label>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={sumFitWidth.value}
-                        onChange={sumFitWidth.onChange}
-                        onFocus={sumFitWidth.onFocus}
-                        onBlur={sumFitWidth.onBlur}
-                        className="h-8"
-                      />
+                      <NumberInput field={sumFitWidth} className="h-8" />
                     </div>
                     <div className="space-y-1">
                       <Label className="text-xs">Height (Y)</Label>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={sumFitHeight.value}
-                        onChange={sumFitHeight.onChange}
-                        onFocus={sumFitHeight.onFocus}
-                        onBlur={sumFitHeight.onBlur}
-                        className="h-8"
-                      />
+                      <NumberInput field={sumFitHeight} className="h-8" />
                     </div>
                   </div>
                 )}
@@ -335,7 +291,9 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
             </div>
           )}
 
-          <p className="text-xs text-gray-500 pt-2">Changes are saved automatically.</p>
+          <p className="text-xs text-gray-500 pt-2">
+            {fieldErrors ? "Not saved: correct the field marked in red." : "Changes are saved automatically."}
+          </p>
         </CardContent>
       </Card>
 
@@ -394,15 +352,14 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                     <Label className="text-sm">Resume From Pass</Label>
                     <Input
                       type="text"
+                      inputMode="numeric"
                       value={resumeFromPass}
-                      onChange={e => {
-                        const val = e.target.value;
-                        const num = parseInt(val, 10);
-                        updateResumeFromPass(isNaN(num) ? val : num);
-                      }}
-                      className="h-8"
+                      aria-invalid={Boolean(fieldErrors?.resumeFromPass)}
+                      onChange={e => updateResumeFromPass(e.target.value)}
+                      className={cn("h-8", fieldErrors?.resumeFromPass && "border-red-500")}
                       placeholder="0 = fresh start"
                     />
+                    <FieldError error={fieldErrors?.resumeFromPass} />
                     <p className="text-xs text-muted-foreground">0 = fresh start, N = resume from pass N</p>
                   </div>
                 </div>
@@ -411,13 +368,13 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                   <div className="space-y-2">
                     <Label className="text-sm">Background Subtraction</Label>
                     <Select
-                      value={config?.ensemble_piv?.background_subtraction_method || 'correlation'}
+                      value={config.ensemble_piv.background_subtraction_method}
                       onValueChange={(value) => {
                         updateConfigValue(['ensemble_piv', 'background_subtraction_method'], value);
                         // Per-pair normalization only composes with pure window_mean:
                         // any ensemble-level background term is built from raw mean
                         // images, inconsistent with normalized sums.
-                        if (value !== 'window_mean' && (config?.ensemble_piv?.per_pair_normalization ?? false)) {
+                        if (value !== 'window_mean' && config.ensemble_piv.per_pair_normalization) {
                           updateConfigValue(['ensemble_piv', 'per_pair_normalization'], false);
                         }
                       }}
@@ -444,12 +401,12 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                     <div className="flex items-center justify-between">
                       <Label className="text-sm">Per-Pair Normalization</Label>
                       <Button
-                        variant={(config?.ensemble_piv?.per_pair_normalization ?? false) ? "default" : "outline"}
+                        variant={config.ensemble_piv.per_pair_normalization ? "default" : "outline"}
                         size="sm"
-                        disabled={(config?.ensemble_piv?.background_subtraction_method || 'correlation') !== 'window_mean'}
-                        onClick={() => updateConfigValue(['ensemble_piv', 'per_pair_normalization'], !(config?.ensemble_piv?.per_pair_normalization ?? false))}
+                        disabled={(config.ensemble_piv.background_subtraction_method) !== 'window_mean'}
+                        onClick={() => updateConfigValue(['ensemble_piv', 'per_pair_normalization'], !config.ensemble_piv.per_pair_normalization)}
                       >
-                        {(config?.ensemble_piv?.per_pair_normalization ?? false) ? "Enabled" : "Disabled"}
+                        {config.ensemble_piv.per_pair_normalization ? "Enabled" : "Disabled"}
                       </Button>
                     </div>
                     <p className="text-xs text-muted-foreground">
@@ -465,7 +422,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                       <Button
                         variant={config?.ensemble_piv?.gradient_correction ? "default" : "outline"}
                         size="sm"
-                        onClick={() => updateConfigValue(['ensemble_piv', 'gradient_correction'], !(config?.ensemble_piv?.gradient_correction ?? false))}
+                        onClick={() => updateConfigValue(['ensemble_piv', 'gradient_correction'], !config.ensemble_piv.gradient_correction)}
                       >
                         {config?.ensemble_piv?.gradient_correction ? "Enabled" : "Disabled"}
                       </Button>
@@ -498,9 +455,9 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                     <Button
                       variant={config?.ensemble_piv?.predictor_smoothing ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['ensemble_piv', 'predictor_smoothing'], !(config?.ensemble_piv?.predictor_smoothing ?? false))}
+                      onClick={() => updateConfigValue(['ensemble_piv', 'predictor_smoothing'], !config.ensemble_piv.predictor_smoothing)}
                     >
-                      {(config?.ensemble_piv?.predictor_smoothing ?? false) ? "Enabled" : "Disabled"}
+                      {config.ensemble_piv.predictor_smoothing ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -512,11 +469,11 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                   <div className="flex items-center justify-between">
                     <Label className="text-sm">Predictor Rounding</Label>
                     <Button
-                      variant={(config?.ensemble_piv?.predictor_rounding ?? false) ? "default" : "outline"}
+                      variant={config.ensemble_piv.predictor_rounding ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['ensemble_piv', 'predictor_rounding'], !(config?.ensemble_piv?.predictor_rounding ?? false))}
+                      onClick={() => updateConfigValue(['ensemble_piv', 'predictor_rounding'], !config.ensemble_piv.predictor_rounding)}
                     >
-                      {(config?.ensemble_piv?.predictor_rounding ?? false) ? "Enabled" : "Disabled"}
+                      {config.ensemble_piv.predictor_rounding ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -527,7 +484,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                 <div className="space-y-2">
                   <Label className="text-sm">Image Warp Interpolation</Label>
                   <Select
-                    value={config?.ensemble_piv?.image_warp_interpolation || 'lanczos4'}
+                    value={config.ensemble_piv.image_warp_interpolation}
                     onValueChange={(value) => updateConfigValue(['ensemble_piv', 'image_warp_interpolation'], value)}
                   >
                     <SelectTrigger>
@@ -561,7 +518,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                 <div className="space-y-2">
                   <Label className="text-sm">Fitter Shape</Label>
                   <Select
-                    value={config?.ensemble_piv?.kspace_shape || 'gaussian'}
+                    value={config.ensemble_piv.kspace_shape}
                     onValueChange={(value) => updateConfigValue(['ensemble_piv', 'kspace_shape'], value)}
                   >
                     <SelectTrigger>
@@ -582,7 +539,7 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                 <div className="space-y-2">
                   <Label className="text-sm">Noise Floor Model</Label>
                   <Select
-                    value={config?.ensemble_piv?.kspace_floor || 'coloured'}
+                    value={config.ensemble_piv.kspace_floor}
                     onValueChange={(value) => updateConfigValue(['ensemble_piv', 'kspace_floor'], value)}
                   >
                     <SelectTrigger>
@@ -602,11 +559,11 @@ export default function EnsemblePIV({ config, updateConfig }: EnsemblePIVProps) 
                   <div className="flex items-center justify-between">
                     <Label className="text-sm">Envelope Divide</Label>
                     <Button
-                      variant={(config?.ensemble_piv?.envelope_divide ?? false) ? "default" : "outline"}
+                      variant={config.ensemble_piv.envelope_divide ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['ensemble_piv', 'envelope_divide'], !(config?.ensemble_piv?.envelope_divide ?? false))}
+                      onClick={() => updateConfigValue(['ensemble_piv', 'envelope_divide'], !config.ensemble_piv.envelope_divide)}
                     >
-                      {(config?.ensemble_piv?.envelope_divide ?? false) ? "Enabled" : "Disabled"}
+                      {config.ensemble_piv.envelope_divide ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">

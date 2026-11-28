@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { errorMessage, fetchJson } from "@/lib/api";
+import { fetchJson } from "@/lib/api";
+import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 
 const BASE = "/backend/calibration";
 
@@ -29,7 +30,7 @@ export function CalibrationFigureGallery({
   trigger,
   title = "Diagnostic Figures",
 }: {
-  query: Record<string, unknown>;
+  query: { source_path_idx: number } & Record<string, unknown>;
   trigger?: unknown;
   title?: string;
 }) {
@@ -40,6 +41,8 @@ export function CalibrationFigureGallery({
     { query: "", figures: [], error: null });
   const [bust, setBust] = useState(0);
   const queryStr = qs(query);
+  const sourcePathIdx = query.source_path_idx;
+  const calibrationFailure = useCalibrationFailure();
 
   useEffect(() => {
     let cancelled = false;
@@ -51,13 +54,13 @@ export function CalibrationFigureGallery({
           setBust(Date.now());
         }
       } catch (e) {
-        if (!cancelled) setListing({ query: queryStr, figures: [], error: errorMessage(e) });
+        if (!cancelled) setListing({ query: queryStr, figures: [], error: calibrationFailure(sourcePathIdx, e) });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [queryStr, trigger]);
+  }, [queryStr, trigger, sourcePathIdx, calibrationFailure]);
 
   const current = listing.query === queryStr;
   const figures = current ? listing.figures : [];

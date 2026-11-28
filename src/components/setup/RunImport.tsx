@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PathPicker } from "@/components/shared/PathPicker";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -79,22 +79,30 @@ export function RunImport({ reloadConfig }: { reloadConfig: () => Promise<void> 
       </div>
       <div>
         <Label htmlFor="import_run_dir" className="text-xs">Run folder</Label>
-        <Input
+        <PathPicker
           id="import_run_dir"
-          className="font-mono mt-1"
+          className="mt-1"
+          mode="folder"
+          dialogTitle="Choose the run folder"
           placeholder="/path/to/project/run_001"
           value={runDir}
-          onChange={(e) => setRunDir(e.target.value)}
+          onChange={setRunDir}
+          onPick={setRunDir}
+          onBlurPath={setRunDir}
         />
       </div>
       <div>
         <Label htmlFor="import_base_path" className="text-xs">Results folder (optional)</Label>
-        <Input
+        <PathPicker
           id="import_base_path"
-          className="font-mono mt-1"
+          className="mt-1"
+          mode="folder"
+          dialogTitle="Choose the results folder"
           placeholder="Default: <project>/results/<run name>"
           value={basePath}
-          onChange={(e) => setBasePath(e.target.value)}
+          onChange={setBasePath}
+          onPick={setBasePath}
+          onBlurPath={setBasePath}
         />
       </div>
       <div className="flex items-center gap-2">

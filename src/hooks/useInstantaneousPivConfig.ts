@@ -1,5 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { postJson, errorMessage } from '@/lib/api';
+import { postJson, saveErrorText } from '@/lib/api';
+import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
+import { PASS_RULES, overlapOfPass, passFieldErrors, type PassFieldError } from '@/lib/passFields';
+
+/** The setting the pass auto-save writes (`instantaneous_piv`), as its failure toast names it. */
+const PASSES_SETTING = 'Instantaneous PIV pass settings';
 
 // --- Type Definitions ---
 export interface PivPass {
@@ -10,9 +15,9 @@ export interface PivPass {
 }
 
 export interface InstantaneousPivConfig {
-  window_size?: [number, number][];
-  overlap?: number[];
-  runs?: number[];
+  window_size: [number, number][];
+  overlap: number[];
+  runs: number[];
 }
 
 // --- Helper Function ---
@@ -26,72 +31,102 @@ function passesEqual(a: PivPass[], b: PivPass[]): boolean {
   return true;
 }
 
+/** The pass rows of a loaded `instantaneous_piv` block; the final pass is always stored. */
+function passesFromConfig(config: InstantaneousPivConfig): PivPass[] {
+  const passes = config.window_size.map((w, i) => ({
+    windowX: w[1],  // w[1] is width (X) in backend (height, width) convention
+    windowY: w[0],  // w[0] is height (Y) in backend (height, width) convention
+    overlap: overlapOfPass(config.overlap, i) ?? '',
+    store: config.runs.includes(i + 1),
+  }));
+  passes[passes.length - 1].store = true;
+  return passes;
+}
+
 /**
  * Manages the state and backend synchronization for the Instantaneous PIV configuration.
  * @param config The instantaneous_piv section from the global config.
  * @param updateConfig A function to update the global config state.
  */
 export function useInstantaneousPivConfig(
-  config: InstantaneousPivConfig = {},
+  config: InstantaneousPivConfig,
   updateConfig: (path: string[], value: any) => void
 ) {
   // --- State Initialization ---
-  const runsArray = config.runs || [6];
-  const initialPasses = (config.window_size || []).map((w, i) => ({
-    windowX: w[1] ?? 128,  // w[1] is width (X) in backend (height, width) convention
-    windowY: w[0] ?? 128,  // w[0] is height (Y) in backend (height, width) convention
-    overlap: config.overlap?.[i] ?? 50,
-    store: runsArray.includes(i + 1), // Convert runs array to store flags
-  }));
-  if (initialPasses.length === 0) {
-    initialPasses.push({ windowX: 128, windowY: 128, overlap: 50, store: true });
-  }
-  // Ensure last pass is always set to store
-  if (initialPasses.length > 0) {
-    initialPasses[initialPasses.length - 1].store = true;
-  }
+  const initialPasses = passesFromConfig(config);
 
   const [passes, setPasses] = useState<PivPass[]>(initialPasses);
+  // The error beside each field of each row; null when every field reads. Nothing is saved
+  // while any field is in error.
+  const [passErrors, setPassErrors] = useState<PassFieldError[] | null>(null);
 
   // --- Refs for Debouncing and Feedback Loop Prevention ---
   const saveTimerRef = useRef<number | null>(null);
   const suppressUntilRef = useRef<number>(0);
   const hasPendingEditRef = useRef(false);
   const lastSavedRef = useRef({ passes: initialPasses });
+  // The saved block when a save answers, for putting the rows back after a refusal.
+  const configRef = useRef(config);
+  configRef.current = config;
 
   // --- Backend Synchronization ---
   const autoSave = useCallback((passesToSave: PivPass[]) => {
-    if (Date.now() < suppressUntilRef.current) return;
-    
-    if (passesEqual(passesToSave, lastSavedRef.current.passes)) {
+    // Checked before the comparison: Number('') is 0, so a cleared field compares equal to 0.
+    const errors = passFieldErrors(passesToSave, PASS_RULES);
+    setPassErrors(errors);
+    if (errors) {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      // The rows hold an edit that is not saved: keep the incoming-config sync off them.
+      hasPendingEditRef.current = true;
       return;
     }
-    
+
+    if (passesEqual(passesToSave, lastSavedRef.current.passes)) {
+      // Back to what is saved: a save still pending would post a value the user undid.
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      hasPendingEditRef.current = false;
+      return;
+    }
+
     hasPendingEditRef.current = true;
-    lastSavedRef.current = { passes: JSON.parse(JSON.stringify(passesToSave)) };
 
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 
     saveTimerRef.current = window.setTimeout(async () => {
+      saveTimerRef.current = null;
       // Convert store flags to runs array (1-indexed)
       const runsArray = passesToSave
         .map((p, i) => p.store ? i + 1 : null)
         .filter((n): n is number => n !== null);
 
       const payloadData: InstantaneousPivConfig = {
-        window_size: passesToSave.map(p => [typeof p.windowY === 'number' ? p.windowY : parseInt(p.windowY as string) || 128, typeof p.windowX === 'number' ? p.windowX : parseInt(p.windowX as string) || 128]),  // Backend convention: (height/Y, width/X)
-        overlap: passesToSave.map(p => typeof p.overlap === 'number' ? p.overlap : parseInt(p.overlap as string) || 50),
+        // Every field has passed passFieldErrors, so Number() reads exactly what was typed.
+        window_size: passesToSave.map(p => [Number(p.windowY), Number(p.windowX)]),  // Backend convention: (height/Y, width/X)
+        overlap: passesToSave.map(p => Number(p.overlap)),
         runs: runsArray,
       };
 
       try {
         await postJson('/backend/update_config', { instantaneous_piv: payloadData });
+        clearSaveError(PASSES_SETTING);
+        // Recorded only now it has landed: a save cancelled or refused leaves the saved copy as it was.
+        lastSavedRef.current = { passes: JSON.parse(JSON.stringify(passesToSave)) };
         updateConfig(['instantaneous_piv'], payloadData);
-        suppressUntilRef.current = Date.now() + 1500; // Suppress updates for 1.5s
-        hasPendingEditRef.current = false;
+        // Only the incoming-config sync waits out the echo of this save; edits still save.
+        suppressUntilRef.current = Date.now() + 1500;
+        hasPendingEditRef.current = saveTimerRef.current !== null;
       } catch (e) {
-        console.error('Auto-save failed:', errorMessage(e));
-        hasPendingEditRef.current = false;
+        toastSaveError(PASSES_SETTING, saveErrorText(e));
+        const savedPasses = passesFromConfig(configRef.current);
+        lastSavedRef.current = { passes: JSON.parse(JSON.stringify(savedPasses)) };
+        // Nothing was saved: the rows go back to the saved passes, so no later save re-posts
+        // them, unless the user has edited again since (that edit is saved on its own).
+        if (saveTimerRef.current === null) {
+          hasPendingEditRef.current = false;
+          setPasses(savedPasses);
+        }
       }
     }, 400);
   }, [updateConfig]);
@@ -107,20 +142,8 @@ export function useInstantaneousPivConfig(
     if (Date.now() < suppressUntilRef.current) return;
     if (hasPendingEditRef.current) return;
 
-    const runsArray = config.runs || [];
-    const newPasses = (config.window_size || []).map((w, i) => ({
-        windowX: w[1] ?? 128,  // w[1] is width (X) in backend (height, width) convention
-        windowY: w[0] ?? 128,  // w[0] is height (Y) in backend (height, width) convention
-        overlap: config.overlap?.[i] ?? 50,
-        store: runsArray.includes(i + 1),
-    }));
-
-    // Ensure last pass is always set to store
-    if (newPasses.length > 0) {
-      newPasses[newPasses.length - 1].store = true;
-    }
-
-    if (newPasses.length > 0 && !passesEqual(newPasses, passes)) {
+    const newPasses = passesFromConfig(config);
+    if (!passesEqual(newPasses, passes)) {
       lastSavedRef.current = { passes: JSON.parse(JSON.stringify(newPasses)) };
       setPasses(newPasses);
     }
@@ -129,8 +152,9 @@ export function useInstantaneousPivConfig(
   // --- State Mutators ---
   const addPass = () => setPasses(p => {
     const last = p[p.length - 1];
-    const lastX = typeof last.windowX === 'number' ? last.windowX : parseInt(last.windowX as string) || 128;
-    const lastY = typeof last.windowY === 'number' ? last.windowY : parseInt(last.windowY as string) || 128;
+    // Window sizes come from the FFT-size select, so they always read as numbers.
+    const lastX = Number(last.windowX);
+    const lastY = Number(last.windowY);
     const newPasses = p.map((pass, i) => 
       i === p.length - 1 ? { ...pass, store: false } : pass
     );
@@ -181,5 +205,5 @@ export function useInstantaneousPivConfig(
     return copy;
   });
 
-  return { passes, addPass, removePass, movePass, updatePassField, toggleStore };
+  return { passes, passErrors, addPass, removePass, movePass, updatePassField, toggleStore };
 }

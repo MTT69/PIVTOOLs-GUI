@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 import { Card, CardHeader, CardContent, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { X, Plus, ChevronUp, ChevronDown, Save, Settings, ChevronRight, Cpu, HardDrive, Filter, CheckCircle, Sliders } from "lucide-react";
 import { useInstantaneousPivConfig } from "@/hooks/useInstantaneousPivConfig";
-import { mergeUpdatedSections, useConfigUpdate } from "@/hooks/useConfigUpdate";
+import { useConfigUpdate, type UpdateConfigValue } from "@/hooks/useConfigUpdate";
+import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { useFftSizes } from "@/hooks/useFftSizes";
 import { WindowSizeSelect } from "./WindowSizeSelect";
 import ImagePairViewer from "@/components/viewer/ImagePairViewer";
@@ -17,26 +18,27 @@ import OutlierDetectionSettings from "@/components/shared/OutlierDetectionSettin
 import InfillingSettings from "@/components/shared/InfillingSettings";
 import PerformanceSettings from "@/components/shared/PerformanceSettings";
 import GainNormalisationToggle from "@/components/shared/GainNormalisationToggle";
-import CameraSelector from "@/components/shared/CameraSelector";
-import { useNumericInput } from "@/hooks/useNumericInput";
+import CameraSelectionSummary from "@/components/shared/CameraSelectionSummary";
+import { useNumberField } from "@/hooks/useNumberField";
+import { WHOLE_NUMBER } from "@/lib/numberField";
+import { FieldError, NumberInput } from "@/components/shared/NumberField";
+import { cn } from "@/lib/utils";
 
 interface InstantaneousPIVProps {
   config: any;
   updateConfig: (path: string[], value: any) => void;
+  /** Open the Setup tab, where the cameras to process are chosen. */
+  onGoToSetup: () => void;
 }
 
-export default function InstantaneousPIV({ config, updateConfig }: InstantaneousPIVProps) {
-  const { passes, addPass, removePass, movePass, updatePassField, toggleStore } =
+export default function InstantaneousPIV({ config, updateConfig, onGoToSetup }: InstantaneousPIVProps) {
+  const { passes, passErrors, addPass, removePass, movePass, updatePassField, toggleStore } =
     useInstantaneousPivConfig(config.instantaneous_piv, updateConfig);
 
   const { updateConfig: updateConfigBackend } = useConfigUpdate();
 
   // Valid FFT window sizes (served by backend; codelet engine only supports these)
   const { sizes: fftSizes } = useFftSizes();
-
-  // Camera selection state
-  const cameraCount = config?.paths?.camera_count || 1;
-  const [selectedCameras, setSelectedCameras] = useState<number[]>([]);
 
   // Collapsible sections state
   const [performanceOpen, setPerformanceOpen] = useState(false);
@@ -46,51 +48,8 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
   const [predictorOpen, setPredictorOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
 
-  // Helper function to save camera selection to backend
-  const saveCameraSelection = useCallback(async (cameras: number[]) => {
-    const payload = {
-      paths: {
-        camera_numbers: cameras
-      }
-    };
-
-    const result = await updateConfigBackend(payload);
-
-    if (result.success && result.data?.updated) {
-      // The response carries the pair status too: a camera change can re-pair the run.
-      mergeUpdatedSections(result.data.updated, config, updateConfig);
-    } else if (result.error) {
-      console.error('Failed to save camera selection:', result.error);
-    }
-  }, [updateConfigBackend, updateConfig, config]);
-
-  useEffect(() => {
-    // Sync selected cameras state with config
-    const currentCameras = config?.paths?.camera_numbers || [];
-
-    if (currentCameras.length > 0) {
-      // Filter out invalid camera numbers
-      const validCameras = currentCameras.filter((c: number) => c >= 1 && c <= cameraCount);
-
-      if (validCameras.length > 0) {
-        setSelectedCameras(validCameras);
-      } else {
-        // If no valid cameras, default to camera 1
-        setSelectedCameras([1]);
-      }
-    } else {
-      // If camera_numbers is empty, default to camera 1
-      setSelectedCameras([1]);
-    }
-  }, [config?.paths?.camera_numbers, cameraCount]);
-
-  const handleCameraSelectionChange = useCallback(async (cameras: number[]) => {
-    setSelectedCameras(cameras);
-    await saveCameraSelection(cameras);
-  }, [saveCameraSelection]);
-
   // Helper function to update config - memoized to prevent re-renders
-  const updateConfigValue = useCallback(async (path: string[], value: any) => {
+  const updateConfigValue: UpdateConfigValue = useCallback(async (path: string[], value: unknown) => {
     const pathParts = [...path];
     const payload: any = {};
     let current = payload;
@@ -102,20 +61,21 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
     current[pathParts[pathParts.length - 1]] = value;
 
     const result = await updateConfigBackend(payload);
+    const setting = path.join('.');
 
-    if (result.success) {
-      updateConfig(path, value);
-    } else if (result.error) {
-      console.error('Failed to update config:', result.error);
+    if (!result.success) {
+      toastSaveError(setting, result.error);
+      return false;
     }
+    clearSaveError(setting);
+    updateConfig(path, value);
+    return true;
   }, [updateConfigBackend, updateConfig]);
 
-  // Local-buffered numeric input for num_peaks
-  const numPeaks = useNumericInput({
-    configValue: config?.instantaneous_piv?.num_peaks,
-    defaultValue: 1,
+  const numPeaks = useNumberField({
+    value: config.instantaneous_piv.num_peaks,
+    rule: WHOLE_NUMBER,
     onCommit: (val) => updateConfigValue(['instantaneous_piv', 'num_peaks'], val),
-    min: 1,
   });
 
   return (
@@ -134,10 +94,10 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Camera Selection */}
-          <CameraSelector
-            cameraCount={cameraCount}
-            selectedCameras={selectedCameras}
-            onSelectionChange={handleCameraSelectionChange}
+          <CameraSelectionSummary
+            cameraNumbers={config.paths.camera_numbers}
+            cameraCount={config.paths.camera_count}
+            onGoToSetup={onGoToSetup}
           />
 
           <div className="flex items-center gap-4 flex-wrap mb-6">
@@ -162,10 +122,26 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
             {passes.map((p, i) => {
               const isLastPass = i === passes.length - 1;
               return (
-                <div key={i} className="grid grid-cols-12 gap-x-2 items-center bg-gray-50 p-2 rounded-md">
-                  <WindowSizeSelect className="col-span-2" value={p.windowX} sizes={fftSizes} onChange={v => updatePassField(i, 'windowX', v)} />
-                  <WindowSizeSelect className="col-span-2" value={p.windowY} sizes={fftSizes} onChange={v => updatePassField(i, 'windowY', v)} />
-                  <Input className="col-span-2" type="text" value={p.overlap} onChange={e => updatePassField(i, 'overlap', e.target.value)} />
+                <div key={i} className="grid grid-cols-12 gap-x-2 items-start bg-gray-50 p-2 rounded-md">
+                  <div className="col-span-2">
+                    <WindowSizeSelect value={p.windowX} sizes={fftSizes} onChange={v => updatePassField(i, 'windowX', v)} />
+                    <FieldError error={passErrors?.[i]?.windowX} />
+                  </div>
+                  <div className="col-span-2">
+                    <WindowSizeSelect value={p.windowY} sizes={fftSizes} onChange={v => updatePassField(i, 'windowY', v)} />
+                    <FieldError error={passErrors?.[i]?.windowY} />
+                  </div>
+                  <div className="col-span-2">
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      value={p.overlap}
+                      aria-invalid={passErrors?.[i]?.overlap !== undefined}
+                      className={cn(passErrors?.[i]?.overlap && "border-red-500")}
+                      onChange={e => updatePassField(i, 'overlap', e.target.value)}
+                    />
+                    <FieldError error={passErrors?.[i]?.overlap} />
+                  </div>
                   <div className="col-span-1 flex justify-center">
                     <Button 
                       variant={p.store ? "default" : "outline"} 
@@ -188,7 +164,9 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
               );
             })}
           </div>
-          <p className="text-xs text-gray-500 pt-2">Changes are saved automatically.</p>
+          <p className="text-xs text-gray-500 pt-2">
+            {passErrors ? "Not saved: correct the field marked in red." : "Changes are saved automatically."}
+          </p>
         </CardContent>
       </Card>
 
@@ -238,7 +216,7 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                 <div className="space-y-2">
                   <Label htmlFor="peak-finder">Peak Finder Algorithm</Label>
                   <Select
-                    value={config?.instantaneous_piv?.peak_finder || 'gauss6'}
+                    value={config.instantaneous_piv.peak_finder}
                     onValueChange={(value) => updateConfigValue(['instantaneous_piv', 'peak_finder'], value)}
                   >
                     <SelectTrigger id="peak-finder">
@@ -274,11 +252,11 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                   <div className="flex items-center justify-between">
                     <Label className="text-sm">Predictor Smoothing</Label>
                     <Button
-                      variant={(config?.instantaneous_piv?.predictor_smoothing ?? true) ? "default" : "outline"}
+                      variant={config.instantaneous_piv.predictor_smoothing ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['instantaneous_piv', 'predictor_smoothing'], !(config?.instantaneous_piv?.predictor_smoothing ?? true))}
+                      onClick={() => updateConfigValue(['instantaneous_piv', 'predictor_smoothing'], !config.instantaneous_piv.predictor_smoothing)}
                     >
-                      {(config?.instantaneous_piv?.predictor_smoothing ?? true) ? "Enabled" : "Disabled"}
+                      {config.instantaneous_piv.predictor_smoothing ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -289,7 +267,7 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                 <div className="space-y-2">
                   <Label className="text-sm">Image Warp Interpolation</Label>
                   <Select
-                    value={config?.instantaneous_piv?.image_warp_interpolation || 'lanczos4'}
+                    value={config.instantaneous_piv.image_warp_interpolation}
                     onValueChange={(value) => updateConfigValue(['instantaneous_piv', 'image_warp_interpolation'], value)}
                   >
                     <SelectTrigger>
@@ -324,15 +302,7 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
 
                 <div className="space-y-2">
                   <Label htmlFor="num-peaks">Number of Peaks</Label>
-                  <Input
-                    id="num-peaks"
-                    type="text"
-                    inputMode="numeric"
-                    value={numPeaks.value}
-                    onChange={numPeaks.onChange}
-                    onFocus={numPeaks.onFocus}
-                    onBlur={numPeaks.onBlur}
-                  />
+                  <NumberInput id="num-peaks" field={numPeaks} />
                   <p className="text-xs text-muted-foreground">
                     Number of correlation peaks to detect per interrogation window. Usually 1; increase for multi-peak analysis.
                   </p>
@@ -387,7 +357,7 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                 <div className="space-y-2">
                   <Label className="text-sm">Save Mode</Label>
                   <Select
-                    value={config?.instantaneous_piv?.save_mode || 'minimal'}
+                    value={config.instantaneous_piv.save_mode}
                     onValueChange={(value) => updateConfigValue(['instantaneous_piv', 'save_mode'], value)}
                   >
                     <SelectTrigger>
@@ -407,11 +377,11 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                   <div className="flex items-center justify-between">
                     <Label className="text-sm">File Compression</Label>
                     <Button
-                      variant={(config?.instantaneous_piv?.save_compression ?? false) ? "default" : "outline"}
+                      variant={config.instantaneous_piv.save_compression ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['instantaneous_piv', 'save_compression'], !(config?.instantaneous_piv?.save_compression ?? false))}
+                      onClick={() => updateConfigValue(['instantaneous_piv', 'save_compression'], !config.instantaneous_piv.save_compression)}
                     >
-                      {(config?.instantaneous_piv?.save_compression ?? false) ? "Enabled" : "Disabled"}
+                      {config.instantaneous_piv.save_compression ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -423,11 +393,11 @@ export default function InstantaneousPIV({ config, updateConfig }: Instantaneous
                   <div className="flex items-center justify-between">
                     <Label className="text-sm">Correlation-Plane Dump (debug)</Label>
                     <Button
-                      variant={(config?.instantaneous_piv?.dump_correlation_planes ?? false) ? "default" : "outline"}
+                      variant={config.instantaneous_piv.dump_correlation_planes ? "default" : "outline"}
                       size="sm"
-                      onClick={() => updateConfigValue(['instantaneous_piv', 'dump_correlation_planes'], !(config?.instantaneous_piv?.dump_correlation_planes ?? false))}
+                      onClick={() => updateConfigValue(['instantaneous_piv', 'dump_correlation_planes'], !config.instantaneous_piv.dump_correlation_planes)}
                     >
-                      {(config?.instantaneous_piv?.dump_correlation_planes ?? false) ? "Enabled" : "Disabled"}
+                      {config.instantaneous_piv.dump_correlation_planes ? "Enabled" : "Disabled"}
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">

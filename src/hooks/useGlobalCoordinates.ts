@@ -1,5 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchJson, postJson, errorMessage } from '@/lib/api';
+import { fetchJson, postJson, saveErrorText } from '@/lib/api';
+import { settingsFilePointer } from '@/lib/settingsFileRefusal';
+import { useCalibrationFailure, useNoteSettingsAnswer } from '@/contexts/SettingsRefusalContext';
+import { ANY_NUMBER, parseNumberPair, type NumberPairErrors } from '@/lib/numberField';
+import {
+  RefusedField, SettingsTree, putBack, putBackNumberText, putBackRefusedSave, restoreFields, sameSettingValue,
+} from '@/hooks/calibration/refusedSave';
 
 export interface OverlapPair {
   camera_a: number;
@@ -22,6 +28,42 @@ export interface GlobalShiftResult {
   cameras_saved: number[];
 }
 
+/** The datum fields of a source's `global_coordinates` sidecar block, as the form loads them. */
+export interface LoadedGlobalCoordinates {
+  enabled: boolean;
+  /** `null` until both coordinates are picked. */
+  datumPixel: [number, number] | null;
+  datumPhysical: [number, number];
+  datumFrame: number;
+}
+
+/**
+ * The datum fields of `settings.global_coordinates` (a `GET /calibration/settings` answer).
+ * The server lays the stored sidecar over its defaults, so every key is present; a key that is
+ * missing or `null` (a hand-edited settings.yaml) throws an error naming it, never a default.
+ */
+export function readGlobalCoordinates(settings: { global_coordinates?: unknown }): LoadedGlobalCoordinates {
+  const gc = settings.global_coordinates;
+  if (gc == null || typeof gc !== 'object') {
+    throw new Error('settings.yaml has no global_coordinates block');
+  }
+  const block = gc as Record<string, unknown>;
+  const required = <T,>(key: string): T => {
+    if (block[key] == null) throw new Error(`settings.yaml global_coordinates.${key} is missing or null`);
+    return block[key] as T;
+  };
+  const enabled = required<boolean>('enabled');
+  const datumPhysical = required<[number, number]>('datum_physical');
+  const datumFrame = required<number>('datum_frame');
+  const pixel = block.datum_pixel as [number | null, number | null] | null | undefined;
+  return {
+    enabled,
+    datumPixel: pixel && pixel[0] != null && pixel[1] != null ? [pixel[0], pixel[1]] : null,
+    datumPhysical: [datumPhysical[0], datumPhysical[1]],
+    datumFrame,
+  };
+}
+
 function generatePairs(cameras: number[]): OverlapPair[] {
   const sorted = [...cameras].sort((a, b) => a - b);
   const pairs: OverlapPair[] = [];
@@ -37,6 +79,24 @@ function generatePairs(cameras: number[]): OverlapPair[] {
   }
   return pairs;
 }
+
+/**
+ * The adjacent-camera pairs of `cameras`: a pair picked in `shown` (a pixel on either side) as
+ * shown, else as `saved` (a sidecar's overlap_pairs) holds it, else unpicked.
+ */
+function mergedPairs(cameras: number[], saved: unknown, shown: OverlapPair[]): OverlapPair[] {
+  const savedPairs: OverlapPair[] | undefined = Array.isArray(saved) ? saved : undefined;
+  return generatePairs(cameras).map(gp => {
+    const live = shown.find(p => p.camera_a === gp.camera_a && p.camera_b === gp.camera_b);
+    if (live && (live.pixel_on_a || live.pixel_on_b)) return live;
+    const stored = savedPairs?.find(sp => sp.camera_a === gp.camera_a && sp.camera_b === gp.camera_b);
+    return stored ? { ...gp, ...stored } : gp;
+  });
+}
+
+/** The pairs with a pick on either side: what a save sends. */
+const pickedPairs = (pairs: OverlapPair[]): OverlapPair[] =>
+  pairs.filter(p => p.pixel_on_a !== null || p.pixel_on_b !== null);
 
 /**
  * Multi-camera global coordinates: a datum (one camera's pixel -> physical mm) plus
@@ -55,10 +115,15 @@ export function useGlobalCoordinates(
   cameraOptions: number[],
   sourcePathIdx: number,
 ) {
+  // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
+  const noteSettingsAnswer = useNoteSettingsAnswer();
+  const calibrationFailure = useCalibrationFailure();
   const [enabled, setEnabled] = useState(false);
   const [datumPixel, setDatumPixel] = useState<[number, number] | null>(null);
   const [datumPhysicalX, setDatumPhysicalX] = useState('0');
   const [datumPhysicalY, setDatumPhysicalY] = useState('0');
+  // The datum (mm) boxes' errors; while either is set nothing that carries the datum is sent.
+  const [datumPhysicalErrors, setDatumPhysicalErrors] = useState<NumberPairErrors>({});
   const [datumFrame, setDatumFrame] = useState(1);
   const [overlapPairs, setOverlapPairs] = useState<OverlapPair[]>([]);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('none');
@@ -97,54 +162,64 @@ export function useGlobalCoordinates(
           setGlobalError(`Failed to load global coordinates: ${data.error ?? 'no settings in response'}`);
           return;
         }
-        const gc = data.settings.global_coordinates || {};
-        setLoadedGC(gc);
-        setEnabled(gc.enabled ?? false);
-        setDatumPixel(
-          gc.datum_pixel && gc.datum_pixel[0] != null && gc.datum_pixel[1] != null
-            ? gc.datum_pixel : null,
-        );
-        setDatumPhysicalX(String(gc.datum_physical?.[0] ?? 0));
-        setDatumPhysicalY(String(gc.datum_physical?.[1] ?? 0));
-        setDatumFrame(gc.datum_frame ?? 1);
+        const loaded = readGlobalCoordinates(data.settings);
+        setLoadedGC(data.settings.global_coordinates);
+        setEnabled(loaded.enabled);
+        setDatumPixel(loaded.datumPixel);
+        setDatumPhysicalX(String(loaded.datumPhysical[0]));
+        setDatumPhysicalY(String(loaded.datumPhysical[1]));
+        setDatumPhysicalErrors({});
+        setDatumFrame(loaded.datumFrame);
         // Drop the previous source's live picks so the pair merge below rebuilds
         // purely from this source's saved pairs (live-wins must not leak across
         // sources).
         setOverlapPairs([]);
         setSavedShifts(null);  // shifts shown belonged to the previous source
         setGlobalError(null);
+        noteSettingsAnswer(sourcePathIdx, null);
         // A save scheduled before/during hydration captured the OLD picks —
         // cancel it; user actions after hydration reschedule.
         if (saveTimer.current) clearTimeout(saveTimer.current);
         readyRef.current = true;
       } catch (e) {
         if (seq !== seqRef.current) return;
-        setGlobalError(`Failed to load global coordinates: ${errorMessage(e)}`);
+        setGlobalError(`Failed to load global coordinates: ${calibrationFailure(sourcePathIdx, e)}`);
       }
     })();
-  }, [sourcePathIdx]);
+  }, [sourcePathIdx, noteSettingsAnswer, calibrationFailure]);
 
   // Always generate pairs for adjacent cameras, merging saved values in. LIVE
   // picks win over the loaded snapshot: the parent re-renders with a fresh
   // cameraOptions identity, and rebuilding purely from loadedGC (a hydration-time
   // snapshot) would silently revert every pair picked since.
   useEffect(() => {
-    const savedPairs: OverlapPair[] | undefined = loadedGC?.overlap_pairs;
-    setOverlapPairs(prev =>
-      generatePairs(cameraOptions).map(gp => {
-        const live = prev.find(
-          p => p.camera_a === gp.camera_a && p.camera_b === gp.camera_b
-        );
-        if (live && (live.pixel_on_a || live.pixel_on_b)) return live;
-        const saved = Array.isArray(savedPairs)
-          ? savedPairs.find(
-              sp => sp.camera_a === gp.camera_a && sp.camera_b === gp.camera_b
-            )
-          : undefined;
-        return saved ? { ...gp, ...saved } : gp;
-      })
-    );
+    setOverlapPairs(prev => mergedPairs(cameraOptions, loadedGC?.overlap_pairs, prev));
   }, [loadedGC, cameraOptions]);
+
+  // After a refused save: put the sent controls back (`putBackRefusedSave`), read from the
+  // file's block as loading reads it.
+  const restoreSent = useCallback((fields: RefusedField[], stored: SettingsTree) => {
+    const loaded = readGlobalCoordinates(stored);
+    restoreFields(fields, {
+      'global_coordinates.enabled': (f) => putBack(setEnabled, f.sent as boolean, loaded.enabled),
+      // Always camera 1, sent with every save: no control shows it.
+      'global_coordinates.datum_camera': () => {},
+      'global_coordinates.datum_pixel': (f) => putBack(setDatumPixel, f.sent as [number, number] | null, loaded.datumPixel),
+      'global_coordinates.datum_physical': (f) => {
+        const [x, y] = f.sent as [number, number];
+        putBackNumberText(setDatumPhysicalX, { path: `${f.path}[0]`, sent: x, stored: loaded.datumPhysical[0] });
+        putBackNumberText(setDatumPhysicalY, { path: `${f.path}[1]`, sent: y, stored: loaded.datumPhysical[1] });
+      },
+      'global_coordinates.datum_frame': (f) => putBack(setDatumFrame, f.sent as number, loaded.datumFrame),
+      'global_coordinates.overlap_pairs': (f) => {
+        const block = stored.global_coordinates as Record<string, unknown>;
+        setLoadedGC(block);
+        setOverlapPairs(shown => (sameSettingValue(pickedPairs(shown), f.sent)
+          ? mergedPairs(cameraOptions, block.overlap_pairs, [])
+          : shown));
+      },
+    });
+  }, [cameraOptions]);
 
   // Save the block to the source's sidecar (debounced).
   const saveToConfig = useCallback(
@@ -161,32 +236,50 @@ export function useGlobalCoordinates(
         // Mid-hydration there is nothing user-driven to save, and writing would
         // put stale form state into the newly selected source's sidecar.
         if (!readyRef.current) return;
-        const physX = overrides?.datum_physical?.[0] ?? (parseFloat(datumPhysicalX) || 0);
-        const physY = overrides?.datum_physical?.[1] ?? (parseFloat(datumPhysicalY) || 0);
+        // The form's source as this save starts; a newer load means it shows another source.
+        const seq = seqRef.current;
+        let datumPhysical = overrides?.datum_physical;
+        if (datumPhysical === undefined) {
+          const typed = parseNumberPair(datumPhysicalX, datumPhysicalY, ANY_NUMBER);
+          if (!typed.ok) {
+            setDatumPhysicalErrors(typed.errors);
+            setAutosaveError('Global coordinates not saved: correct the datum (mm) marked in red.');
+            return;
+          }
+          datumPhysical = typed.value;
+        }
 
         const payload = {
           enabled: overrides?.enabled ?? enabled,
           datum_camera: 1,
           datum_pixel: overrides?.datum_pixel !== undefined ? overrides.datum_pixel : datumPixel,
-          datum_physical: [physX, physY],
+          datum_physical: datumPhysical,
           datum_frame: overrides?.datum_frame ?? datumFrame,
-          overlap_pairs: (overrides?.overlap_pairs ?? overlapPairs).filter(
-            p => p.pixel_on_a !== null || p.pixel_on_b !== null
-          ),
+          overlap_pairs: pickedPairs(overrides?.overlap_pairs ?? overlapPairs),
         };
+        const sent = { global_coordinates: payload };
 
         try {
           await postJson('/backend/calibration/settings', {
             source_path_idx: sourcePathIdx,
-            settings: { global_coordinates: payload },
+            settings: sent,
           });
           setAutosaveError(null);
         } catch (e) {
-          setAutosaveError(`Failed to save global coordinates: ${errorMessage(e)}`);
+          // A refused change wrote nothing: the controls it sent go back to what the file holds.
+          const putBackProblem = await putBackRefusedSave(e, {
+            sourcePathIdx, sent, isCurrent: () => seqRef.current === seq, restore: restoreSent,
+          });
+          // A file refused on disk goes to the panel above the tabs; this line points there.
+          noteSettingsAnswer(sourcePathIdx, e);
+          setAutosaveError([
+            `Failed to save global coordinates: ${settingsFilePointer(e) ?? saveErrorText(e)}`, putBackProblem,
+          ].filter(Boolean).join(' '));
         }
       }, 300);
     },
-    [enabled, datumPixel, datumPhysicalX, datumPhysicalY, datumFrame, overlapPairs, sourcePathIdx]
+    [enabled, datumPixel, datumPhysicalX, datumPhysicalY, datumFrame, overlapPairs, sourcePathIdx, restoreSent,
+      noteSettingsAnswer]
   );
 
   // Toggle enabled
@@ -235,12 +328,18 @@ export function useGlobalCoordinates(
     saveToConfig({ datum_pixel: null });
   }, [saveToConfig]);
 
-  // Save physical coordinates on blur
+  /** The datum (mm) as typed, or null with each box's error shown. */
+  const readDatumPhysical = useCallback((): [number, number] | null => {
+    const typed = parseNumberPair(datumPhysicalX, datumPhysicalY, ANY_NUMBER);
+    setDatumPhysicalErrors(typed.ok ? {} : typed.errors);
+    return typed.ok ? typed.value : null;
+  }, [datumPhysicalX, datumPhysicalY]);
+
+  // Save physical coordinates on blur; a box in error saves nothing.
   const handlePhysicalBlur = useCallback(() => {
-    saveToConfig({
-      datum_physical: [parseFloat(datumPhysicalX) || 0, parseFloat(datumPhysicalY) || 0],
-    });
-  }, [datumPhysicalX, datumPhysicalY, saveToConfig]);
+    const datumPhysical = readDatumPhysical();
+    if (datumPhysical !== null) saveToConfig({ datum_physical: datumPhysical });
+  }, [readDatumPhysical, saveToConfig]);
 
   // Save datum frame on blur
   const handleDatumFrameChange = useCallback(
@@ -259,6 +358,11 @@ export function useGlobalCoordinates(
         setGlobalError('Set the datum point on the datum camera first.');
         return null;
       }
+      const datumPhysical = readDatumPhysical();
+      if (datumPhysical === null) {
+        setGlobalError('Correct the datum (mm) marked in red first.');
+        return null;
+      }
       setSavingGlobal(true);
       setGlobalError(null);
       try {
@@ -267,7 +371,7 @@ export function useGlobalCoordinates(
           source_path_idx: srcIdx,
           datum_camera: 1,
           datum_pixel: datumPixel,
-          datum_physical: [parseFloat(datumPhysicalX) || 0, parseFloat(datumPhysicalY) || 0],
+          datum_physical: datumPhysical,
           overlap_pairs: overlapPairs.filter(p => p.pixel_on_a && p.pixel_on_b),
         });
         if (data.error || !data.success) {
@@ -277,13 +381,13 @@ export function useGlobalCoordinates(
         setSavedShifts(data as GlobalShiftResult);
         return data as GlobalShiftResult;
       } catch (e) {
-        setGlobalError(errorMessage(e));
+        setGlobalError(calibrationFailure(srcIdx, e));
         return null;
       } finally {
         setSavingGlobal(false);
       }
     },
-    [datumPixel, datumPhysicalX, datumPhysicalY, overlapPairs]
+    [datumPixel, readDatumPhysical, overlapPairs, calibrationFailure]
   );
 
   return {
@@ -295,6 +399,7 @@ export function useGlobalCoordinates(
     setDatumPhysicalX,
     setDatumPhysicalY,
     handlePhysicalBlur,
+    datumPhysicalErrors,
     datumFrame,
     setDatumFrame: handleDatumFrameChange,
     overlapPairs,

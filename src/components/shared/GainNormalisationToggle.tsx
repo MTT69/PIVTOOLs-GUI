@@ -1,19 +1,20 @@
 "use client";
 
 import { memo } from "react";
+import type { UpdateConfigValue } from "@/hooks/useConfigUpdate";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 
 interface GainNormalisationToggleProps {
   config: any;
-  updateConfigValue: (path: string[], value: any) => void;
+  updateConfigValue: UpdateConfigValue;
 }
 
 const GainNormalisationToggle = memo(function GainNormalisationToggle({
   config,
   updateConfigValue,
 }: GainNormalisationToggleProps) {
-  const enabled = config?.preprocessing?.gain_normalisation ?? false;
+  const enabled = config.preprocessing.gain_normalisation;
 
   return (
     <div className="space-y-2">

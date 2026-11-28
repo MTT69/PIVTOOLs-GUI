@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { BoardAdapter } from './calibration/useCalibrationCore';
 import { PlanarModelType, usePlanarCalibration } from './calibration/usePlanarCalibration';
-import { SidecarSettings, numOrNull } from './calibration/shared';
+import { SidecarSettings, loadedNumberText, loadedRequiredNumberText, numOrNull } from './calibration/shared';
 
 export type { FrameDetection, WorldFrameClicks } from './calibration/shared';
 export type { CameraModel, JobStatus, MultiCameraJobStatus, ValidationResult } from './calibration/usePlanarCalibration';
@@ -41,7 +41,8 @@ const GEOMETRY_FIELDS = [
  * ChArUco board state and its sidecar block (`methods.charuco`), shared by the planar and
  * stereo ChArUco tabs. Every field is a string with no frontend default except the
  * dictionary; empty fields are omitted from requests so the backend falls through to the
- * sidecar or fails loudly.
+ * sidecar or fails loudly. The marker ratio and min corners are required by the sidecar: their
+ * boxes never commit a blank, so once loaded they always hold a number.
  */
 export function useCharucoBoard() {
   const [squaresH, setSquaresH] = useState('');
@@ -52,13 +53,20 @@ export function useCharucoBoard() {
   const [minCorners, setMinCorners] = useState('');
 
   const readCharuco = useCallback((ch: Record<string, unknown>) => {
-    const str = (v: unknown) => (v == null ? '' : String(v));
-    setSquaresH(str(ch.squares_h));
-    setSquaresV(str(ch.squares_v));
-    setSquareSize(str(ch.square_size));
-    setMarkerRatio(str(ch.marker_ratio));
+    // Read first: a stored value that is not a number fails the load before any field changes.
+    const text = (key: string) => loadedNumberText(ch[key], `methods.charuco.${key}`);
+    const squaresHText = text('squares_h');
+    const squaresVText = text('squares_v');
+    const squareSizeText = text('square_size');
+    const required = (key: string) => loadedRequiredNumberText(ch[key], `methods.charuco.${key}`);
+    const markerRatioText = required('marker_ratio');
+    const minCornersText = required('min_corners');
+    setSquaresH(squaresHText);
+    setSquaresV(squaresVText);
+    setSquareSize(squareSizeText);
+    setMarkerRatio(markerRatioText);
     if (typeof ch.aruco_dict === 'string' && ch.aruco_dict) setArucoDict(ch.aruco_dict);
-    setMinCorners(str(ch.min_corners));
+    setMinCorners(minCornersText);
   }, []);
 
   const fields = useMemo(() => ({
@@ -124,7 +132,7 @@ export function useChArUcoCalibration(
 
   const p = usePlanarCalibration(adapter, modelType, cameraOptions, refetchConfig);
   const c = p.core;
-  const { readCharuco: _r, fields: _f, boardParams: _bp, geometryDiff: _g, ...boardState } = b;
+  const { readCharuco: _r, fields: _f, geometryDiff: _g, ...boardState } = b;
 
   return {
     ...c,

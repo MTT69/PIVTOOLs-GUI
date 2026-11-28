@@ -1,6 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { DataSourceType } from './useVectorViewer';
-import { fetchJson, postJson, errorMessage } from '@/lib/api';
+import { fetchJson, postJson, errorMessage, saveErrorText } from '@/lib/api';
+import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
+import { useDebouncedTask } from './calibration/useDebouncedTask';
+
+/** The setting the statistics selection saves (`statistics`), as its failure toast names it. */
+const STATISTICS_SETTING = 'Statistics selection';
+/** How long the selection waits after the last change before it saves. */
+const STATISTICS_SAVE_DELAY_MS = 500;
 
 // All valid statistic keys (1:1 mapping with config)
 const ALL_STAT_KEYS = [
@@ -80,7 +87,7 @@ export function useStatisticsCalculation(
 
   // Source endpoint: regular, merged, stereo (data source location)
   const [sourceEndpoint, setSourceEndpoint] = useState<string>(() => {
-    return config?.statistics?.source_endpoint || 'regular';
+    return config.statistics.source_endpoint;
   });
 
   // Constraints from backend
@@ -101,22 +108,26 @@ export function useStatisticsCalculation(
 
   // Initialize requestedStatistics from config enabled_methods (1:1 mapping)
   const [requestedStatistics, setRequestedStatistics] = useState<string[]>(() => {
-    const enabledMethods = config?.statistics?.enabled_methods || {};
+    const enabledMethods = config.statistics.enabled_methods;
     return ALL_STAT_KEYS.filter(key => enabledMethods[key] === true);
   });
 
   // Initialize gamma_radius from config
   const [gammaRadius, setGammaRadius] = useState<number>(
-    config?.statistics?.gamma_radius ?? 5
+    config.statistics.gamma_radius
   );
 
   const [calculating, setCalculating] = useState<boolean>(false);
   const [statisticsJobId, setStatisticsJobId] = useState<string | null>(null);
   const [showDialog, setShowDialog] = useState<boolean>(false);
 
-  // Track if this is the initial mount (to skip sync on first render)
-  const isInitialMount = useRef(true);
-  const syncTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // The selection as last saved: one equal to it is not posted, and a refused save puts the
+  // checkboxes and gamma radius back to it.
+  const savedSelectionRef = useRef({ requested: requestedStatistics, gamma: gammaRadius });
+  // The selection the pending save posts when it runs, so a save flushed on unmount posts the last edit.
+  const latestSelectionRef = useRef({ requested: requestedStatistics, gamma: gammaRadius });
+  latestSelectionRef.current = { requested: requestedStatistics, gamma: gammaRadius };
+  const selectionSave = useDebouncedTask(STATISTICS_SAVE_DELAY_MS);
 
   // --- Job status hook ---
   const useStatisticsJobStatus = (jobId: string | null) => {
@@ -205,51 +216,42 @@ export function useStatisticsCalculation(
   // Get job status
   const { status: jobStatus, details: jobDetails } = useStatisticsJobStatus(statisticsJobId);
 
-  // --- Config sync function ---
-  const updateConfigStatistics = useCallback(async (
-    newRequestedStats: string[],
-    newGammaRadius: number
-  ) => {
+  // --- Config sync ---
+  // Saves the latest selection. `followUp` is false when flushed on unmount: no state to put back.
+  const saveSelection = useCallback(async (followUp: boolean) => {
+    const { requested, gamma } = latestSelectionRef.current;
+    const saved = savedSelectionRef.current;
+    const sameMethods = requested.length === saved.requested.length && requested.every((k) => saved.requested.includes(k));
+    if (sameMethods && gamma === saved.gamma) return;
     // Build enabled_methods object (1:1 mapping)
     const enabledMethods: Record<string, boolean> = {};
     for (const key of ALL_STAT_KEYS) {
-      enabledMethods[key] = newRequestedStats.includes(key);
+      enabledMethods[key] = requested.includes(key);
     }
 
     try {
       await postJson(`${backendUrl}/update_config`, {
         statistics: {
           enabled_methods: enabledMethods,
-          gamma_radius: newGammaRadius,
+          gamma_radius: gamma,
         },
       });
+      clearSaveError(STATISTICS_SETTING);
+      savedSelectionRef.current = { requested, gamma };
     } catch (err) {
-      console.error("Failed to update config:", errorMessage(err));
+      toastSaveError(STATISTICS_SETTING, saveErrorText(err));
+      if (followUp) {
+        setRequestedStatistics(saved.requested);
+        setGammaRadius(saved.gamma);
+      }
     }
   }, [backendUrl]);
 
   // --- Debounced config sync on state changes ---
+  // A save still pending when the panel unmounts (a tab switch) runs then instead of being dropped.
   useEffect(() => {
-    // Skip sync on initial mount
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      return;
-    }
-
-    // Debounce config updates
-    if (syncTimeoutRef.current) {
-      clearTimeout(syncTimeoutRef.current);
-    }
-    syncTimeoutRef.current = setTimeout(() => {
-      updateConfigStatistics(requestedStatistics, gammaRadius);
-    }, 500);
-
-    return () => {
-      if (syncTimeoutRef.current) {
-        clearTimeout(syncTimeoutRef.current);
-      }
-    };
-  }, [requestedStatistics, gammaRadius, updateConfigStatistics]);
+    selectionSave.schedule(saveSelection);
+  }, [requestedStatistics, gammaRadius, saveSelection, selectionSave]);
 
   // --- Calculate statistics function ---
   // Uses simplified API: base_path_idx + process_merged (boolean)

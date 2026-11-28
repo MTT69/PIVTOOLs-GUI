@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ComponentProps } from 'react';
 import Navigation from '@/components/Navigation';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -16,28 +16,122 @@ import {
 } from '@/components/ui/alert-dialog';
 import InstantaneousPIV from '@/components/setup/InstantaneousPIV';
 import EnsemblePIV from '@/components/setup/EnsemblePIV';
-import PathsConfig from '@/components/setup/PathsConfig';
+import SetupTab from '@/components/setup/SetupTab';
 import ImagePairViewer from '@/components/viewer/ImagePairViewer';
 import RunPIV from '@/components/setup/RunPIV';
-import ImageConfig from '@/components/setup/ImageConfig';
 import VectorViewer from '@/components/viewer/VectorViewer';
 import VideoMaker from '@/components/viewer/VideoMaker';
 import Masking from '@/components/setup/Masking';
 import { Calibration } from '@/components/setup/Calibration';
 import { useAutoValidation, useConfigUpdate } from '@/hooks/useConfigUpdate';
-import { useDoubleFrameAutoSelect } from '@/hooks/useDoubleFrameAutoSelect';
-import { PivJobProvider } from '@/contexts/PivJobContext';
+import { PivJobProvider, usePivJobContext } from '@/contexts/PivJobContext';
 import { CameraIdentityProvider } from '@/contexts/CameraIdentityContext';
 import { CalibrationJobProvider } from '@/contexts/CalibrationJobContext';
-import { fetchJson } from '@/lib/api';
+import { SourceFillProvider } from '@/contexts/SourceFillContext';
+import { PairCountProvider } from '@/contexts/PairCountContext';
+import { onConfigRefused } from '@/lib/api';
+import { fetchConfigBody } from '@/lib/configBody';
+import { ConfigLoadFailure, configLoadFailure, refusalTextLines } from '@/lib/configRefusal';
+import { RefusalLines } from '@/components/shared/RefusalLines';
+import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 
-// Initial empty config; will be replaced by backend YAML
-const emptyConfig: any = { paths: { base_dir: [], source: [] }, images: {} };
+/** The setting a switch to the PIV or Ensemble tab saves (`processing`), as its failure toast names it. */
+const PROCESSING_MODE_SETTING = 'Processing mode (instantaneous or ensemble)';
+
+type PivJob = ReturnType<typeof usePivJobContext>['instantaneousJob'];
+
+/** Whether `job` was started in this session: starting, running, or ended with its outcome to show. */
+const startedThisSession = (job: PivJob) => job.jobState !== null || job.isPolling || job.isLoading;
+
+/**
+ * The Run view of each PIV run started this session, shown under the refusal while
+ * config.yaml is refused. A run started on a valid file keeps running when the file is
+ * refused, and its job status, logs and Cancel do not read config.yaml, so they still work.
+ */
+function RunsWhileRefused({ config }: { config: ComponentProps<typeof RunPIV>['config'] }) {
+  const { instantaneousJob, ensembleJob } = usePivJobContext();
+  return (
+    <>
+      {startedThisSession(instantaneousJob) && <RunPIV config={config} mode="instantaneous" />}
+      {startedThisSession(ensembleJob) && (
+        <RunPIV
+          config={config}
+          mode="ensemble"
+          showProgressBar={false}
+          showFrameViewer={false}
+          showSimpleStatus={true}
+          title="Run Ensemble PIV"
+        />
+      )}
+    </>
+  );
+}
+
+interface LoadFailureViewProps {
+  failure: ConfigLoadFailure;
+  retrying: boolean;
+  onRetry: () => void;
+}
+
+/** Why the configuration is not shown: refused, an HTTP error, or no backend. */
+function LoadFailureView({ failure, retrying, onRetry }: LoadFailureViewProps) {
+  if (failure.kind === 'refused') {
+    return (
+      <div className="max-w-4xl mx-auto px-4 pt-24 pb-6">
+        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-6 rounded-xl shadow-lg">
+          <h2 className="text-2xl font-bold mb-3">Configuration Refused</h2>
+          <RefusalLines
+            lines={refusalTextLines(failure.refusal.text)}
+            className="font-mono text-sm space-y-1"
+          />
+          <p className="mt-4 text-gray-700">
+            Edit config.yaml in the workspace folder, then press Retry. The GUI does not need restarting.
+          </p>
+          <Button className="mt-3" onClick={onRetry} disabled={retrying}>
+            {retrying ? 'Retrying...' : 'Retry'}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (failure.kind === 'failed') {
+    return (
+      <div className="max-w-2xl mx-auto px-4 pt-24 pb-16">
+        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-6 rounded-xl shadow-lg">
+          <h2 className="text-2xl font-bold mb-2">Configuration Could Not Be Loaded</h2>
+          <p className="mb-1 text-sm">The backend answered with HTTP {failure.status}:</p>
+          <p className="whitespace-pre-wrap break-words">{failure.message}</p>
+          <Button className="mt-3" onClick={onRetry} disabled={retrying}>
+            {retrying ? 'Retrying...' : 'Retry'}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="max-w-2xl mx-auto px-4 pt-24 pb-16">
+      <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-6 rounded-xl shadow-lg">
+        <h2 className="text-2xl font-bold mb-2">Backend Server Not Detected</h2>
+        <p>Cannot connect to backend server. Please ensure the server is running.</p>
+        <p className="mt-1 text-sm">({failure.message})</p>
+        <p className="mt-2 text-gray-700">The frontend cannot run without the backend server. Please start the backend and reload this page.</p>
+      </div>
+    </div>
+  );
+}
 
 export default function Home() {
   const [mounted, setMounted] = useState(false);
-  const [config, setConfig] = useState<any>(emptyConfig);
-  const [configError, setConfigError] = useState<string | null>(null);
+  // The loaded config.yaml, or null until it has loaded. The backend sends only a document the
+  // schema accepts, with every key present, so the setting components read it without fallbacks
+  // and are rendered only once it is here.
+  const [config, setConfig] = useState<any>(null);
+  // The frame-pair count GET /config answers beside the document (`computed`), held apart from
+  // it; undefined until the config has loaded.
+  const [computed, setComputed] = useState<unknown>(undefined);
+  // Why the config is not shown: refused by the backend, backend not answering, or another error.
+  const [loadFailure, setLoadFailure] = useState<ConfigLoadFailure | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [showValidationWarning, setShowValidationWarning] = useState(false);
   const [pendingTab, setPendingTab] = useState<string | null>(null);
 
@@ -51,42 +145,35 @@ export default function Home() {
   // Fetch config from backend and update state
   const fetchConfig = useCallback(async () => {
     try {
-      const json = await fetchJson('/backend/config');
-      const mapped = {
-        ...json,
-        paths: {
-          base_paths: json.paths?.base_paths || [],
-          // Unset means "all paths" to the backend; calibration's apply picker starts on its first.
-          active_paths: json.paths?.active_paths,
-          source_paths: json.paths?.source_paths || [],
-          camera_numbers: json.paths?.camera_numbers || [],
-          camera_count: json.paths?.camera_count,
-          camera_subfolders: json.paths?.camera_subfolders || [],
-        },
-        images: json.images || {},
-        batches: json.batches || {},
-        processing: json.processing || {},
-        post_processing: json.post_processing || [],
-        plots: json.plots || {},
-        videos: json.videos || [],
-        statistics_extraction: json.statistics_extraction ?? null,
-        instantaneous_piv: json.instantaneous_piv || {},
-        ensemble_piv: json.ensemble_piv || {},
-        calibration_format: json.calibration_format || {},
-        calibration: json.calibration || {},
-        filters: json.filters || [],
-        preprocessing: json.preprocessing || {},
-      };
-      setConfig(mapped);
-      setConfigError(null);
+      const body = await fetchConfigBody();
+      setConfig(body.config);
+      setComputed(body.computed);
+      setLoadFailure(null);
     } catch (e) {
-      setConfigError('Cannot connect to backend server. Please ensure the server is running.');
+      setLoadFailure(configLoadFailure(e));
     }
   }, []);
 
   // Load config on mount
   useEffect(() => {
     fetchConfig();
+  }, [fetchConfig]);
+
+  // Any request answering that config.yaml is refused (the file broke while the page
+  // was open) brings up the refusal in place of the tabs. A running job's progress poll
+  // repeats the same refusal every second: the same text keeps the state as it is.
+  useEffect(() => onConfigRefused((refusal) => setLoadFailure((prev) => (
+    prev?.kind === 'refused' && prev.refusal.text === refusal.text ? prev : { kind: 'refused', refusal }
+  ))), []);
+
+  // Read config.yaml again after the user has edited it, without restarting anything.
+  const retryLoad = useCallback(async () => {
+    setRetrying(true);
+    try {
+      await fetchConfig();
+    } finally {
+      setRetrying(false);
+    }
   }, [fetchConfig]);
   const [activeTab, setActiveTab] = useState("setup");
 
@@ -100,7 +187,7 @@ export default function Home() {
   const updateConfig = useCallback((path: string[], value: any) => {
     if (!Array.isArray(path) || path.length === 0) return;
     setConfig((prevConfig: any) => {
-      const newConfig = JSON.parse(JSON.stringify(prevConfig || {}));
+      const newConfig = JSON.parse(JSON.stringify(prevConfig));
       let current: any = newConfig;
       for (let i = 0; i < path.length - 1; i++) {
         const key = path[i];
@@ -124,9 +211,6 @@ export default function Home() {
     });
   }, []);
 
-  // A labelled .set recording's double-frame cameras become the PIV cameras on their own.
-  const cameraAutoSelect = useDoubleFrameAutoSelect(config, pathValidation, updateConfig);
-
   // Handle tab change with validation check and auto-toggle processing mode
   const handleTabChange = useCallback(async (newTab: string) => {
     // If leaving setup tab and validation has been checked but failed, show warning
@@ -146,19 +230,24 @@ export default function Home() {
         }
       };
 
-      // Update backend
-      try {
-        await updateConfigBackend(processingUpdate);
-        // Update local state
+      // The local mode follows only a saved one: a refused save leaves both as they were.
+      const result = await updateConfigBackend(processingUpdate);
+      if (result.success) {
+        clearSaveError(PROCESSING_MODE_SETTING);
         updateConfig(['processing', 'instantaneous'], !isEnsemble);
         updateConfig(['processing', 'ensemble'], isEnsemble);
-      } catch (e) {
-        console.error('Failed to update processing mode:', e);
+      } else {
+        toastSaveError(PROCESSING_MODE_SETTING, result.error);
       }
     }
 
     setActiveTab(newTab);
   }, [activeTab, pathValidation, updateConfigBackend, updateConfig]);
+
+  // The PIV tabs show the cameras to process read-only; their link opens Setup, where they are chosen.
+  const goToSetup = useCallback(() => {
+    void handleTabChange('setup');
+  }, [handleTabChange]);
 
   // Confirm navigation despite validation errors
   const confirmNavigationWithErrors = useCallback(() => {
@@ -181,15 +270,30 @@ export default function Home() {
 
       { !mounted ? (
         <div className="max-w-7xl mx-auto px-4 pt-24 pb-16" />
-      ) : configError ? (
-          <div className="max-w-2xl mx-auto px-4 pt-24 pb-16">
-            <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-6 rounded-xl shadow-lg">
-              <h2 className="text-2xl font-bold mb-2">Backend Server Not Detected</h2>
-              <p>{configError}</p>
-              <p className="mt-2 text-gray-700">The frontend cannot run without the backend server. Please start the backend and reload this page.</p>
-            </div>
-          </div>
+      ) : config === null ? (
+        loadFailure ? (
+          <LoadFailureView failure={loadFailure} retrying={retrying} onRetry={retryLoad} />
         ) : (
+          <div className="max-w-2xl mx-auto px-4 pt-24 pb-16">
+            <p className="text-gray-700">Loading the configuration...</p>
+          </div>
+        )
+      ) : (
+      // Once a config has loaded the job providers stay mounted whatever happens to the
+      // file, so a run in progress keeps its polling, logs and Cancel through a refusal.
+      <PairCountProvider computed={computed} setComputed={setComputed}>
+      <PivJobProvider config={config} activeTab={activeTab} onJobComplete={fetchConfig}>
+      <CalibrationJobProvider>
+      {loadFailure ? (
+        <>
+          <LoadFailureView failure={loadFailure} retrying={retrying} onRetry={retryLoad} />
+          {loadFailure.kind === 'refused' && (
+            <div className="max-w-7xl mx-auto px-4 pb-16 space-y-6">
+              <RunsWhileRefused config={config} />
+            </div>
+          )}
+        </>
+      ) : (
           <div className="max-w-7xl mx-auto px-4 pt-24 pb-16">
             <div className="bg-white rounded-xl shadow-lg p-6 mb-6">
               <h1 className="text-3xl font-bold text-soton-blue mb-2">PIVTOOLS Configuration</h1>
@@ -197,9 +301,8 @@ export default function Home() {
                 Configure your PIV processing pipeline with this intuitive interface. Changes are applied automatically.
               </p>
               
-              <PivJobProvider config={config} activeTab={activeTab} onJobComplete={fetchConfig}>
-              <CalibrationJobProvider>
               <CameraIdentityProvider identities={pathValidation.cameraIdentities}>
+              <SourceFillProvider config={config} updateConfig={updateConfig}>
               <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
                 <TabsList className="grid grid-cols-7 mb-6">
                   <TabsTrigger value="setup" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
@@ -228,32 +331,12 @@ export default function Home() {
                 {/* Environment tab content removed */}
                 
                 <TabsContent value="setup">
-                  <div className="space-y-6">
-                    {/* Core Image Properties */}
-                    <ImageConfig
-                      config={config}
-                      updateConfig={updateConfig}
-                      validation={pathValidation}
-                      sectionsToShow={['core']}
-                    />
-
-                    {/* Directories Configuration - shown before patterns */}
-                    <PathsConfig
-                      config={config}
-                      updateConfig={updateConfig}
-                      validation={pathValidation}
-                      reloadConfig={fetchConfig}
-                      cameraAutoSelect={cameraAutoSelect}
-                    />
-
-                    {/* Filename Patterns */}
-                    <ImageConfig
-                      config={config}
-                      updateConfig={updateConfig}
-                      validation={pathValidation}
-                      sectionsToShow={['patterns']}
-                    />
-                  </div>
+                  <SetupTab
+                    config={config}
+                    updateConfig={updateConfig}
+                    validation={pathValidation}
+                    reloadConfig={fetchConfig}
+                  />
                 </TabsContent>
                 
                 <TabsContent value="masking">
@@ -270,7 +353,7 @@ export default function Home() {
                   <div className="space-y-6">
                     {/* InstantaneousPIV section */}
                     <div>
-                      <InstantaneousPIV config={config} updateConfig={updateConfig} />
+                      <InstantaneousPIV config={config} updateConfig={updateConfig} onGoToSetup={goToSetup} />
                     </div>
                     
                   </div>
@@ -281,7 +364,7 @@ export default function Home() {
                 </TabsContent>
 
                 <TabsContent value="ensemble">
-                  <EnsemblePIV config={config} updateConfig={updateConfig} />
+                  <EnsemblePIV config={config} updateConfig={updateConfig} onGoToSetup={goToSetup} />
                 </TabsContent>
 
                 <TabsContent value="results">
@@ -297,11 +380,14 @@ export default function Home() {
                 </TabsContent>
 
               </Tabs>
+              </SourceFillProvider>
               </CameraIdentityProvider>
-              </CalibrationJobProvider>
-              </PivJobProvider>
             </div>
           </div>
+      )}
+      </CalibrationJobProvider>
+      </PivJobProvider>
+      </PairCountProvider>
         )}
 
       {/* Validation warning dialog */}

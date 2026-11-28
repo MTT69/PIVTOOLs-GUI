@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
+
+/** A joint request's fields; `source_path_idx` names the calibration source it is for. */
+export type JointRequest = { source_path_idx: number } & Record<string, unknown>;
 
 /**
  * Joint multi-camera calibration hook — drives the three /calibration/joint/* routes
@@ -200,6 +204,7 @@ export function useJointCalibration() {
   // responses that resolve later are discarded), so a fast model_type/camera switch can't
   // land a stale model.
   const modelReqRef = useRef(0);
+  const calibrationFailure = useCalibrationFailure();
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
@@ -210,7 +215,7 @@ export function useJointCalibration() {
 
   /** Detect-all (cached server-side) + resolve the global grid for the live overlay. */
   const resolveGrid = useCallback(
-    async (body: Record<string, unknown>): Promise<JointResolveResult | null> => {
+    async (body: JointRequest): Promise<JointResolveResult | null> => {
       setResolving(true);
       setError(null);
       try {
@@ -229,19 +234,19 @@ export function useJointCalibration() {
         setResolveData(data);
         return data;
       } catch (e) {
-        setError(errorMessage(e));
+        setError(calibrationFailure(body.source_path_idx, e));
         setResolveData(null);
         return null;
       } finally {
         setResolving(false);
       }
     },
-    [],
+    [calibrationFailure],
   );
 
   /** Load the saved joint model (pinhole JointRecord or per-camera polynomial) for display. */
   const loadModel = useCallback(
-    async (query: Record<string, unknown>): Promise<JointModel | null> => {
+    async (query: JointRequest): Promise<JointModel | null> => {
       const token = ++modelReqRef.current;
       try {
         const data = await fetchJson<JointModel>(`${BASE}/joint/model?${qs(query)}`);
@@ -250,11 +255,11 @@ export function useJointCalibration() {
         setError(null); // a successful current load clears any stale error
         return data;
       } catch (e) {
-        if (modelReqRef.current === token) setError(errorMessage(e));
+        if (modelReqRef.current === token) setError(calibrationFailure(query.source_path_idx, e));
         return null;
       }
     },
-    [],
+    [calibrationFailure],
   );
 
   /**
@@ -264,7 +269,7 @@ export function useJointCalibration() {
    */
   const generate = useCallback(
     async (
-      body: Record<string, unknown>,
+      body: JointRequest,
       onComplete?: (status: JointJobStatus) => void,
     ): Promise<void> => {
       stopPolling();
@@ -274,7 +279,7 @@ export function useJointCalibration() {
       try {
         start = await postJson<JointGenerateStart>(`${BASE}/joint/generate`, body);
       } catch (e) {
-        setJobStatus({ status: "failed", error: errorMessage(e) });
+        setJobStatus({ status: "failed", error: calibrationFailure(body.source_path_idx, e) });
         return;
       }
       if (!start.success || !start.job_id) {
@@ -301,7 +306,7 @@ export function useJointCalibration() {
       }, POLL_MS);
       pollRef.current = handle;
     },
-    [stopPolling],
+    [stopPolling, calibrationFailure],
   );
 
   const clearResolve = useCallback(() => setResolveData(null), []);

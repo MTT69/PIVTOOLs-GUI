@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchJson, postJson, errorMessage } from '@/lib/api';
+import { fetchBasePaths } from '@/lib/configBody';
+import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart, parseWarnings } from '@/lib/applyJob';
 
 /** One iteration of the self-calibration convergence history. */
@@ -89,6 +91,7 @@ export function useSelfCalibration(
   const [warnings, setWarnings] = useState<string[]>([]);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const calibrationFailure = useCalibrationFailure();
 
   const locator = useCallback(
     () => ({ board, camera_pair: [cam1, cam2], source_path_idx: sourcePathIdx }),
@@ -108,12 +111,7 @@ export function useSelfCalibration(
   useEffect(() => {
     (async () => {
       try {
-        const cfg = await fetchJson('/backend/config');
-        const paths = cfg?.paths?.base_paths;
-        if (!Array.isArray(paths) || !paths.every((p: unknown) => typeof p === 'string')) {
-          throw new Error('the config has no paths.base_paths list');
-        }
-        setBasePaths(paths);
+        setBasePaths(await fetchBasePaths());
         setBasePathsError(null);
       } catch (e) {
         setBasePathsError(`Could not load the PIV datasets: ${errorMessage(e)}`);
@@ -144,9 +142,9 @@ export function useSelfCalibration(
       }
       setFigures(Array.isArray(data.figures) ? data.figures : []);
     } catch (e) {
-      setError(`Failed to read saved self-calibration: ${errorMessage(e)}`);
+      setError(`Failed to read saved self-calibration: ${calibrationFailure(sourcePathIdx, e)}`);
     }
-  }, [board, cam1, cam2, sourcePathIdx]);
+  }, [board, cam1, cam2, sourcePathIdx, calibrationFailure]);
 
   useEffect(() => {
     checkStatus();
@@ -227,12 +225,13 @@ export function useSelfCalibration(
     } catch (e) {
       // A 400 is a refusal (a .pivraw run the reader refuses, particle images in another
       // frame than the model's); its text names the camera, the image and the field.
+      const failure = calibrationFailure(sourcePathIdx, e);
       setError(isStartRefusal(e)
-        ? `Self-calibration refused; no job started. ${errorMessage(e)}`
-        : `Failed to start self-calibration: ${errorMessage(e)}`);
+        ? `Self-calibration refused; no job started. ${failure}`
+        : `Failed to start self-calibration: ${failure}`);
       setIsRunning(false);
     }
-  }, [locator, basePathIdx, nImages, windowSize, overlap, applyFilters, pollJob]);
+  }, [locator, basePathIdx, nImages, windowSize, overlap, applyFilters, pollJob, sourcePathIdx, calibrationFailure]);
 
   useEffect(
     () => () => {

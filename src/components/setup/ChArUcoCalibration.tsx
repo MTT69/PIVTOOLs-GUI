@@ -3,6 +3,10 @@ import React, { useState, useCallback, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberField, NumberInput } from "@/components/shared/NumberField";
+import { useNumberField } from "@/hooks/useNumberField";
+import { FRAME_NUMBER, MARKER_RATIO, MIN_CORNERS, CHARUCO_SQUARES, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
+import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, Eye, EyeOff, CheckCircle2, Loader2 } from "lucide-react";
@@ -14,7 +18,8 @@ import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/compo
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
 import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/components/setup/CameraSubfolderInputs";
-import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
+import { PathPicker } from "@/components/shared/PathPicker";
+import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import CalibrationImageViewer, { FrameDetectionData } from "@/components/viewer/CalibrationImageViewer";
@@ -61,7 +66,11 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
     zeroBasedIndexing,
     setZeroBasedIndexing,
     calibrationSources,
-    setCalibrationSources,
+    setSourcePath,
+    pickSourcePath,
+    leaveSourcePath,
+    sourceLine,
+    applyDetectedCameras,
     useCameraSubfolders,
     setUseCameraSubfolders,
     cameraSubfolders,
@@ -82,6 +91,7 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
     setArucoDict,
     minCorners,
     setMinCorners,
+    boardParams,
     dt,
     setDt,
     datumFrame,
@@ -150,17 +160,8 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
   // World-frame (coordinate-system x,y) picker — datum frame only (single-camera mono solve).
   const wf = useWorldFrame({
     board: "charuco", camera, sourcePathIdx, datumFrame,
-    // Empty fields are omitted — the backend falls to the sidecar value or errors.
-    boardParams: () => {
-      const p: Record<string, unknown> = {};
-      const sh = parseInt(squaresH); if (Number.isFinite(sh)) p.squares_h = sh;
-      const sv = parseInt(squaresV); if (Number.isFinite(sv)) p.squares_v = sv;
-      const ss = parseFloat(squareSize); if (Number.isFinite(ss)) p.square_size = ss;
-      const mr = parseFloat(markerRatio); if (Number.isFinite(mr)) p.marker_ratio = mr;
-      if (arucoDict) p.aruco_dict = arucoDict;
-      const mc = parseInt(minCorners); if (Number.isFinite(mc)) p.min_corners = mc;
-      return p;
-    },
+    // The board's request params (empty fields omitted: the backend falls to the sidecar or errors).
+    boardParams: () => boardParams,
     imageFormat, imageType,
   });
   const wfIsSelecting = onDatumFrame && wf.mode !== "none";
@@ -181,9 +182,9 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
     if (hasModel) setShowOverlay(true);
   }, [hasModel, setShowOverlay]);
 
-  // Datum frame commits on blur (a half-typed number must not re-target the world frame).
-  const [datumFrameInput, setDatumFrameInput] = useState(String(datumFrame));
-  React.useEffect(() => { setDatumFrameInput(String(datumFrame)); }, [datumFrame]);
+  // The 1-based datum frame commits on blur (a half-typed number must not re-target the world
+  // frame); text that does not read shows its error under the box and changes nothing.
+  const datumFrameField = useNumberField({ value: datumFrame, rule: FRAME_NUMBER, onCommit: (v) => { setDatumFrame(v); return true; } });
 
   // Local state
   // Open by default (2026-09-16): frames are warmed on validation and the dot
@@ -193,7 +194,7 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
   // sidecar, hydrated and persisted (debounced) by the calibration hook.
   const vectorTypeName = calibration.pivType;
   // PIV datasets the saved model can be applied to (Settings → Directories).
-  const basePaths: string[] = config?.paths?.base_paths ?? [];
+  const basePaths: string[] = config.paths.base_paths;
   const handleVectorTypeChange = (value: 'instantaneous' | 'ensemble') =>
     calibration.setPivType(value);
 
@@ -230,12 +231,19 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
           {/* Section 1: Calibration Source Path (primary input) */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Calibration Images Location</label>
-            <Input
+            <PathPicker
               value={calibrationSources[sourcePathIdx] || ""}
-              onChange={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, e.target.value))}
-              onBlur={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, sanitizePath(e.target.value)))}
+              onChange={setSourcePath}
+              onPick={pickSourcePath}
+              onBlurPath={leaveSourcePath}
               placeholder="/path/to/calibration/images"
-              className="font-mono"
+              aria-label="Calibration images location"
+              dialogTitle="Choose the calibration images"
+            />
+            <CalibrationSourceLine
+              line={sourceLine}
+              onPickRecording={pickSourcePath}
+              onApplyCameras={applyDetectedCameras}
             />
             <p className="text-xs text-muted-foreground">
               Full path to directory containing calibration images. Camera subfolders (if enabled) are relative to this path.
@@ -290,12 +298,11 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
             </div>
             <div>
               <label className="text-sm font-medium">Number of Images</label>
-              <Input
-                type="text" inputMode="numeric"
-                min={1}
-                value={numImages}
+              <NumberField
+                value={positiveIntOrNull(numImages)}
+                rule={VIEW_COUNT}
                 placeholder="auto"
-                onChange={e => setNumImages(e.target.value)}
+                onCommit={(v) => { setNumImages(numberFieldText(v)); return true; }}
               />
               <p className="text-xs text-muted-foreground mt-1">Leave blank to count the images found.</p>
               {autoViewCountText && <p className="text-xs text-muted-foreground">{autoViewCountText}</p>}
@@ -362,56 +369,28 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
                 <label className="text-sm font-medium">Squares (Horizontal)</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={squaresH}
-                  onChange={e => setSquaresH(e.target.value)}
-                  min="3"
-                  placeholder="10"
-                />
+                <NumberField value={numOrNull(squaresH)} rule={CHARUCO_SQUARES} placeholder="10"
+                  onCommit={(v) => { setSquaresH(numberFieldText(v)); return true; }} />
               </div>
               <div>
                 <label className="text-sm font-medium">Squares (Vertical)</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={squaresV}
-                  onChange={e => setSquaresV(e.target.value)}
-                  min="3"
-                  placeholder="9"
-                />
+                <NumberField value={numOrNull(squaresV)} rule={CHARUCO_SQUARES} placeholder="9"
+                  onCommit={(v) => { setSquaresV(numberFieldText(v)); return true; }} />
               </div>
               <div>
                 <label className="text-sm font-medium">Square Size (meters)</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={squareSize}
-                  onChange={e => setSquareSize(e.target.value)}
-                  step="0.001"
-                  min="0"
-                  placeholder="0.03"
-                />
+                <NumberField value={numOrNull(squareSize)} rule={ANY_NUMBER_OR_AUTO} placeholder="0.03"
+                  onCommit={(v) => { setSquareSize(numberFieldText(v)); return true; }} />
               </div>
               <div>
                 <label className="text-sm font-medium">Marker Ratio</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={markerRatio}
-                  onChange={e => setMarkerRatio(e.target.value)}
-                  step="0.1"
-                  min="0.1"
-                  max="1.0"
-                  placeholder="0.5"
-                />
+                <NumberField value={numOrNull(markerRatio)} rule={MARKER_RATIO}
+                  onCommit={(v) => { setMarkerRatio(numberFieldText(v)); return true; }} />
               </div>
               <div>
                 <label className="text-sm font-medium">Min Corners per Image</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={minCorners}
-                  onChange={e => setMinCorners(e.target.value)}
-                  min="4"
-                  placeholder="6"
-                />
+                <NumberField value={numOrNull(minCorners)} rule={MIN_CORNERS}
+                  onCommit={(v) => { setMinCorners(numberFieldText(v)); return true; }} />
               </div>
               <div>
                 <label className="text-sm font-medium">ArUco Dictionary</label>
@@ -426,28 +405,12 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
               </div>
               <div>
                 <label className="text-sm font-medium">Δt (seconds)</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  step="any"
-                  min={0.001}
-                  value={dt}
-                  onChange={e => setDt(e.target.value)}
-                />
+                <NumberField value={numOrNull(dt)} rule={ANY_NUMBER_OR_AUTO} onCommit={(v) => { setDt(numberFieldText(v)); return true; }} />
                 <p className="text-xs text-muted-foreground mt-1">Time step between frames</p>
               </div>
               <div>
                 <label className="text-sm font-medium">Datum Frame</label>
-                <Input
-                  type="text" inputMode="numeric"
-                  min={1}
-                  value={datumFrameInput}
-                  onChange={e => setDatumFrameInput(e.target.value)}
-                  onBlur={() => {
-                    const v = parseInt(datumFrameInput, 10);
-                    if (Number.isFinite(v) && v >= 1) setDatumFrame(v);
-                    else setDatumFrameInput(String(datumFrame));
-                  }}
-                />
+                <NumberInput field={datumFrameField} />
                 <p className="text-xs text-muted-foreground mt-1">Calibration image defining world origin</p>
               </div>
             </div>
@@ -468,7 +431,7 @@ export const ChArUcoCalibration: React.FC<ChArUcoCalibrationProps> = ({
               validationValid={!!validation?.valid}
               viewerRefreshKey={viewerRefreshKey}
               datumFrame={datumFrame}
-              dt={Number.isFinite(parseFloat(dt)) ? parseFloat(dt) : null}
+              dt={numOrNull(dt)}
               calibrateVectors={calibrateVectors}
               applyJobs={applyJobs}
               isVectorCalibrating={isVectorCalibrating}

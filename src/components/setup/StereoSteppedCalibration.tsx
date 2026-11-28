@@ -3,6 +3,10 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberField, NumberInput } from "@/components/shared/NumberField";
+import { useNumberField } from "@/hooks/useNumberField";
+import { FRAME_NUMBER, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
+import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InterpolatorSelect } from "./InterpolatorSelect";
 import { Switch } from "@/components/ui/switch";
@@ -13,7 +17,8 @@ import { SetActiveButton } from "@/components/setup/SetActiveButton";
 import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/components/setup/CameraSubfolderInputs";
-import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
+import { PathPicker } from "@/components/shared/PathPicker";
+import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import {
@@ -98,7 +103,11 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
     zeroBasedIndexing,
     setZeroBasedIndexing,
     calibrationSources,
-    setCalibrationSources,
+    setSourcePath,
+    pickSourcePath,
+    leaveSourcePath,
+    sourceLine,
+    applyDetectedCameras,
     useCameraSubfolders,
     setUseCameraSubfolders,
     cameraSubfolders,
@@ -187,12 +196,20 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
   // Why the last fiducial click was refused (viewer not on the datum frame).
   const [pickRefused, setPickRefused] = useState<string | null>(null);
 
-  // Local debounced inputs
-  const [dotSpacingInput, setDotSpacingInput] = useState(String(dotSpacingMm));
-  const [stepHeightInput, setStepHeightInput] = useState(String(stepHeightMm));
-  const [boardThicknessInput, setBoardThicknessInput] = useState(String(boardThicknessMm));
-  const [dtInput, setDtInput] = useState(String(dt));
-  const [datumFrameInput, setDatumFrameInput] = useState(String(datumFrame));
+  // Board geometry and Δt (blank = unset) and the 1-based datum frame commit on blur; text that
+  // does not read shows its error under the box and changes nothing.
+  const dotSpacingField = useNumberField({
+    value: numOrNull(dotSpacingMm), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { setDotSpacingMm(numberFieldText(v)); return true; },
+  });
+  const stepHeightField = useNumberField({
+    value: numOrNull(stepHeightMm), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { setStepHeightMm(numberFieldText(v)); return true; },
+  });
+  const boardThicknessField = useNumberField({
+    value: numOrNull(boardThicknessMm), rule: ANY_NUMBER_OR_AUTO,
+    onCommit: (v) => { setBoardThicknessMm(numberFieldText(v)); return true; },
+  });
+  const dtField = useNumberField({ value: numOrNull(dt), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { setDt(numberFieldText(v)); return true; } });
+  const datumFrameField = useNumberField({ value: datumFrame, rule: FRAME_NUMBER, onCommit: (v) => { setDatumFrame(v); return true; } });
   const [labelTarget, setLabelTarget] = useState<{ frameIdx: number; camera: number } | null>(null);
   const [displayedFrame, setDisplayedFrame] = useState<number>(datumFrame);
 
@@ -222,12 +239,6 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
     return poses.filter(p => !p.is_datum && p.ok).every(p => isVerified(cam, p.frame_idx));
   }, [sequencePoses, isVerified]);
 
-  React.useEffect(() => { setDotSpacingInput(String(dotSpacingMm)); }, [dotSpacingMm]);
-  React.useEffect(() => { setStepHeightInput(String(stepHeightMm)); }, [stepHeightMm]);
-  React.useEffect(() => { setBoardThicknessInput(String(boardThicknessMm)); }, [boardThicknessMm]);
-  React.useEffect(() => { setDtInput(String(dt)); }, [dt]);
-  React.useEffect(() => { setDatumFrameInput(String(datumFrame)); }, [datumFrame]);
-
   // Auto-switch the viewer to the camera of the current fiducial step.
   React.useEffect(() => {
     if (!fiducialSelectMode || fiducialStepIdx >= FIDUCIAL_STEPS.length) return;
@@ -240,7 +251,7 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
   // sidecar, hydrated and persisted (debounced) by the calibration hook.
   const vectorTypeName = calibration.pivType;
   // PIV datasets the saved model can be applied to (Settings → Directories).
-  const basePaths: string[] = config?.paths?.base_paths ?? [];
+  const basePaths: string[] = config.paths.base_paths;
   const handleVectorTypeChange = (value: 'instantaneous' | 'ensemble') =>
     calibration.setPivType(value);
 
@@ -475,12 +486,19 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
 
             <div className="space-y-2">
               <Label className="text-sm font-medium">Calibration Images Location</Label>
-              <Input
+              <PathPicker
                 value={calibrationSources[sourcePathIdx] || ""}
-                onChange={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, e.target.value))}
-                onBlur={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, sanitizePath(e.target.value)))}
+                onChange={setSourcePath}
+                onPick={pickSourcePath}
+                onBlurPath={leaveSourcePath}
                 placeholder="/path/to/calibration/images"
-                className="font-mono"
+                aria-label="Calibration images location"
+                dialogTitle="Choose the calibration images"
+              />
+              <CalibrationSourceLine
+                line={sourceLine}
+                onPickRecording={pickSourcePath}
+                onApplyCameras={applyDetectedCameras}
               />
               <p className="text-xs text-muted-foreground">
                 Full path to directory containing calibration images. Camera subfolders (if enabled) are relative to this path.
@@ -549,11 +567,11 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
               </div>
               <div>
                 <Label className="text-sm font-medium">Number of Images</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={numImages}
+                <NumberField
+                  value={positiveIntOrNull(numImages)}
+                  rule={VIEW_COUNT}
                   placeholder="auto"
-                  onChange={e => setNumImages(e.target.value)}
+                  onCommit={(v) => { setNumImages(numberFieldText(v)); return true; }}
                 />
                 <p className="text-xs text-muted-foreground mt-1">Leave blank to count the images found.</p>
                 {autoViewCountText && <p className="text-xs text-muted-foreground">{autoViewCountText}</p>}
@@ -607,42 +625,22 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
             <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <Label className="text-sm font-medium">Dot Spacing (mm)</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={dotSpacingInput}
-                  onChange={e => setDotSpacingInput(e.target.value)}
-                  onBlur={() => setDotSpacingMm(dotSpacingInput)}
-                />
+                <NumberInput field={dotSpacingField} />
                 <p className="text-xs text-muted-foreground mt-1">Physical spacing between dots</p>
               </div>
               <div>
                 <Label className="text-sm font-medium">Step Height (mm)</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={stepHeightInput}
-                  onChange={e => setStepHeightInput(e.target.value)}
-                  onBlur={() => setStepHeightMm(stepHeightInput)}
-                />
+                <NumberInput field={stepHeightField} />
                 <p className="text-xs text-muted-foreground mt-1">Height between peak and trough levels</p>
               </div>
               <div>
                 <Label className="text-sm font-medium">Board Thickness (mm)</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={boardThicknessInput}
-                  onChange={e => setBoardThicknessInput(e.target.value)}
-                  onBlur={() => setBoardThicknessMm(boardThicknessInput)}
-                />
+                <NumberInput field={boardThicknessField} />
                 <p className="text-xs text-muted-foreground mt-1">Total thickness of the board</p>
               </div>
               <div>
                 <Label className="text-sm font-medium">&Delta;t (s)</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={dtInput}
-                  onChange={e => setDtInput(e.target.value)}
-                  onBlur={() => setDt(dtInput)}
-                />
+                <NumberInput field={dtField} />
                 <p className="text-xs text-muted-foreground mt-1">Time step between frames</p>
               </div>
             </div>
@@ -650,16 +648,7 @@ export const StereoSteppedCalibration: React.FC<StereoSteppedCalibrationProps> =
             <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <Label className="text-sm font-medium">Datum Frame</Label>
-                <Input
-                  type="text" inputMode="numeric"
-                  value={datumFrameInput}
-                  onChange={e => setDatumFrameInput(e.target.value)}
-                  onBlur={() => {
-                    const n = parseInt(datumFrameInput);
-                    if (!isNaN(n) && n >= 1) setDatumFrame(n);
-                    else setDatumFrameInput(String(datumFrame));
-                  }}
-                />
+                <NumberInput field={datumFrameField} />
                 <p className="text-xs text-muted-foreground mt-1">World origin image (1-based, both cameras)</p>
               </div>
               <div>

@@ -1,19 +1,29 @@
 /**
  * The frame-pair count the backend computes, and why it may have none. Pure module.
  *
- * `GET /backend/config` and `POST /backend/update_config` (in `updated.images`)
- * carry `images.num_frame_pairs` and `images.per_loop_frame_pairs`. A `.pivraw`
- * run the reader refuses has no count: both are null and `images.pairing_error`
- * holds the reader's message. When the run is paired, `pairing_error` is absent.
- * The three keys are computed by the backend and are never posted back.
+ * `GET /backend/config` answers `computed` beside the config document
+ * (`lib/configBody.ts`), and `POST /backend/update_config` answers `computed` beside
+ * `updated` when the request posted `images` or `paths`. `computed` always holds
+ * `num_frame_pairs`, `per_loop_frame_pairs` and `pairing_error`: two whole numbers and
+ * a null error, or, when the source cannot be paired (a `.pivraw` run the reader
+ * refuses), two nulls and the reader's message. It is not part of the config document:
+ * the page holds it apart from its config state (`contexts/PairCountContext.tsx`).
  */
 
 import { errorMessage } from './api';
 
-export const SERVER_ONLY_IMAGE_KEYS = ['num_frame_pairs', 'per_loop_frame_pairs', 'pairing_error'] as const;
+/** The `computed` field of a config response. */
+export interface Computed {
+  num_frame_pairs: number | null;
+  per_loop_frame_pairs: number | null;
+  pairing_error: string | null;
+}
+
+/** The keys of {@link Computed}, exactly. */
+const COMPUTED_KEYS = ['num_frame_pairs', 'per_loop_frame_pairs', 'pairing_error'] as const;
 
 export type PairCount =
-  /** The config has not been fetched yet: none of the three keys is present. */
+  /** The config has not been fetched yet: there is no `computed` field. */
   | { state: 'unloaded' }
   | { state: 'counted'; pairs: number; perLoop: number }
   /** The reader refused the run; `error` is its message, to show in place of a count. */
@@ -26,7 +36,7 @@ export type PairCount =
  * `(numImages - 1 - frameStride) // pairStride + 1`. `frameStride` 0 (pre-paired) is
  * the same formula, every `pairStride`-th entry. Strides the backend refuses by name
  * (a negative frame stride, a pair stride below 1) give 0; the refusal itself arrives
- * as `images.pairing_error`.
+ * as `computed.pairing_error`.
  */
 export function strideFramePairs(numImages: number, frameStride: number, pairStride: number): number {
   if (frameStride < 0 || pairStride < 1) return 0;
@@ -37,29 +47,45 @@ export function strideFramePairs(numImages: number, frameStride: number, pairStr
 export const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
- * Read the pair count from a config's `images` section. Throws when the keys break
- * the contract (a count beside an error, a missing or non-integer count), since a
- * guessed count would let a run start, or block one, for no reason the user can see.
+ * Check a `computed` field against its contract and return it typed. Throws when it
+ * breaks the contract (a missing key, a count beside an error, a non-integer count),
+ * since a guessed count would let a run start, or block one, for no reason the user
+ * can see.
  */
-export function parsePairCount(images: Record<string, unknown> | null | undefined): PairCount {
-  const img = images ?? {};
-  if (SERVER_ONLY_IMAGE_KEYS.every((k) => img[k] === undefined)) return { state: 'unloaded' };
-  const error = img.pairing_error;
-  if (error !== undefined && error !== null) {
-    if (typeof error !== 'string' || error === '') {
-      throw new Error('images.pairing_error must be a non-empty string');
-    }
-    if (img.num_frame_pairs !== null || img.per_loop_frame_pairs !== null) {
-      throw new Error('images.pairing_error is set, so num_frame_pairs and per_loop_frame_pairs must be null');
-    }
-    return { state: 'refused', error };
+export function parseComputed(raw: unknown): Computed {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('"computed" must be an object');
   }
-  if (!isCount(img.num_frame_pairs) || !isCount(img.per_loop_frame_pairs)) {
+  const c = raw as Record<string, unknown>;
+  const missing = COMPUTED_KEYS.filter((k) => !(k in c));
+  if (missing.length > 0) throw new Error(`"computed" has no ${missing.join(', ')}`);
+  const error = c.pairing_error;
+  if (error !== null) {
+    if (typeof error !== 'string' || error === '') {
+      throw new Error('computed.pairing_error must be a non-empty string or null');
+    }
+    if (c.num_frame_pairs !== null || c.per_loop_frame_pairs !== null) {
+      throw new Error('computed.pairing_error is set, so num_frame_pairs and per_loop_frame_pairs must be null');
+    }
+    return { num_frame_pairs: null, per_loop_frame_pairs: null, pairing_error: error };
+  }
+  if (!isCount(c.num_frame_pairs) || !isCount(c.per_loop_frame_pairs)) {
     throw new Error(
-      'images.num_frame_pairs and per_loop_frame_pairs must be whole numbers when there is no pairing_error',
+      'computed.num_frame_pairs and per_loop_frame_pairs must be whole numbers when there is no pairing_error',
     );
   }
-  return { state: 'counted', pairs: img.num_frame_pairs, perLoop: img.per_loop_frame_pairs };
+  return { num_frame_pairs: c.num_frame_pairs, per_loop_frame_pairs: c.per_loop_frame_pairs, pairing_error: null };
+}
+
+/**
+ * Read the pair count from a config's `computed` field: `undefined` before the config
+ * is fetched. Throws as {@link parseComputed} does.
+ */
+export function parsePairCount(computed: unknown): PairCount {
+  if (computed === undefined) return { state: 'unloaded' };
+  const c = parseComputed(computed);
+  if (c.pairing_error !== null) return { state: 'refused', error: c.pairing_error };
+  return { state: 'counted', pairs: c.num_frame_pairs as number, perLoop: c.per_loop_frame_pairs as number };
 }
 
 /** The pair count to show, or the reason there is none, for a Run or Setup panel. */
@@ -72,40 +98,13 @@ export interface PairStatus {
  * `parsePairCount` for display: a refusal's message, or a contract fault worded as an
  * unreadable count, becomes `error`, which blocks Run; `pairs` is null until counted.
  */
-export function pairStatus(images: Record<string, unknown> | null | undefined): PairStatus {
+export function pairStatus(computed: unknown): PairStatus {
   let pc: PairCount;
   try {
-    pc = parsePairCount(images);
+    pc = parsePairCount(computed);
   } catch (e) {
     return { pairs: null, error: `The pair count from the backend is unreadable: ${errorMessage(e)}` };
   }
   if (pc.state === 'refused') return { pairs: null, error: pc.error };
   return { pairs: pc.state === 'counted' ? pc.pairs : null, error: null };
-}
-
-/**
- * Merge `updated.images` from an update_config response into the GUI's images.
- *
- * When the response carries a count, the three server keys are replaced as one:
- * `pairing_error` becomes null when the response has none, so an error from an
- * earlier refusal is never left beside a fresh count. (The page's state update
- * merges shallowly, so an absent key would keep the old error; null overrides it.)
- */
-export function mergeImagesUpdate(
-  current: Record<string, unknown>,
-  updated: Record<string, unknown>,
-): Record<string, unknown> {
-  const merged = { ...current, ...updated };
-  if ('num_frame_pairs' in updated) merged.pairing_error = updated.pairing_error ?? null;
-  return merged;
-}
-
-/** Throws when a config update would post a server-computed images key back. */
-export function assertNoServerOnlyKeys(payload: Record<string, unknown>): void {
-  const images = payload.images;
-  if (typeof images !== 'object' || images === null) return;
-  const posted = SERVER_ONLY_IMAGE_KEYS.filter((k) => k in images);
-  if (posted.length > 0) {
-    throw new Error(`images.${posted.join(', images.')} are computed by the backend and must not be posted`);
-  }
 }

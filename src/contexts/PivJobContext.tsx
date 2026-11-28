@@ -237,7 +237,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
 
   // Initialize active paths from config
   useEffect(() => {
-    const sourcePaths = config?.paths?.source_paths || [];
+    const sourcePaths = config.paths.source_paths;
     if (sourcePaths.length > 0) {
       const allPaths = sourcePaths.map((_: any, i: number) => i);
       setInstantaneousSettings(prev => ({ ...prev, activePaths: allPaths }));

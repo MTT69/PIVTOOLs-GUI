@@ -42,7 +42,7 @@ const sameTargets = (a: number[], b: number[]) => a.length === b.length && a.eve
  * range, else 0.
  */
 export function defaultDatasetIdx(config: any): number {
-  const n: number = config?.paths?.base_paths?.length ?? 0;
+  const n: number = config.paths.base_paths.length;
   const active: unknown = config?.paths?.active_paths;
   const first = Array.isArray(active) ? active.find(i => Number.isInteger(i) && i >= 0 && i < n) : undefined;
   return typeof first === "number" ? first : 0;

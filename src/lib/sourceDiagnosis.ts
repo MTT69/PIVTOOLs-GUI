@@ -323,6 +323,23 @@ export interface SetupPayload {
 }
 
 /**
+ * Every key {@link buildSetupPayload} may write, by section. Its patches are typed by this list,
+ * so writing a key it lacks fails the type check; the silent fill's keys are read from it.
+ */
+export const SETUP_PAYLOAD_KEYS = {
+  paths: ['source_paths', 'camera_subfolders', 'camera_count', 'camera_numbers'],
+  images: [
+    'image_type', 'image_format', 'start_index', 'use_camera_subfolders',
+    'pairing_preset', 'frame_stride', 'pair_stride',
+  ],
+} as const;
+
+/** A `paths` key a Setup apply writes. */
+export type SetupPathsKey = (typeof SETUP_PAYLOAD_KEYS.paths)[number];
+/** An `images` key a Setup apply writes. */
+export type SetupImagesKey = (typeof SETUP_PAYLOAD_KEYS.images)[number];
+
+/**
  * Map an apply onto the Setup store's `paths` / `images` patch. An `image_type` is
  * expanded with the Setup dropdown rule first, so every other key wins over it.
  */
@@ -332,11 +349,13 @@ export function buildSetupPayload(
   sourcePathIdx: number,
 ): SetupPayload {
   parseApply(apply);
-  const paths: Record<string, unknown> = {};
-  const images: Record<string, unknown> = {};
+  const paths: { [K in SetupPathsKey]?: unknown } = {};
+  const images: { [K in SetupImagesKey]?: unknown } = {};
 
   if (apply.image_type !== undefined) {
-    Object.assign(images, imageTypeDefaults(apply.image_type, config.images.start_index));
+    const defaults = imageTypeDefaults(apply.image_type, config.images.start_index);
+    // Indexing `images` by every default's name fails the type check for a name it does not list.
+    for (const key of Object.keys(defaults) as (keyof ImageTypeDefaults)[]) images[key] = defaults[key];
   }
   if (apply.source_path !== undefined) {
     paths.source_paths = withSourceAt(config.paths.source_paths, sourcePathIdx, sanitizePath(apply.source_path));

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/api";
 import {
   DiagnosisEntry,
   MergedSuggestion,
@@ -12,9 +11,12 @@ import {
   mergeSuggestions,
   warningLines,
 } from "@/lib/sourceDiagnosis";
+import { saveErrorText } from "@/lib/api";
+import { settingsFilePointer } from "@/lib/settingsFileRefusal";
 import { WarningLines } from "@/components/shared/WarningLines";
 
-type OnApply = (apply: SuggestionApply) => Promise<void>;
+/** Writes a suggestion; what it resolves to is not read here. */
+type OnApply = (apply: SuggestionApply) => Promise<unknown>;
 
 /**
  * Shared apply state: one in-flight flag (all buttons of a group disable together)
@@ -34,7 +36,7 @@ function useApply(onApply: OnApply, resetKey: unknown) {
     try {
       await onApply(apply);
     } catch (e) {
-      setError(`Could not apply: ${errorMessage(e)}`);
+      setError(`Could not apply: ${settingsFilePointer(e) ?? saveErrorText(e)}`);
     } finally {
       setApplying(false);
     }
@@ -170,6 +172,23 @@ export function SourceDiagnosis({
         </>
       )}
       {error && <p className="text-xs text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+/** One suggestion on its own line, message and button, as the diagnosis shows it. */
+export function SuggestionLine({
+  suggestion,
+  onApply,
+}: {
+  suggestion: MergedSuggestion;
+  onApply: OnApply;
+}) {
+  const { applying, error, run } = useApply(onApply, suggestion);
+  return (
+    <div>
+      <SuggestionRow suggestion={suggestion} applying={applying} run={run} />
+      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
   );
 }

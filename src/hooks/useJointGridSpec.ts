@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorldFrame, WorldFrameState } from "@/components/setup/WorldFrameSetup";
-import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { fetchJson, postJson } from "@/lib/api";
+import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 
 /**
  * Dotboard global-grid spec builder for the joint multi-camera flow (S2·C2).
@@ -190,7 +191,7 @@ function parseCameraExtends(raw: unknown): Record<number, [number, number]> {
 interface UseJointGridSpecArgs {
   cameras: number[];
   sourcePathIdx: number;
-  dotSpacingMm: number;
+  dotSpacingMm: number | null;
   imageFormat: string;
   imageType: string;
   /** Client-side snap of a click to the nearest detected dot in (camera, view); null if none. */
@@ -285,8 +286,8 @@ export function useJointGridSpec({
     if (cameras.length > 0 && !cameras.includes(datumCamera)) setDatumCameraRaw(cameras[0]);
   }, [cameras, datumCamera]);
 
-  // 0 means "unset" (the parent passes parseFloat(...) || 0): omit it so the
-  // backend falls to the sidecar value or raises the actionable geometry error.
+  // null (a blank spacing box) or 0 is unset: omit it so the backend falls to the
+  // sidecar value or raises the actionable geometry error.
   const boardParams = useCallback(
     () => (dotSpacingMm ? { dot_spacing_mm: dotSpacingMm } : {}),
     [dotSpacingMm],
@@ -303,6 +304,7 @@ export function useJointGridSpec({
 
   // ── Load the persisted coords for this source once (and whenever the source changes) ──
   const loadedForSourceRef = useRef<number | null>(null);
+  const calibrationFailure = useCalibrationFailure();
   // Last failed read/write of the persisted spec; cleared by the next success.
   const [inputsError, setInputsError] = useState<string | null>(null);
   useEffect(() => {
@@ -321,13 +323,13 @@ export function useJointGridSpec({
           setInputsError(null);
         }
       } catch (e) {
-        if (!cancelled) setInputsError(`Saved global coordinates could not be loaded: ${errorMessage(e)}`);
+        if (!cancelled) setInputsError(`Saved global coordinates could not be loaded: ${calibrationFailure(sourcePathIdx, e)}`);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [sourcePathIdx]);
+  }, [sourcePathIdx, calibrationFailure]);
 
   // ── Persistence into the sidecar inputs.mat (merges into the working coords; the stored
   //    detections are untouched server-side). The full merged block is sent — the endpoint
@@ -345,10 +347,10 @@ export function useJointGridSpec({
         });
         setInputsError(null);
       } catch (e) {
-        setInputsError(`Global-coordinate picks not saved: ${errorMessage(e)}`);
+        setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
       }
     },
-    [sourcePathIdx],
+    [sourcePathIdx, calibrationFailure],
   );
 
   // ── Restore a persisted spec (two phases, so useWorldFrame's view-change reset cannot wipe

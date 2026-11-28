@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { BoardAdapter } from './calibration/useCalibrationCore';
 import { PlanarModelType, usePlanarCalibration } from './calibration/usePlanarCalibration';
-import { SidecarSettings, numOrNull } from './calibration/shared';
+import { SidecarSettings, loadedNumberText, numOrNull } from './calibration/shared';
 
 export type { FrameDetection, WorldFrameClicks } from './calibration/shared';
 export type { CameraModel, JobStatus, MultiCameraJobStatus, ValidationResult } from './calibration/usePlanarCalibration';
@@ -24,7 +24,7 @@ export function useDotboardCalibration(
 
   const readSettings = useCallback((s: SidecarSettings) => {
     const dot = (s.methods?.dotboard ?? {}) as Record<string, unknown>;
-    setDotSpacingMm(dot.dot_spacing_mm == null ? '' : String(dot.dot_spacing_mm));
+    setDotSpacingMm(loadedNumberText(dot.dot_spacing_mm, 'methods.dotboard.dot_spacing_mm'));
     if (dot.model_type === 'pinhole' || dot.model_type === 'polynomial') setModelType(dot.model_type);
   }, []);
 

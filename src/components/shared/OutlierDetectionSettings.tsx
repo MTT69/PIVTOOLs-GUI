@@ -1,89 +1,127 @@
 "use client";
 
-import { useState, useEffect, memo, useRef } from "react";
+import { useState, memo, useRef } from "react";
+import type { UpdateConfigValue } from "@/hooks/useConfigUpdate";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { X, Plus } from "lucide-react";
+import { errorMessage } from "@/lib/api";
+import { fetchEntryDefaults } from "@/lib/configDefaults";
+import { ANY_NUMBER, ANY_NUMBER_OR_AUTO, ODD_KERNEL_SIZE, type NumberFieldRule } from "@/lib/numberField";
+import { NumberField } from "@/components/shared/NumberField";
 
 interface OutlierDetectionSettingsProps {
   config: any;
-  updateConfigValue: (path: string[], value: any) => void;
+  updateConfigValue: UpdateConfigValue;
   configPath?: 'outlier_detection' | 'ensemble_outlier_detection';
 }
 
+/** The outlier tests the config schema accepts. */
+type OutlierType = 'peak_mag' | 'median_2d' | 'sigma' | 'div_vort';
+
+/** One `methods` entry: its type and that type's parameters (`null` = worked out from the field). */
 interface OutlierMethod {
-  type: 'peak_mag' | 'median_2d' | 'sigma';
-  threshold?: number;
-  epsilon?: number;
-  size?: number;
-  sigma_threshold?: number;
+  type: OutlierType;
+  [param: string]: number | null | string;
 }
 
-interface LocalOutlierMethod {
-  type: 'peak_mag' | 'median_2d' | 'sigma';
-  threshold: string;
-  epsilon: string;
-  size: string;
-  sigma_threshold: string;
+/** An `outlier_detection` or `ensemble_outlier_detection` block as the loaded config holds it. */
+interface OutlierBlock {
+  enabled: boolean;
+  methods: OutlierMethod[];
 }
+
+/** The test a new entry starts as. */
+const NEW_METHOD_TYPE: OutlierType = 'peak_mag';
+
+const TYPE_LABELS: Record<OutlierType, string> = {
+  peak_mag: 'Peak Magnitude',
+  median_2d: 'Median 2D',
+  sigma: 'Sigma (Local Std Dev)',
+  div_vort: 'Divergence / Vorticity',
+};
+
+interface ParamField {
+  key: string;
+  label: string;
+  rule: NumberFieldRule;
+  placeholder?: string;
+}
+
+/** The parameters each test shows, in order. Their values (and a new entry's) come from the config. */
+const PARAM_FIELDS: Record<OutlierType, ParamField[]> = {
+  peak_mag: [{ key: 'threshold', label: 'Threshold', rule: ANY_NUMBER }],
+  median_2d: [
+    { key: 'epsilon', label: 'Epsilon', rule: ANY_NUMBER },
+    { key: 'threshold', label: 'Threshold', rule: ANY_NUMBER },
+    { key: 'size', label: 'Window Size (odd)', rule: ODD_KERNEL_SIZE },
+  ],
+  sigma: [{ key: 'sigma_threshold', label: 'Sigma Threshold', rule: ANY_NUMBER }],
+  div_vort: [
+    { key: 'div_thresh', label: 'Divergence Threshold', rule: ANY_NUMBER_OR_AUTO, placeholder: 'auto (6 × MAD)' },
+    { key: 'vort_thresh', label: 'Vorticity Threshold', rule: ANY_NUMBER_OR_AUTO, placeholder: 'auto (6 × MAD)' },
+  ],
+};
 
 const OutlierDetectionSettings = memo(function OutlierDetectionSettings({
   config,
   updateConfigValue,
   configPath = 'outlier_detection'
 }: OutlierDetectionSettingsProps) {
-  const outlierConfig = config?.[configPath] || { enabled: true, methods: [] };
-  const methods = outlierConfig.methods || [];
+  const outlierConfig: OutlierBlock = config[configPath];
+  const methods = outlierConfig.methods;
 
-  const [localMethods, setLocalMethods] = useState<LocalOutlierMethod[]>([]);
-  const isUserEditingRef = useRef(false);
+  // A new entry or a type change fetches the test's defaults. A failed fetch is shown (under
+  // the list for an add, under the entry for a type change) and changes nothing. Every Add
+  // adds; of the type changes of one entry only the latest may write. Each writes onto the
+  // list as saved when its fetch answers, so an edit made meanwhile is kept.
+  const [listError, setListError] = useState<string | null>(null);
+  const [typeError, setTypeError] = useState<{ index: number; message: string } | null>(null);
+  const typeSeqRef = useRef<Record<number, number>>({});
+  const methodsRef = useRef(methods);
+  methodsRef.current = methods;
 
-  useEffect(() => {
-    // Don't sync from config while user is editing
-    if (isUserEditingRef.current) return;
+  const saveMethods = (newMethods: OutlierMethod[]) => updateConfigValue([configPath, 'methods'], newMethods);
 
-    const locals: LocalOutlierMethod[] = methods.map((m: OutlierMethod) => ({
-      ...m,
-      threshold: m.threshold?.toString() ?? (m.type === 'median_2d' ? '2.0' : '0.2'),
-      epsilon: m.epsilon?.toString() ?? '0.1',
-      size: m.size?.toString() ?? '5',
-      sigma_threshold: m.sigma_threshold?.toString() ?? '3.0'
-    }));
-    setLocalMethods(locals);
-  }, [methods]);
+  const addOutlierMethod = async () => {
+    setListError(null);
+    try {
+      const entry = await fetchEntryDefaults('outlier', NEW_METHOD_TYPE);
+      saveMethods([...methodsRef.current, entry as OutlierMethod]);
+    } catch (e) {
+      setListError(`Could not add a method: ${errorMessage(e)}`);
+    }
+  };
 
-  const addOutlierMethod = () => {
-    const newMethods = [...methods, { type: 'peak_mag', threshold: 0.2 }];
-    updateConfigValue([configPath, 'methods'], newMethods);
+  const changeType = async (index: number, type: OutlierType) => {
+    const seq = (typeSeqRef.current[index] ?? 0) + 1;
+    typeSeqRef.current[index] = seq;
+    const typeBefore = methods[index].type;
+    setTypeError(null);
+    try {
+      const entry = await fetchEntryDefaults('outlier', type);
+      if (seq !== typeSeqRef.current[index]) return;
+      const latest = methodsRef.current;
+      // A removal or reorder during the fetch put another entry at this position (or none):
+      // said under the list, since the entry it was asked of may be gone.
+      if (latest[index]?.type !== typeBefore) {
+        setListError(`Method ${index + 1} changed while its new type's defaults loaded, so its type was not changed: choose it again`);
+        return;
+      }
+      saveMethods(latest.map((m, i) => (i === index ? (entry as OutlierMethod) : m)));
+    } catch (e) {
+      if (seq !== typeSeqRef.current[index]) return;
+      setTypeError({ index, message: `Could not switch to ${TYPE_LABELS[type]}: ${errorMessage(e)}` });
+    }
   };
 
   const removeOutlierMethod = (index: number) => {
-    const newMethods = methods.filter((_: any, i: number) => i !== index);
-    updateConfigValue([configPath, 'methods'], newMethods);
+    saveMethods(methods.filter((_, i) => i !== index));
   };
 
-  const updateOutlierMethod = (index: number, field: string, value: any) => {
-    const newMethods = [...methods];
-    if (field === 'type') {
-      // Reset to sensible defaults when switching type
-      if (value === 'median_2d') {
-        newMethods[index] = { type: 'median_2d', epsilon: 0.1, threshold: 2.0, size: 5 };
-      } else if (value === 'peak_mag') {
-        newMethods[index] = { type: 'peak_mag', threshold: 0.2 };
-      } else if (value === 'sigma') {
-        newMethods[index] = { type: 'sigma', sigma_threshold: 3.0 };
-      }
-    } else {
-      newMethods[index] = { ...newMethods[index], [field]: value };
-    }
-    updateConfigValue([configPath, 'methods'], newMethods);
-  };
-
-  const toggleOutlierEnabled = () => {
-    updateConfigValue([configPath, 'enabled'], !outlierConfig.enabled);
-  };
+  const updateParam = (index: number, key: string, value: number | null) =>
+    saveMethods(methods.map((m, i) => (i === index ? { ...m, [key]: value } : m)));
 
   return (
     <div className="space-y-4">
@@ -92,7 +130,7 @@ const OutlierDetectionSettings = memo(function OutlierDetectionSettings({
         <Button
           variant={outlierConfig.enabled ? "default" : "outline"}
           size="sm"
-          onClick={toggleOutlierEnabled}
+          onClick={() => updateConfigValue([configPath, 'enabled'], !outlierConfig.enabled)}
         >
           {outlierConfig.enabled ? "Enabled" : "Disabled"}
         </Button>
@@ -102,13 +140,14 @@ const OutlierDetectionSettings = memo(function OutlierDetectionSettings({
         <>
           <div className="flex items-center justify-between">
             <Label className="text-sm font-semibold">Detection Methods</Label>
-            <Button variant="outline" size="sm" onClick={addOutlierMethod}>
+            <Button variant="outline" size="sm" onClick={() => void addOutlierMethod()}>
               <Plus className="h-3 w-3 mr-1" /> Add Method
             </Button>
           </div>
+          {listError && <p className="text-xs text-red-600">{listError}</p>}
 
           <div className="space-y-3">
-            {methods.map((method: OutlierMethod, i: number) => (
+            {methods.map((method, i) => (
               <div key={i} className="p-3 bg-white border rounded-lg space-y-3">
                 <div className="flex items-center justify-between">
                   <Label className="text-xs font-medium">Method {i + 1}</Label>
@@ -125,171 +164,33 @@ const OutlierDetectionSettings = memo(function OutlierDetectionSettings({
                   <div className="space-y-1">
                     <Label className="text-xs">Type</Label>
                     <Select
-                      value={method.type || 'peak_mag'}
-                      onValueChange={(value) => updateOutlierMethod(i, 'type', value)}
+                      value={method.type}
+                      onValueChange={(value) => void changeType(i, value as OutlierType)}
                     >
                       <SelectTrigger className="h-8 text-sm">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="peak_mag">Peak Magnitude</SelectItem>
-                        <SelectItem value="median_2d">Median 2D</SelectItem>
-                        <SelectItem value="sigma">Sigma (Local Std Dev)</SelectItem>
+                        {(Object.keys(TYPE_LABELS) as OutlierType[]).map((t) => (
+                          <SelectItem key={t} value={t}>{TYPE_LABELS[t]}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
+                    {typeError?.index === i && <p className="text-xs text-red-600">{typeError.message}</p>}
                   </div>
 
-                  {method.type === 'peak_mag' && (
-                    <div className="space-y-1">
-                      <Label className="text-xs">Threshold</Label>
-                      <Input
+                  {PARAM_FIELDS[method.type].map((field) => (
+                    <div key={field.key} className="space-y-1">
+                      <Label className="text-xs">{field.label}</Label>
+                      <NumberField
                         className="h-8 text-sm"
-                        type="text"
-                        value={localMethods[i]?.threshold ?? '0.2'}
-                        onFocus={() => { isUserEditingRef.current = true; }}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const newLocal = [...localMethods];
-                          newLocal[i] = { ...newLocal[i], threshold: val };
-                          setLocalMethods(newLocal);
-                        }}
-                        onBlur={() => {
-                          isUserEditingRef.current = false;
-                          const val = localMethods[i]?.threshold;
-                          const num = parseFloat(val);
-                          if (!isNaN(num) && val !== '' && val !== undefined) {
-                            updateOutlierMethod(i, 'threshold', num);
-                          } else {
-                            const defaultVal = 0.2;
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], threshold: defaultVal.toString() };
-                            setLocalMethods(newLocal);
-                            updateOutlierMethod(i, 'threshold', defaultVal);
-                          }
-                        }}
+                        value={method[field.key] as number | null}
+                        rule={field.rule}
+                        placeholder={field.placeholder}
+                        onCommit={(v) => updateParam(i, field.key, v)}
                       />
                     </div>
-                  )}
-
-                  {method.type === 'median_2d' && (
-                    <>
-                      <div className="space-y-1">
-                        <Label className="text-xs">Epsilon</Label>
-                        <Input
-                          className="h-8 text-sm"
-                          type="text"
-                          value={localMethods[i]?.epsilon ?? '0.1'}
-                          onFocus={() => { isUserEditingRef.current = true; }}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], epsilon: val };
-                            setLocalMethods(newLocal);
-                          }}
-                          onBlur={() => {
-                            isUserEditingRef.current = false;
-                            const val = localMethods[i]?.epsilon;
-                            const num = parseFloat(val);
-                            if (!isNaN(num) && val !== '' && val !== undefined) {
-                              updateOutlierMethod(i, 'epsilon', num);
-                            } else {
-                              const defaultVal = 0.1;
-                              const newLocal = [...localMethods];
-                              newLocal[i] = { ...newLocal[i], epsilon: defaultVal.toString() };
-                              setLocalMethods(newLocal);
-                              updateOutlierMethod(i, 'epsilon', defaultVal);
-                            }
-                          }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-xs">Threshold</Label>
-                        <Input
-                          className="h-8 text-sm"
-                          type="text"
-                          value={localMethods[i]?.threshold ?? '2.0'}
-                          onFocus={() => { isUserEditingRef.current = true; }}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], threshold: val };
-                            setLocalMethods(newLocal);
-                          }}
-                          onBlur={() => {
-                            isUserEditingRef.current = false;
-                            const val = localMethods[i]?.threshold;
-                            const num = parseFloat(val);
-                            if (!isNaN(num) && val !== '' && val !== undefined) {
-                              updateOutlierMethod(i, 'threshold', num);
-                            } else {
-                              const defaultVal = 2.0;
-                              const newLocal = [...localMethods];
-                              newLocal[i] = { ...newLocal[i], threshold: defaultVal.toString() };
-                              setLocalMethods(newLocal);
-                              updateOutlierMethod(i, 'threshold', defaultVal);
-                            }
-                          }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-xs">Window Size</Label>
-                        <Input
-                          className="h-8 text-sm"
-                          type="text"
-                          value={localMethods[i]?.size ?? '5'}
-                          onFocus={() => { isUserEditingRef.current = true; }}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], size: val };
-                            setLocalMethods(newLocal);
-                          }}
-                          onBlur={() => {
-                            isUserEditingRef.current = false;
-                            let n = parseInt(localMethods[i]?.size, 10);
-                            if (isNaN(n) || n < 3) n = 5;
-                            if (n % 2 === 0) n = n + 1;  // enforce an odd neighbourhood
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], size: n.toString() };
-                            setLocalMethods(newLocal);
-                            updateOutlierMethod(i, 'size', n);
-                          }}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {method.type === 'sigma' && (
-                    <div className="space-y-1">
-                      <Label className="text-xs">Sigma Threshold</Label>
-                      <Input
-                        className="h-8 text-sm"
-                        type="text"
-                        value={localMethods[i]?.sigma_threshold ?? '3.0'}
-                        onFocus={() => { isUserEditingRef.current = true; }}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const newLocal = [...localMethods];
-                          newLocal[i] = { ...newLocal[i], sigma_threshold: val };
-                          setLocalMethods(newLocal);
-                        }}
-                        onBlur={() => {
-                          isUserEditingRef.current = false;
-                          const val = localMethods[i]?.sigma_threshold;
-                          const num = parseFloat(val);
-                          if (!isNaN(num) && val !== '' && val !== undefined) {
-                            updateOutlierMethod(i, 'sigma_threshold', num);
-                          } else {
-                            const defaultVal = 3.0;
-                            const newLocal = [...localMethods];
-                            newLocal[i] = { ...newLocal[i], sigma_threshold: defaultVal.toString() };
-                            setLocalMethods(newLocal);
-                            updateOutlierMethod(i, 'sigma_threshold', defaultVal);
-                          }
-                        }}
-                      />
-                    </div>
-                  )}
+                  ))}
                 </div>
               </div>
             ))}

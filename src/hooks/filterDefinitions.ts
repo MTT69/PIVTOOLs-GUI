@@ -1,4 +1,4 @@
-import { FilterType, ImageFilter } from './useImageFilters';
+import type { FilterType, ImageFilter } from './useImageFilters';
 
 export interface FilterDefinition {
   type: FilterType;
@@ -8,8 +8,8 @@ export interface FilterDefinition {
   parameters: {
     name: string;
     key: keyof ImageFilter;
-    type: 'number' | 'tuple' | 'text' | 'select';
-    default: any;
+    /** `kernel`: an odd [height, width] kernel size. `tuple`: any whole-number pair (the CLAHE tile grid). */
+    type: 'number' | 'tuple' | 'kernel' | 'text' | 'select';
     min?: number;
     max?: number;
     step?: number;
@@ -32,7 +32,26 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
     name: 'POD Filter',
     description: 'Proper Orthogonal Decomposition - removes coherent structures. Uses global batch size (set in Performance settings).',
     category: 'batch',
-    parameters: []
+    parameters: [
+      {
+        name: 'Eigenvector Mean Threshold',
+        key: 'eps_auto_psi',
+        type: 'number',
+        min: 0.001,
+        max: 1.0,
+        step: 0.001,
+        description: 'Noise modes start at the first mode whose eigenvector mean is below this (and whose eigenvalue difference passes too)'
+      },
+      {
+        name: 'Eigenvalue Difference Threshold',
+        key: 'eps_auto_sigma',
+        type: 'number',
+        min: 0.001,
+        max: 1.0,
+        step: 0.001,
+        description: 'Noise modes start at the first mode whose eigenvalue difference is below this times the largest eigenvalue (and whose eigenvector mean passes too)'
+      }
+    ]
   },
 
   // Spatial Filters
@@ -53,7 +72,6 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
         name: 'Clip Limit',
         key: 'clip_limit',
         type: 'number',
-        default: 2.0,
         min: 0.1,
         max: 40.0,
         step: 0.1,
@@ -63,11 +81,10 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
         name: 'Tile Grid Size',
         key: 'tile_grid_size',
         type: 'tuple',
-        default: [8, 8],
         min: 2,
         max: 64,
         step: 1,
-        description: 'Grid size for local histogram regions'
+        description: 'Tiles down (H) and across (W), each equalised on its own histogram'
       }
     ]
   },
@@ -80,18 +97,13 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width] (odd numbers only)'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       },
       {
         name: 'Sigma',
         key: 'sigma',
         type: 'number',
-        default: 1.0,
         min: 0.1,
         max: 10.0,
         step: 0.1,
@@ -108,12 +120,8 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [5, 5],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width] (odd numbers only)'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       }
     ]
   },
@@ -126,12 +134,8 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width]'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       }
     ]
   },
@@ -144,18 +148,13 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width]'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       },
       {
         name: 'Max Gain',
         key: 'max_gain',
         type: 'number',
-        default: 1.0,
         min: 0.1,
         max: 10.0,
         step: 0.1,
@@ -172,18 +171,13 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width]'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       },
       {
         name: 'Max Gain',
         key: 'max_gain',
         type: 'number',
-        default: 1.0,
         min: 0.1,
         max: 10.0,
         step: 0.1,
@@ -200,18 +194,13 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width]'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       },
       {
         name: 'Max Gain',
         key: 'max_gain',
         type: 'number',
-        default: 1.0,
         min: 0.1,
         max: 10.0,
         step: 0.1,
@@ -235,12 +224,8 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
       {
         name: 'Kernel Size',
         key: 'size',
-        type: 'tuple',
-        default: [7, 7],
-        min: 3,
-        max: 21,
-        step: 2,
-        description: 'Kernel size [height, width]'
+        type: 'kernel',
+        description: 'Kernel size [height, width] in pixels, each odd (arrow keys step by 2)'
       }
     ]
   },
@@ -248,6 +233,28 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
 
 export function getFilterDefinition(type: FilterType): FilterDefinition | undefined {
   return FILTER_DEFINITIONS.find(f => f.type === type);
+}
+
+function requireDefinition(type: unknown): FilterDefinition {
+  const definition = FILTER_DEFINITIONS.find(f => f.type === type);
+  if (!definition) throw new Error(`"${String(type)}" is not a filter this GUI knows`);
+  return definition;
+}
+
+/**
+ * A filter as `filters` in config.yaml holds it: its type and the parameters its
+ * definition lists, each only when the filter has it. The config load and the save
+ * share this list, so every parameter of a filter reaches the file and no key the
+ * filter does not take does (the config schema refuses both a missing parameter and
+ * an unknown key).
+ */
+export function filterEntry(filter: { type: unknown; [key: string]: unknown }): ImageFilter {
+  const definition = requireDefinition(filter.type);
+  const entry: ImageFilter = { type: definition.type };
+  for (const param of definition.parameters) {
+    if (filter[param.key as string] !== undefined) entry[param.key] = filter[param.key as string];
+  }
+  return entry;
 }
 
 export function getBatchFilters(): FilterDefinition[] {

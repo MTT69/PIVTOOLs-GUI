@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { errorMessage, fetchJson, postJson } from '@/lib/api';
+import { errorMessage, fetchJson, postJson, saveErrorText } from '@/lib/api';
+import { fetchCalibrationSources } from '@/lib/configBody';
+import { retrySource, settingsFilePointer } from '@/lib/settingsFileRefusal';
+import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from '@/contexts/SettingsRefusalContext';
 import { isApplyJobActive } from '@/lib/applyJob';
-import { DiagnosisEntry, SuggestionApply, calibrationWrites, parseDiagnosis } from '@/lib/sourceDiagnosis';
-import { withSourceAt } from '@/lib/sourcePath';
+import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from '@/lib/sourceDiagnosis';
+import { CommitKind } from '@/lib/sourceFill';
+import { sanitizePath, withSourceAt } from '@/lib/sourcePath';
 import { NO_IDENTITIES } from '@/lib/cameraIdentity';
 import { CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
 import {
@@ -10,8 +14,16 @@ import {
   clearCalibrationFrameCache,
   warmCalibrationFrameCache,
 } from '@/hooks/useCalibrationImageViewer';
+import { useCalibrationFill } from '@/contexts/SourceFillContext';
+import { applyCalibrationSuggestion } from '@/lib/calibrationApply';
+import { commitCalibrationPath } from './commitCalibrationPath';
 import { useDebouncedTask } from './useDebouncedTask';
+import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
+import {
+  RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
+  restoreFields, storedFlag, storedText, storedTextList,
+} from './refusedSave';
 import {
   CalibrationValidation,
   CameraValidationResult,
@@ -20,10 +32,15 @@ import {
   ModelData,
   SavedWorldFrame,
   SidecarSettings,
+  INTERPOLATORS,
+  Interpolator,
+  PIV_TYPES,
+  PivType,
   ViewCount,
   autoViewCountText,
   calibrationIdentities,
   emptyValidation,
+  loadedNumberText,
   numOrNull,
   positiveIntOrNull,
 } from './shared';
@@ -39,10 +56,19 @@ export type CameraMode = 'mono' | 'pair';
  * What a board contributes to the shared core. Callbacks are read through a ref, so they may
  * be fresh closures every render; `methods` and `boardParams` are compared by value.
  */
+/** The settings the unmount flush names in its failure toast (the tab's error line is gone by then). */
+const SETTINGS_SETTING = 'Calibration settings';
+const SOURCES_SETTING = 'Calibration sources';
+/** The settings section a board's own fields live under (`BoardAdapter.methods`). */
+const BOARD_SECTION = 'methods';
+
 export interface BoardAdapter {
   /** Backend `board` key. */
   board: 'dotboard' | 'charuco' | 'stepped';
-  /** Hydrate the board's own state from a sidecar settings dict. */
+  /**
+   * Hydrate the board's own state from a sidecar settings dict. Throws, before setting
+   * anything, when a stored number is not a number (the load then fails and shows why).
+   */
   readSettings: (s: SidecarSettings) => void;
   /** The `methods` blocks this tab persists (backend deep-merges them into the sidecar). */
   methods: Record<string, unknown>;
@@ -60,53 +86,6 @@ export interface CalibrationCoreOptions {
   detections: boolean;
   /** Re-read config.yaml into the page, so `cameraOptions` follows a camera-count write. */
   refetchConfig: () => Promise<void>;
-}
-
-/** Where a calibration suggestion is written, and how the tab rehydrates afterwards. */
-export interface CalibrationApplyTarget {
-  sourcePathIdx: number;
-  calibrationSources: string[];
-  refetchConfig: () => Promise<void>;
-  /** Land the tab's own pending saves before the suggestion writes (awaited, never dropped). */
-  beforeWrite: () => Promise<void>;
-  /** Rehydrate the tab from the server with `sources`, then re-validate. */
-  reload: (sources: string[]) => Promise<void>;
-}
-
-/**
- * Write one suggestion. Config goes first: the sidecar save prunes `camera_subfolders` to the
- * configured camera count, so a camera-count change must land before the subfolders do.
- */
-export async function applyCalibrationSuggestion(
-  apply: SuggestionApply,
-  target: CalibrationApplyTarget,
-): Promise<void> {
-  const w = calibrationWrites(apply);
-  await target.beforeWrite();
-  // `sources` is always the list the server holds; once any write landed, a failure still
-  // rehydrates, so a later sources save cannot post a stale list over the server's.
-  let sources = target.calibrationSources;
-  let wrote = false;
-  try {
-    if (w.configPaths) {
-      await postJson('/backend/update_config', { paths: w.configPaths });
-      wrote = true;
-      await target.refetchConfig();
-    }
-    if (w.sourcePath !== undefined) {
-      const next = withSourceAt(sources, target.sourcePathIdx, w.sourcePath);
-      await postJson('/backend/update_config', { calibration: { calibration_sources: next } });
-      sources = next;
-      wrote = true;
-    }
-    if (w.image) {
-      await postJson('/backend/calibration/settings', { source_path_idx: target.sourcePathIdx, settings: { image: w.image } });
-    }
-  } catch (e) {
-    if (wrote) await target.reload(sources);
-    throw e;
-  }
-  await target.reload(sources);
 }
 
 /**
@@ -159,13 +138,16 @@ export function useCalibrationCore({
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
   const [dt, setDt] = useState('');
   const [datumFrame, setDatumFrame] = useState(1);
-  const [interpolator, setInterpolator] = useState<'cubic' | 'lanczos'>('lanczos');
-  const [pivType, setPivType] = useState<'instantaneous' | 'ensemble'>('instantaneous');
+  const [interpolator, setInterpolator] = useState<Interpolator>('lanczos');
+  const [pivType, setPivType] = useState<PivType>('instantaneous');
 
   // ---------- Status ----------
   const [configLoaded, setConfigLoaded] = useState(false);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
+  const noteSettingsAnswer = useNoteSettingsAnswer();
+  const calibrationFailure = useCalibrationFailure();
   const [validation, setValidation] = useState<CalibrationValidation | null>(null);
   const [validating, setValidating] = useState(false);
   const [viewerRefreshKey, setViewerRefreshKey] = useState('');
@@ -254,14 +236,19 @@ export function useCalibrationCore({
   // ---------- Hydration ----------
   const applySettings = useCallback((s: SidecarSettings) => {
     const img = s.image || {};
+    const rig = s.rig || {};
+    // Read first: a stored value that is not a number fails the load before any core field
+    // changes. The board hydrates first for the same reason (its reader throws before it sets).
+    const nViewsText = loadedNumberText(img.n_views, 'image.n_views');
+    const dtText = loadedNumberText(rig.dt, 'rig.dt');
+    adapterRef.current.readSettings(s);
     setImageFormat(img.image_format ?? '');
     if (img.image_type) setImageType(img.image_type);
-    setNumImages(img.n_views == null ? '' : String(img.n_views));
+    setNumImages(nViewsText);
     setZeroBasedIndexing(Boolean(img.zero_based_indexing));
     setUseCameraSubfolders(Boolean(img.use_camera_subfolders));
     setCameraSubfolders(Array.isArray(img.camera_subfolders) ? img.camera_subfolders : []);
-    const rig = s.rig || {};
-    setDt(rig.dt == null ? '' : String(rig.dt));
+    setDt(dtText);
     if (rig.datum_frame != null) setDatumFrame(Number(rig.datum_frame));
     if (rig.piv_type === 'instantaneous' || rig.piv_type === 'ensemble') setPivType(rig.piv_type);
     if (mode === 'pair') {
@@ -272,7 +259,6 @@ export function useCalibrationCore({
         setActiveCam(Number(rig.camera_pair[0]));
       }
     }
-    adapterRef.current.readSettings(s);
   }, [mode]);
 
   /**
@@ -294,14 +280,15 @@ export function useCalibrationCore({
       hydrationGenRef.current += 1;
       setHydrationTick(t => t + 1);
       setSettingsError(null);
+      noteSettingsAnswer(idx, null);
       settingsReadyRef.current = true;
       return data.settings as SidecarSettings;
     } catch (e) {
       if (!settingsSeq.isCurrent(token)) return null;
-      setSettingsError(`Failed to load calibration settings: ${errorMessage(e)}`);
+      setSettingsError(`Failed to load calibration settings: ${calibrationFailure(idx, e)}`);
       return null;
     }
-  }, [applySettings, settingsSeq]);
+  }, [applySettings, settingsSeq, noteSettingsAnswer, calibrationFailure]);
 
   // ---------- Validation ----------
   const validateImages = useCallback(async (fromSettings?: SidecarSettings | null) => {
@@ -330,7 +317,7 @@ export function useCalibrationCore({
           const r: CameraValidationResult = { ...raw, ...parseDiagnosis(raw) };
           return r;
         } catch (e) {
-          return emptyValidation(errorMessage(e));
+          return emptyValidation(calibrationFailure(sourcePathIdx, e));
         }
       }));
       if (!validateSeq.isCurrent(token)) return;
@@ -378,7 +365,7 @@ export function useCalibrationCore({
       if (validateSeq.isCurrent(token)) setValidating(false);
     }
   }, [validateSeq, imageFormat, imageType, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, nViews,
-      mode, cameras, sourcePathIdx, calibrationSources, cameraOptions]);
+      mode, cameras, sourcePathIdx, calibrationSources, cameraOptions, calibrationFailure]);
   const validateRef = useRef(validateImages);
   validateRef.current = validateImages;
 
@@ -387,8 +374,7 @@ export function useCalibrationCore({
     const load = async () => {
       let sources: string[] = [];
       try {
-        const cal = (await fetchJson('/backend/config')).calibration || {};
-        sources = Array.isArray(cal.calibration_sources) ? cal.calibration_sources : [];
+        sources = await fetchCalibrationSources();
         setCalibrationSources(sources);
         savedSourcesRef.current = JSON.stringify(sources);
         sourcesLoadedRef.current = true;
@@ -431,6 +417,40 @@ export function useCalibrationCore({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrationTick]);
 
+  // ---------- After a refused save: put the sent controls back (`putBackRefusedSave`) ----------
+  // One restorer per field the save sends; the board's own fields go back through its loader.
+  const restoreSent = useCallback((fields: RefusedField[]) => {
+    const isBoardField = (f: RefusedField) => f.path.startsWith(`${BOARD_SECTION}.`);
+    restoreFields(fields.filter((f) => !isBoardField(f)), {
+      'image.image_format': (f) => putBack(setImageFormat, f.sent as string, storedText(f)),
+      // A file holding no image type leaves the choice, as loading it does.
+      'image.image_type': (f) => { if (f.stored != null) putBack(setImageType, f.sent as string, storedText(f)); },
+      'image.n_views': (f) => putBackNumberText(setNumImages, f),
+      'image.zero_based_indexing': (f) => putBack(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
+      'image.use_camera_subfolders': (f) => putBack(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
+      'image.camera_subfolders': (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
+      'rig.camera': (f) => putBackNumber(setCamera, f),
+      'rig.camera_pair': (f) => {
+        const stored = f.stored;
+        if (stored == null) return;
+        if (!Array.isArray(stored) || stored.length !== 2 || !stored.every((c) => typeof c === 'number')) {
+          throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(stored)}, not two camera numbers`);
+        }
+        const sent = f.sent as [number, number];
+        putBack(setCam1, sent[0], stored[0]);
+        putBack(setCam2, sent[1], stored[1]);
+        // The shown camera follows its slot of the pair.
+        setActiveCam((shown) => (shown === sent[0] ? stored[0] : shown === sent[1] ? stored[1] : shown));
+      },
+      'rig.dt': (f) => putBackNumberText(setDt, f),
+      'rig.datum_frame': (f) => putBackNumber(setDatumFrame, f),
+      'rig.interpolator': (f) => putBackChoice(setInterpolator, f, INTERPOLATORS),
+      'rig.piv_type': (f) => putBackChoice(setPivType, f, PIV_TYPES),
+    });
+    putBackThroughLoader(fields.filter(isBoardField), BOARD_SECTION, adapterRef.current.methods,
+      (methods) => adapterRef.current.readSettings({ methods: methods as SidecarSettings['methods'] }));
+  }, []);
+
   // ---------- Debounced sidecar save (user edits only) ----------
   useEffect(() => {
     if (applyingRef.current) return;
@@ -442,8 +462,8 @@ export function useCalibrationCore({
     const payload = settingsPayload;
     const gen = hydrationGenRef.current;
     settingsSave.schedule(async (followUp) => {
+      const sent = JSON.parse(payload);
       try {
-        const sent = JSON.parse(payload);
         const res = await postJson('/backend/calibration/settings', { source_path_idx: idx, settings: sent });
         // The backend prunes camera_subfolders to the camera count and echoes the stored
         // list; adopt it so the next save does not re-send the stale entries.
@@ -460,16 +480,32 @@ export function useCalibrationCore({
           // Only over the list that was sent: an edit made while the save was in flight wins.
           if (adopted !== payload) setCameraSubfolders(prev => (JSON.stringify(prev) === sentSubfolders ? stored : prev));
         }
+        clearSaveError(SETTINGS_SETTING);
         if (followUp) setSettingsError(null);
       } catch (e) {
-        if (followUp) setSettingsError(`Failed to save calibration settings: ${errorMessage(e)}`);
+        // Flushed on unmount the tab is gone, so its error line cannot show: a toast does.
+        if (!followUp) {
+          toastSaveError(SETTINGS_SETTING, saveErrorText(e));
+          return;
+        }
+        // A refused change wrote nothing: the controls it sent go back to what the file holds.
+        const putBackProblem = await putBackRefusedSave(e, {
+          sourcePathIdx: idx, sent, isCurrent: () => gen === hydrationGenRef.current, restore: restoreSent,
+        });
+        // A file refused on disk goes to the panel (a still-refused file repeats the same refusal,
+        // which leaves it as it is); this line points there instead of repeating its problems.
+        noteSettingsAnswer(idx, e);
+        setSettingsError([
+          `Failed to save calibration settings: ${settingsFilePointer(e) ?? saveErrorText(e)}`, putBackProblem,
+        ].filter(Boolean).join(' '));
         return;
       }
       // Validation reads subfolders and 0/1 indexing from the persisted sidecar, so
       // re-validate after a save.
       if (followUp) void validateRef.current();
     });
-  }, [settingsPayload, configLoaded, calibrationSources, sourcePathIdx, settingsSave, applySettled]);
+  }, [settingsPayload, configLoaded, calibrationSources, sourcePathIdx, settingsSave, applySettled, restoreSent,
+      noteSettingsAnswer]);
 
   // ---------- Config-pointer save (calibration_sources only) ----------
   /** Rehydrate settings, model and detections from the directory `path` at index `idx`. */
@@ -479,6 +515,17 @@ export function useCalibrationCore({
     setSourceEpoch(e => e + 1);
     return s;
   }, [loadSettings]);
+
+  // ---------- Retry of a refused settings.yaml (the panel above the tabs) ----------
+  // Lands a pending save, then reads the selected source again in place, as a source switch does.
+  const retrySettings = useCallback(() => {
+    const idx = sourcePathIdx;
+    void retrySource(settingsSave.flush, async () => {
+      const s = await rehydrateSource(idx, calibrationSources[idx] ?? '');
+      void validateRef.current(s);
+    });
+  }, [sourcePathIdx, calibrationSources, settingsSave, rehydrateSource]);
+  useShowSettingsRefusal(sourcePathIdx, retrySettings);
 
   /**
    * Persist `calibration_sources`. When the path at `idx` changed in place, the backend now
@@ -507,9 +554,12 @@ export function useCalibrationCore({
       try {
         s = await saveSources(JSON.parse(sourcesJson), idx, followUp);
       } catch (e) {
-        if (followUp) setSourcesError(`Failed to save calibration sources: ${errorMessage(e)}`);
+        // Flushed on unmount the tab is gone, so its error line cannot show: a toast does.
+        if (followUp) setSourcesError(`Failed to save calibration sources: ${saveErrorText(e)}`);
+        else toastSaveError(SOURCES_SETTING, saveErrorText(e));
         return;
       }
+      clearSaveError(SOURCES_SETTING);
       if (!followUp) return;
       setSourcesError(null);
       if (loadedSourcePathRef.current !== loadedBefore) void validateRef.current(s);
@@ -548,12 +598,13 @@ export function useCalibrationCore({
         refetchConfig,
         beforeWrite: () => Promise.all([settingsSave.flush(), sourcesSave.flush()]).then(() => {}),
         reload: reloadSource,
+        noteSettingsAnswer,
       });
     } finally {
       applyingRef.current = false;
       setApplySettled(n => n + 1);
     }
-  }, [sourcePathIdx, calibrationSources, refetchConfig, settingsSave, sourcesSave, reloadSource]);
+  }, [sourcePathIdx, calibrationSources, refetchConfig, settingsSave, sourcesSave, reloadSource, noteSettingsAnswer]);
 
   // ---------- Pending-validation state the instant a validation input changes ----------
   // The backend resolves validation from the PERSISTED sidecar, so without this a previous
@@ -579,6 +630,7 @@ export function useCalibrationCore({
     ? `/backend/calibration/model?stereo=0&board=${adapter.board}&camera=${camera}&source_path_idx=${sourcePathIdx}`
     : `/backend/calibration/model?stereo=1&board=${adapter.board}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`;
   const loadModel = useCallback(async (): Promise<ModelData | null> => {
+    const idx = sourcePathIdx;
     const token = modelSeq.next();
     setModelLoading(true);
     setModelLoadError(null);
@@ -594,12 +646,12 @@ export function useCalibrationCore({
     } catch (e) {
       if (!modelSeq.isCurrent(token)) return null;
       setModelData(null);
-      setModelLoadError(`Failed to load model: ${errorMessage(e)}`);
+      setModelLoadError(`Failed to load model: ${calibrationFailure(idx, e)}`);
       return null;
     } finally {
       if (modelSeq.isCurrent(token)) setModelLoading(false);
     }
-  }, [modelSeq, modelUrl, mode]);
+  }, [modelSeq, modelUrl, mode, sourcePathIdx, calibrationFailure]);
 
   // Read at response time, so a generate that resolves after a selection change reloads the
   // model of the CURRENT selection, never the URL captured when the generate started.
@@ -661,8 +713,9 @@ export function useCalibrationCore({
    */
   const restoreDetections = useCallback(async () => {
     const token = detectionsSeq.next();
+    const body = detectionBody();
     try {
-      const data = await postJson('/backend/calibration/restore_detections', detectionBody());
+      const data = await postJson('/backend/calibration/restore_detections', body);
       if (!detectionsSeq.isCurrent(token)) return;
       if (data.exists) setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
       if (data.exists && data.fresh) {
@@ -684,9 +737,9 @@ export function useCalibrationCore({
       // A non-2xx here is a real fault (e.g. an unreadable inputs.mat), not "nothing saved".
       setDetections({});
       setDetectionsStale(null);
-      setDetectError(`Could not read saved detections: ${errorMessage(e)}`);
+      setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [detectionsSeq, detectionBody, cameras]);
+  }, [detectionsSeq, detectionBody, cameras, calibrationFailure]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the
@@ -719,17 +772,18 @@ export function useCalibrationCore({
       }
     } catch (e) {
       if (detectContextRef.current !== context) return;
-      setDetectError(`Detection failed on Cam${cam} frame ${frame}: ${errorMessage(e)}`);
+      setDetectError(`Detection failed on Cam${cam} frame ${frame}: ${calibrationFailure(sourcePathIdx, e)}`);
     }
-  }, [sourcePathIdx, boardParamsKey, imageFormat, imageType]);
+  }, [sourcePathIdx, boardParamsKey, imageFormat, imageType, calibrationFailure]);
 
   /** Detect every view of every camera in one round-trip; replaces the overlay. */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
     setDetecting(true);
     setDetections({});
+    const body = detectionBody();
     try {
-      const data = await postJson('/backend/calibration/detect_views', detectionBody());
+      const data = await postJson('/backend/calibration/detect_views', body);
       if (!detectionsSeq.isCurrent(token)) return;
       if (!data.success) {
         setDetectError(data.error || 'Detection failed');
@@ -749,11 +803,11 @@ export function useCalibrationCore({
       setDetectError(errs.length ? errs.join('; ') : null);
     } catch (e) {
       if (!detectionsSeq.isCurrent(token)) return;
-      setDetectError(`Detection failed: ${errorMessage(e)}`);
+      setDetectError(`Detection failed: ${calibrationFailure(body.source_path_idx, e)}`);
     } finally {
       if (detectionsSeq.isCurrent(token)) setDetecting(false);
     }
-  }, [detectionsSeq, detectionBody, cameras]);
+  }, [detectionsSeq, detectionBody, cameras, calibrationFailure]);
 
   /** Record the view count a generate response resolved (`frame_total` + its source). */
   const noteViewCount = useCallback((data: { frame_total: number; frame_total_source: string }) => {
@@ -803,6 +857,71 @@ export function useCalibrationCore({
   useEffect(() => {
     if (mode === 'pair' && activeCam !== cam1 && activeCam !== cam2) setActiveCam(cam1);
   }, [mode, activeCam, cam1, cam2]);
+
+  // ---------- Source path box: the selected source's entry of calibration_sources ----------
+  // Functional update: a pick writes the text and then the path in one event.
+  const setSourcePath = useCallback((path: string) => {
+    setCalibrationSources(prev => withSourceAt(prev, sourcePathIdx, path));
+  }, [sourcePathIdx]);
+
+  // ---------- Silent fill of a committed source path (`commitCalibrationPath`) ----------
+  // The lines and the commit chain are held above the tabs, so a fill that ends after a tab
+  // switch still shows its line on return.
+  const fillLines = useCalibrationFill();
+
+  /**
+   * A picked path, or a typed path the user left: save it, then (when it changed) detect
+   * `detectPath` and write the fill through `applyCalibrationSuggestion`. Saves are held from
+   * the path save until the commit settles, as for an applied suggestion.
+   */
+  const commitSourcePath = useCallback(async (kind: CommitKind, raw: string, detectPath: string) => {
+    const path = sanitizePath(raw);
+    setSourcePath(path);
+    // An unloaded list must never be saved over the server's.
+    const serverSources = (): string[] => {
+      if (!sourcesLoadedRef.current || savedSourcesRef.current === null) {
+        throw new Error('the calibration sources did not load; reload the page');
+      }
+      return JSON.parse(savedSourcesRef.current);
+    };
+    // In order: a pending settings save resolves its folder by index, so it lands before the
+    // source list can move the index to another folder.
+    const flushSaves = async () => {
+      await settingsSave.flush();
+      await sourcesSave.flush();
+    };
+    const idx = sourcePathIdx;
+    const result = await commitCalibrationPath(fillLines, kind, path, detectPath, idx, {
+      savedPath: (i) => (sourcesLoadedRef.current && savedSourcesRef.current !== null
+        ? JSON.parse(savedSourcesRef.current)[i] : undefined),
+      serverSources,
+      hold: async () => {
+        applyingRef.current = true;
+        await flushSaves();
+      },
+      release: () => {
+        applyingRef.current = false;
+        setApplySettled(n => n + 1);
+      },
+      saveSources: async (sources) => { await saveSources(sources, idx, true); },
+      applyTarget: { refetchConfig, beforeWrite: flushSaves, reload: reloadSource, noteSettingsAnswer },
+    });
+    // A fill re-validates through its reload; otherwise the form now holds the saved path's settings.
+    if (result === 'not_filled') void validateRef.current();
+  }, [sourcePathIdx, setSourcePath, settingsSave, sourcesSave, saveSources, refetchConfig, reloadSource, fillLines,
+      noteSettingsAnswer]);
+
+  const pickSourcePath = useCallback((path: string, detectPath: string) => {
+    void commitSourcePath('pick', path, detectPath);
+  }, [commitSourcePath]);
+  const leaveSourcePath = useCallback((path: string) => { void commitSourcePath('blur', path, path); }, [commitSourcePath]);
+
+  /** Apply the camera change held back from this source's fill (it also changes Setup). */
+  const applyDetectedCameras = useCallback(async (apply: SuggestionApply) => {
+    await applySuggestion(apply);
+    fillLines.camerasApplied(sourcePathIdx);
+  }, [applySuggestion, fillLines, sourcePathIdx]);
+  const sourceLine = fillLines.view(sourcePathIdx, calibrationSources[sourcePathIdx] ?? '');
 
   // ---------- Camera subfolders: addressed by camera number (backend reads subfolders[camera-1]) ----------
   const setSubfolderFor = useCallback((cam: number, value: string) => {
@@ -861,7 +980,8 @@ export function useCalibrationCore({
     // form
     imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
     zeroBasedIndexing, setZeroBasedIndexing,
-    calibrationSources, setCalibrationSources, useCameraSubfolders, setUseCameraSubfolders,
+    calibrationSources, setSourcePath, pickSourcePath, leaveSourcePath, sourceLine, applyDetectedCameras,
+    useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
     dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
     nViews, frameCount, autoViewCountText: autoViewCountText(autoViewCount), noteViewCount,

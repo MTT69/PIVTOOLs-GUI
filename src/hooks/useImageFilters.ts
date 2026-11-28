@@ -1,23 +1,23 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { ApiError, fetchJson, postJson, errorMessage } from '@/lib/api';
 import type { DisplayBounds, DisplayStats } from '@/hooks/useImagePair';
+import { filterEntry } from '@/hooks/filterDefinitions';
+import { fetchEntryDefaults } from '@/lib/configDefaults';
 
 export type FilterType =
   | "time" | "pod"  // Batch filters
   | "lmax" | "maxnorm" | "meannorm" | "median" | "norm" | "norm2" | "ssmin" | "gaussian" | "invert" | "clahe";  // Spatial filters
 
+/** One `filters` entry. Each type's parameters are listed in `filterDefinitions.ts`. */
 export interface ImageFilter {
   type: FilterType;
   size?: [number, number];  // For spatial filters like median, lmax, maxnorm, norm
   sigma?: number;  // For gaussian
   clip_limit?: number;  // For clahe
   tile_grid_size?: [number, number];  // For clahe
-  max_gain?: number;  // For maxnorm, norm
-  threshold?: number;  // For lmax
-  n?: number;  // For time (temporal) filter
-  offset?: number;  // For time (temporal) filter
-  white?: number;  // For norm
-  bg?: [number, number];  // For background subtraction
+  max_gain?: number;  // For maxnorm, norm, norm2
+  eps_auto_psi?: number;  // For pod
+  eps_auto_sigma?: number;  // For pod
   [key: string]: any;  // Allow dynamic filter parameter access
 }
 
@@ -31,6 +31,8 @@ export function useImageFilters(backendUrl: string) {
   const [needsProcessing, setNeedsProcessing] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const [processingBlocked, setProcessingBlocked] = useState(false);
+  // Why the last Add Filter added nothing (its defaults could not be fetched); null otherwise.
+  const [addFilterError, setAddFilterError] = useState<string | null>(null);
   // True while the in-flight processing request runs a caller-supplied filtersOverride (a display
   // preview, not the user's filter list), so it must not block edits to the user's filters
   const previewInFlightRef = useRef(false);
@@ -51,6 +53,11 @@ export function useImageFilters(backendUrl: string) {
 
   // Read-only access to filters
   const filters = filtersInternal;
+
+  /** Show the saved list again after its save was refused; not blocked by processing, since it undoes an edit. */
+  const restoreFilters = useCallback((saved: ImageFilter[]) => {
+    setFiltersInternal(saved);
+  }, []);
 
   // Cancel ongoing processing
   const cancelProcessing = useCallback(async () => {
@@ -246,24 +253,15 @@ export function useImageFilters(backendUrl: string) {
     }
   }, [backendUrl, filters]);
 
-  // Add filter with default parameters based on type
-  const addFilter = (type: FilterType, params: Partial<ImageFilter> = {}) => {
-    const defaultParams: Record<FilterType, Partial<ImageFilter>> = {
-      time: {},
-      pod: {},
-      lmax: { size: [7, 7] },
-      maxnorm: { size: [7, 7], max_gain: 1.0 },
-      meannorm: {},
-      median: { size: [5, 5] },
-      norm: { size: [7, 7], max_gain: 1.0 },
-      norm2: { size: [7, 7], max_gain: 1.0 },
-      ssmin: { size: [7, 7] },
-      gaussian: { sigma: 1.0, size: [7, 7] },
-      invert: {},
-      clahe: { clip_limit: 2.0, tile_grid_size: [8, 8] as [number, number] },
-    };
-
-    setFilters(f => [...f, { type, ...defaultParams[type], ...params }]);
+  // Add a filter pre-filled from the config schema; a failed fetch is shown and adds nothing.
+  const addFilter = async (type: FilterType) => {
+    setAddFilterError(null);
+    try {
+      const entry = filterEntry(await fetchEntryDefaults('filter', type));
+      setFilters(f => [...f, entry]);
+    } catch (e) {
+      setAddFilterError(`Could not add the ${type} filter: ${errorMessage(e)}`);
+    }
   };
 
   // Update filter parameters
@@ -356,7 +354,9 @@ export function useImageFilters(backendUrl: string) {
   return {
     filters,
     setFilters,
+    restoreFilters,
     addFilter,
+    addFilterError,
     updateFilter,
     removeFilter,
     moveFilter,

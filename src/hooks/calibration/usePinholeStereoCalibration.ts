@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import { errorMessage, postJson } from '@/lib/api';
+import { postJson } from '@/lib/api';
 import { BoardAdapter, useCalibrationCore } from './useCalibrationCore';
+import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { CameraValidationResult, FrameDetection, ModelData, WorldFrameClicks, numOrNull } from './shared';
 
 /** Per-camera pinhole intrinsics (stereo enrichment). */
@@ -105,6 +106,7 @@ export function usePinholeStereoCalibration(
   refetchConfig: () => Promise<void>,
 ) {
   const core = useCalibrationCore({ adapter, mode: 'pair', cameraOptions, detections: true, refetchConfig });
+  const calibrationFailure = useCalibrationFailure();
   const { cam1, cam2, sourcePathIdx, datumFrame, nViews, frameCount, imageFormat, imageType, dt } = core;
   const [jobStatus, setJobStatus] = useState<StereoJobStatus | null>(null);
   const boardParamsKey = JSON.stringify(adapter.boardParams);
@@ -153,12 +155,12 @@ export function usePinholeStereoCalibration(
       }
     } catch (e) {
       if (!core.isGenerateCurrent(token)) { setJobStatus(null); return; }
-      setJobStatus({ status: 'failed', progress: 0, processed_pairs: 0, valid_pairs: 0, total_pairs: null, error: errorMessage(e) });
+      setJobStatus({ status: 'failed', progress: 0, processed_pairs: 0, valid_pairs: 0, total_pairs: null, error: calibrationFailure(sourcePathIdx, e) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameCount, cam1, cam2, dt, sourcePathIdx, adapter.board, boardParamsKey, datumFrame, nViews,
       imageFormat, imageType, fixK2, fewViews, core.beginGenerate, core.isGenerateCurrent, core.setGeneratedModel,
-      core.noteViewCount]);
+      core.noteViewCount, calibrationFailure]);
 
   const stereoModel = useMemo(() => {
     const d = core.modelData;

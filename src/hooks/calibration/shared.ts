@@ -5,17 +5,79 @@
 import { Diagnosis } from '@/lib/sourceDiagnosis';
 import { errorMessage } from '@/lib/api';
 import { CameraIdentities, NO_IDENTITIES, recordingIdentities } from '@/lib/cameraIdentity';
+import { ANY_NUMBER_OR_AUTO, parseNumberField, type NumberFieldRule } from '@/lib/numberField';
 
-/** Parse a numeric form field; null when empty/invalid (the field is unset). */
+/*
+ * The calibration form holds its number settings (Δt, px/mm, board geometry, view count) as
+ * text: blank is unset, and the backend then uses the sidecar or says what is missing. The text
+ * only ever comes from a number box that committed it (`useNumberField`, which refuses text
+ * that does not read) or from a loaded number, so the readers below throw on any other text
+ * rather than read its leading digits.
+ */
+
+/*
+ * Ranges of ChArUco settings are the sidecar schema's (`calibration_sidecar.py`), repeated here
+ * so the box refuses an out-of-range value instead of a refused save putting it back.
+ */
+
+/**
+ * The fewest squares a ChArUco board has along a side: OpenCV's board needs one interior corner
+ * (the sidecar schema's `CHARUCO_MIN_SQUARES`).
+ */
+const CHARUCO_MIN_SQUARES = 2;
+
+/** A ChArUco square count: a whole number of at least 2, or blank (unset). */
+export const CHARUCO_SQUARES = { kind: 'integer', blank: 'null', min: CHARUCO_MIN_SQUARES } as const satisfies NumberFieldRule;
+
+/*
+ * The two ChArUco detector settings the sidecar requires (it refuses a null): a blank box is an
+ * error, never saved.
+ */
+
+/** Corners a ChArUco view must show to be used: a whole number of at least 1. */
+export const MIN_CORNERS = { kind: 'integer', min: 1 } as const satisfies NumberFieldRule;
+
+/** Marker side over square side on a ChArUco board: strictly between 0 and 1. */
+export const MARKER_RATIO = { kind: 'decimal', greaterThan: 0, lessThan: 1 } as const satisfies NumberFieldRule;
+
+/** The number of calibration views: blank counts the images found, otherwise at least 1. */
+export const VIEW_COUNT = { kind: 'integer', blank: 'null', min: 1 } as const satisfies NumberFieldRule;
+
+/** A calibration number setting's text as its number; `null` when blank (unset). */
 export const numOrNull = (s: string): number | null => {
-  const v = parseFloat(s);
-  return Number.isFinite(v) ? v : null;
+  const read = parseNumberField(s, ANY_NUMBER_OR_AUTO);
+  if (!read.ok) throw new Error(`A calibration setting holds "${s}", which is not a number`);
+  return read.value;
 };
 
-/** Parse a positive integer form field; null when empty, invalid or < 1 (the field is unset). */
+/**
+ * A number loaded from the settings sidecar as the form's text: blank when `null` or absent.
+ * Anything but a finite number (a hand-edited settings.yaml) throws an error naming `key`,
+ * so the load fails visibly instead of the form reading part of it.
+ */
+export const loadedNumberText = (value: unknown, key: string): string => {
+  if (value == null) return '';
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, which is not a number`);
+};
+
+/**
+ * A number the sidecar requires, loaded as the form's text. The backend refuses a settings
+ * file without it, so null or absent here is a broken reply: it throws naming `key`.
+ */
+export const loadedRequiredNumberText = (value: unknown, key: string): string => {
+  if (value == null) throw new Error(`settings.yaml ${key} is missing: the settings file holds no value for it`);
+  return loadedNumberText(value, key);
+};
+
+/** A 1-based frame number (the datum frame): a whole number of at least 1. */
+export const FRAME_NUMBER = { kind: 'integer', min: 1 } as const satisfies NumberFieldRule;
+
+/** The view-count text as its number; `null` when blank (count the images found). */
 export const positiveIntOrNull = (s: string): number | null => {
-  const v = parseInt(s, 10);
-  return Number.isFinite(v) && v >= 1 ? v : null;
+  const read = parseNumberField(s, VIEW_COUNT);
+  if (!read.ok) throw new Error(`The calibration view count holds "${s}": ${read.error}`);
+  return read.value;
 };
 
 /** World-frame clicks (image-down pixels) defining origin/+X/+Y plus the origin's world mm. */
@@ -150,6 +212,14 @@ export interface SidecarSettings {
   };
   methods?: Record<string, Record<string, unknown> | undefined>;
 }
+
+/** The sidecar's `rig.piv_type` choices: which vectors the calibration is applied to. */
+export const PIV_TYPES = ['instantaneous', 'ensemble'] as const;
+export type PivType = (typeof PIV_TYPES)[number];
+
+/** The sidecar's `rig.interpolator` choices for a stereo rig's image remap. */
+export const INTERPOLATORS = ['cubic', 'lanczos'] as const;
+export type Interpolator = (typeof INTERPOLATORS)[number];
 
 /** Raw `/calibration/model` or generate response; each tab maps it to its card shape. */
 export type ModelData = Record<string, any>;

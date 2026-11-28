@@ -50,13 +50,106 @@ async function readError(res: Response): Promise<ApiError> {
   return new ApiError(message, res.status, body);
 }
 
-/** GET (or any `init.method`) a backend route and return its parsed JSON body. Throws `ApiError` on non-2xx. */
+/** The `status` of a config refusal body, distinct from a dead backend (which answers no JSON). */
+export const CONFIG_REFUSED = "CONFIG_REFUSED";
+
+/** The HTTP status a refusal of config.yaml ON DISK answers with, from any route (a refused change answers 400). */
+export const REFUSED_FILE_STATUS = 503;
+
+/** One problem the config schema found. `hint` is "" when there is none. */
+export interface ConfigIssue {
+  path: string;
+  message: string;
+  hint: string;
+}
+
+/** A refused config.yaml: the backend's text (header, one line per issue, manual link, clean-config line) and its issues. */
+export interface ConfigRefusal {
+  text: string;
+  issues: ConfigIssue[];
+}
+
+/**
+ * The refusal body `e` carries when it answered with `httpStatus`, else null: the one reader of
+ * a CONFIG_REFUSED body, for config.yaml and a calibration settings.yaml alike. `settingsFile` is
+ * the body's `settings_file`, present only on a settings.yaml refusal.
+ */
+function refusalOf(e: unknown, httpStatus: number): (ConfigRefusal & { settingsFile?: string }) | null {
+  if (!(e instanceof ApiError) || e.status !== httpStatus || !e.body) return null;
+  const { status, text, issues, settings_file } = e.body;
+  if (status !== CONFIG_REFUSED || typeof text !== "string" || !Array.isArray(issues)) return null;
+  const refusal = { text, issues: issues as ConfigIssue[] };
+  return typeof settings_file === "string" ? { ...refusal, settingsFile: settings_file } : refusal;
+}
+
+/** The refusal of config.yaml on disk that `e` carries, or null when `e` is anything else (a refused change included). */
+export function refusedFileOf(e: unknown): ConfigRefusal | null {
+  return refusalOf(e, REFUSED_FILE_STATUS);
+}
+
+/**
+ * The HTTP status a refusal of a calibration source's settings.yaml ON DISK answers with,
+ * from any calibration route of that source (a refused save answers 400). Not 503, which
+ * is config.yaml's: the rest of the backend still answers.
+ */
+export const REFUSED_SETTINGS_FILE_STATUS = 422;
+
+/** A refused calibration settings.yaml: the refusal, and the file's path (`settings_file`). */
+export interface SettingsFileRefusal extends ConfigRefusal {
+  settingsFile: string;
+}
+
+/** HTTP 400: a refused change, which wrote nothing (config.yaml's and a settings.yaml's alike). */
+const REFUSED_CHANGE_STATUS = 400;
+
+/** The settings.yaml refusal `e` carries when it answered with `httpStatus`, else null (a config.yaml refusal included). */
+function settingsRefusalOf(e: unknown, httpStatus: number): SettingsFileRefusal | null {
+  const refusal = refusalOf(e, httpStatus);
+  return refusal?.settingsFile === undefined ? null : { ...refusal, settingsFile: refusal.settingsFile };
+}
+
+/** The refusal of a calibration settings.yaml on disk that `e` carries, or null (a refused save included). */
+export function refusedSettingsFileOf(e: unknown): SettingsFileRefusal | null {
+  return settingsRefusalOf(e, REFUSED_SETTINGS_FILE_STATUS);
+}
+
+/**
+ * The refusal of a calibration settings change that `e` carries, or null. The file is unchanged,
+ * so a control showing the refused value goes back to what the file holds.
+ */
+export function refusedSettingsSaveOf(e: unknown): SettingsFileRefusal | null {
+  return settingsRefusalOf(e, REFUSED_CHANGE_STATUS);
+}
+
+type ConfigRefusedListener = (refusal: ConfigRefusal) => void;
+const configRefusedListeners = new Set<ConfigRefusedListener>();
+
+/**
+ * Hear every backend answer saying config.yaml on disk is refused, whichever route
+ * gave it (the file can break while the page is open). Returns the unsubscribe.
+ */
+export function onConfigRefused(listener: ConfigRefusedListener): () => void {
+  configRefusedListeners.add(listener);
+  return () => {
+    configRefusedListeners.delete(listener);
+  };
+}
+
+/**
+ * GET (or any `init.method`) a backend route and return its parsed JSON body. Throws `ApiError`
+ * on non-2xx; a refused config.yaml also reaches `onConfigRefused` listeners first.
+ */
 export async function fetchJson<T = any>(input: string, init?: RequestInit): Promise<T> {
   const res = await fetch(input, {
     ...init,
     headers: { Accept: "application/json", ...(init?.headers ?? {}) },
   });
-  if (!res.ok) throw await readError(res);
+  if (!res.ok) {
+    const error = await readError(res);
+    const refusal = refusedFileOf(error);
+    if (refusal) configRefusedListeners.forEach((listener) => listener(refusal));
+    throw error;
+  }
   return res.json() as Promise<T>;
 }
 
@@ -75,4 +168,17 @@ export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof e === "string") return e;
   return String(e);
+}
+
+/**
+ * What a failed config save says, the one formatter every save's failure goes through
+ * (`npm run check:save-errors` checks that). A refused config
+ * (`{status: "CONFIG_REFUSED", issues, text}`) shows its `text`, one line per issue;
+ * any other failure its message.
+ */
+export function saveErrorText(e: unknown): string {
+  if (e instanceof ApiError && e.body?.status === CONFIG_REFUSED && typeof e.body.text === "string") {
+    return e.body.text;
+  }
+  return errorMessage(e);
 }

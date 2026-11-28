@@ -20,11 +20,15 @@ import {
 import { useImagePair, countsToPct, DisplayBounds, DisplayStats } from '@/hooks/useImagePair';
 import { useImageFilters, ImageFilter } from '@/hooks/useImageFilters';
 import { FilterSelector, FilterEditor } from '@/components/FilterComponents';
+import { filterEntry } from '@/hooks/filterDefinitions';
 import ZoomableCanvas from './zoomableCanvas';
 import * as Slider from '@radix-ui/react-slider';
 import { basename, cn } from "@/lib/utils";
-import { postJson, errorMessage } from "@/lib/api";
-import { useNumericInput } from '@/hooks/useNumericInput';
+import { postJson, saveErrorText } from "@/lib/api";
+import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
+import { useNumberField } from '@/hooks/useNumberField';
+import { useDebouncedTask } from '@/hooks/calibration/useDebouncedTask';
+import { NumberInput } from '@/components/shared/NumberField';
 import { CameraName } from "@/components/shared/CameraName";
 
 interface ImagePairViewerProps {
@@ -37,6 +41,10 @@ interface ImagePairViewerProps {
 // Shown in the processed panel when the user's filter list is empty. Request-only: never enters
 // the `filters` state, so it is never saved to config.
 const DEFAULT_PREVIEW_FILTERS: ImageFilter[] = [{ type: 'ssmin', size: [7, 7] }];
+/** The setting the filter list saves (`filters`), as its failure toast names it. */
+const FILTERS_SETTING = 'Image filters';
+/** How long the filter list waits after the last edit before it saves (a typed parameter saves once). */
+const FILTERS_SAVE_DELAY_MS = 500;
 
 // The display-range slider track spans exactly the committed window (it re-zooms on release), so a
 // drag can only narrow it; widening is via the Full button, Auto Scale or the number boxes.
@@ -120,7 +128,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
 
   // Number of frame pairs (computed by backend from stride config)
   const maxFrames = useMemo(() => {
-    return config?.images?.num_images || 100;
+    return config.images.num_images;
   }, [config?.images?.num_images]);
 
   const [isImageLoading, setIsImageLoading] = useState(false);
@@ -137,7 +145,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
   const [frameInputValue, setFrameInputValue] = useState<string>(String(index));
 
   const cameraOptions: number[] = useMemo(() => {
-    return config?.paths?.camera_numbers || [];
+    return config.paths.camera_numbers;
   }, [config?.paths?.camera_numbers]);
   // The shown camera: the user's pick while it is still selected, else the first selected camera.
   // Undefined while no camera is selected (or config has not loaded): nothing is requested then.
@@ -154,7 +162,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
   const { loading, error, imgARaw, imgBRaw, imgA, imgB, stats: rawStatsAB, metadata, prefetchSurrounding, isFrameCached } =
     useImagePair(backendUrl, sourcePathIdx, cameraKey, index, imageFormat, true, rawFetchEnabled, rawDisplayBounds);
   const {
-    filters, setFilters, addFilter, removeFilter, runProcessing, autoProcessFrame,
+    filters, setFilters, restoreFilters, addFilter, addFilterError, removeFilter, runProcessing, autoProcessFrame,
     procLoading, procImgA, procImgB, procStats, fetchProcessed, updateFilter, moveFilter, downloadImage,
     needsProcessing, lastError, processingBlocked, cancelProcessing, clearProcessingBlocked
   } = useImageFilters(backendUrl);
@@ -173,26 +181,21 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
   // Track if filters have been initialized to prevent overwriting
   const filtersInitializedRef = useRef(false);
 
+  // The filter list as last saved (JSON of each entry with every parameter), null until loaded:
+  // a list equal to it is not posted, and a refused save puts the list back to it.
+  const savedFiltersRef = useRef<string | null>(null);
+  // The list the pending save posts when it runs, so a save flushed on unmount posts the last edit.
+  const latestFiltersRef = useRef(filters);
+  latestFiltersRef.current = filters;
+  const filtersSave = useDebouncedTask(FILTERS_SAVE_DELAY_MS);
+
   // Initialize filters from config only once
   useEffect(() => {
     // Only initialize if not already done AND config has filters
     if (!filtersInitializedRef.current && config?.filters) {
-      const configFilters = config.filters.map((f: any) => {
-        const filter: any = { type: f.type };
-
-        // Copy all parameters from config
-        if (f.size !== undefined) filter.size = f.size;
-        if (f.sigma !== undefined) filter.sigma = f.sigma;
-        if (f.threshold !== undefined) filter.threshold = f.threshold;
-        if (f.n !== undefined) filter.n = f.n;
-        if (f.offset !== undefined) filter.offset = f.offset;
-        if (f.white !== undefined) filter.white = f.white;
-        if (f.max_gain !== undefined) filter.max_gain = f.max_gain;
-        if (f.bg !== undefined) filter.bg = f.bg;
-
-        return filter;
-      });
-      setFilters(configFilters);
+      const loaded = config.filters.map(filterEntry);
+      savedFiltersRef.current = JSON.stringify(loaded);
+      setFilters(loaded);
       filtersInitializedRef.current = true;
     }
   }, [config?.filters, setFilters]);
@@ -260,48 +263,32 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
     }
   }, [procAutoScale, procFrameStats]);
 
-  // Save filters to config when they change (debounced to avoid excessive updates)
+  // Save filters to config when they change, debounced. A save still pending when the viewer
+  // unmounts (a tab switch) runs then instead of being dropped. A refused save puts the list,
+  // and so the preview, back to the saved one; its toast says why.
   useEffect(() => {
-    // Debounce filter saves to reduce backend calls
-    const timeoutId = setTimeout(async () => {
-      // Prepare filters with all parameters for saving
-      const filtersToSave = filters.map(f => {
-        const filterData: any = { type: f.type };
-
-        // Include all parameters based on filter type
-        if (f.size !== undefined) filterData.size = f.size;
-        if (f.sigma !== undefined) filterData.sigma = f.sigma;
-        if (f.threshold !== undefined) filterData.threshold = f.threshold;
-        if (f.n !== undefined) filterData.n = f.n;
-        if (f.offset !== undefined) filterData.offset = f.offset;
-        if (f.white !== undefined) filterData.white = f.white;
-        if (f.max_gain !== undefined) filterData.max_gain = f.max_gain;
-        if (f.bg !== undefined) filterData.bg = f.bg;
-
-        return filterData;
-      });
-
+    filtersSave.schedule(async (followUp) => {
+      if (savedFiltersRef.current === null) return; // config not loaded: nothing of the user's to save
+      // Each filter with every parameter its definition lists
+      const filtersToSave = latestFiltersRef.current.map(filterEntry);
+      const text = JSON.stringify(filtersToSave);
+      if (text === savedFiltersRef.current) return;
       try {
         await postJson(`${backendUrl}/update_config`, { filters: filtersToSave });
-
+        clearSaveError(FILTERS_SETTING);
+        savedFiltersRef.current = text;
         // Update parent config to keep it in sync
         if (updateConfig) {
           updateConfig(['filters'], filtersToSave);
         }
       } catch (e) {
-        console.error('Failed to save filters to backend', e);
-        toast({
-          title: "Failed to save filters",
-          description: errorMessage(e),
-          variant: "destructive",
-        });
+        toastSaveError(FILTERS_SETTING, saveErrorText(e));
+        if (followUp) restoreFilters(JSON.parse(savedFiltersRef.current));
       }
-    }, 500); // 500ms debounce
+    });
+  }, [filters, backendUrl, updateConfig, filtersSave, restoreFilters]);
 
-    return () => clearTimeout(timeoutId);
-  }, [filters, backendUrl, updateConfig]);
-
-  const sourcePaths = useMemo(() => config?.paths?.source_paths || [], [config]);
+  const sourcePaths = useMemo(() => config.paths.source_paths, [config]);
   const rawTrackWidth = rawTrack[1] - rawTrack[0];
   const procTrackWidth = procTrack[1] - procTrack[0];
   const rawStep = sliderStep(rawTrack[0], rawTrack[1]);
@@ -340,22 +327,23 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
     setProcBounds(on || procVmax <= procVmin ? null : { vmin: procVmin, vmax: procVmax });
   };
 
-  // Bound inputs: string-buffered so decimals can be typed; committed on blur/Enter when changed.
-  const rawVminInput = useNumericInput({
-    configValue: rawVmin, defaultValue: rawVmin, mode: 'float', min: rawFull?.[0], max: rawVmax - rawStep,
-    onCommit: (val) => { const v = roundToWindow(val, rawTrackWidth); if (v !== rawVmin) commitRaw(v, rawVmax); },
+  // Bound boxes: committed on blur/Enter when changed. A bound outside the frame's range or past
+  // the other bound is an error beside the box, never clamped; text that does not read likewise.
+  const rawVminInput = useNumberField({
+    value: rawVmin, rule: { kind: 'decimal', min: rawFull?.[0], max: roundToWindow(rawVmax - rawStep, rawTrackWidth) },
+    onCommit: (val) => { const v = roundToWindow(val, rawTrackWidth); if (v !== rawVmin) commitRaw(v, rawVmax); return true; },
   });
-  const rawVmaxInput = useNumericInput({
-    configValue: rawVmax, defaultValue: rawVmax, mode: 'float', min: rawVmin + rawStep,
-    onCommit: (val) => { const v = roundToWindow(val, rawTrackWidth); if (v !== rawVmax) commitRaw(rawVmin, v); },
+  const rawVmaxInput = useNumberField({
+    value: rawVmax, rule: { kind: 'decimal', min: roundToWindow(rawVmin + rawStep, rawTrackWidth) },
+    onCommit: (val) => { const v = roundToWindow(val, rawTrackWidth); if (v !== rawVmax) commitRaw(rawVmin, v); return true; },
   });
-  const procVminInput = useNumericInput({
-    configValue: procVmin, defaultValue: procVmin, mode: 'float', min: procFull?.[0], max: procVmax - procStep,
-    onCommit: (val) => { const v = roundToWindow(val, procTrackWidth); if (v !== procVmin) commitProc(v, procVmax); },
+  const procVminInput = useNumberField({
+    value: procVmin, rule: { kind: 'decimal', min: procFull?.[0], max: roundToWindow(procVmax - procStep, procTrackWidth) },
+    onCommit: (val) => { const v = roundToWindow(val, procTrackWidth); if (v !== procVmin) commitProc(v, procVmax); return true; },
   });
-  const procVmaxInput = useNumericInput({
-    configValue: procVmax, defaultValue: procVmax, mode: 'float', min: procVmin + procStep,
-    onCommit: (val) => { const v = roundToWindow(val, procTrackWidth); if (v !== procVmax) commitProc(procVmin, v); },
+  const procVmaxInput = useNumberField({
+    value: procVmax, rule: { kind: 'decimal', min: roundToWindow(procVmin + procStep, procTrackWidth) },
+    onCommit: (val) => { const v = roundToWindow(val, procTrackWidth); if (v !== procVmax) commitProc(procVmin, v); return true; },
   });
   const blurOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') e.currentTarget.blur();
@@ -458,7 +446,8 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
             <h3 className="text-lg font-semibold">Filter Stack</h3>
             <div className="flex items-end gap-3">
               <div className="flex-1">
-                <FilterSelector onAddFilter={addFilter} />
+                <FilterSelector onAddFilter={(type) => void addFilter(type)} />
+                {addFilterError && <p className="text-xs text-red-600">{addFilterError}</p>}
               </div>
             </div>
             <div className="space-y-2 p-2 border rounded-md min-h-[100px] bg-muted/50">
@@ -775,7 +764,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <Input type="text" inputMode="decimal" {...rawVminInput} onKeyDown={blurOnEnter} disabled={!rawStats} className="w-20 h-8" />
+                <div className="w-20 shrink-0"><NumberInput field={rawVminInput} onKeyDown={blurOnEnter} disabled={!rawStats} className="w-20 h-8" /></div>
                 <div className="w-full min-w-0">
                   <Slider.Root
                     className="relative flex items-center select-none touch-none w-full h-5"
@@ -799,7 +788,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
                     <Slider.Thumb className="block w-5 h-5 bg-white rounded-[10px] border border-gray-300 hover:bg-gray-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50" />
                   </Slider.Root>
                 </div>
-                <Input type="text" inputMode="decimal" {...rawVmaxInput} onKeyDown={blurOnEnter} disabled={!rawStats} className="w-20 h-8" />
+                <div className="w-20 shrink-0"><NumberInput field={rawVmaxInput} onKeyDown={blurOnEnter} disabled={!rawStats} className="w-20 h-8" /></div>
               </div>
               {rawStats && rawFull && (
                 <div className="flex items-center justify-between gap-2">
@@ -882,7 +871,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
                   </div>
                 </div>
               <div className="flex items-center gap-2">
-                <Input type="text" inputMode="decimal" {...procVminInput} onKeyDown={blurOnEnter} disabled={!procFrameStats} className="w-20 h-8" />
+                <div className="w-20 shrink-0"><NumberInput field={procVminInput} onKeyDown={blurOnEnter} disabled={!procFrameStats} className="w-20 h-8" /></div>
                 <div className="w-full min-w-0">
                   <Slider.Root
                     className="relative flex items-center select-none touch-none w-full h-5"
@@ -906,7 +895,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
                     <Slider.Thumb className="block w-5 h-5 bg-white rounded-[10px] border border-gray-300 hover:bg-gray-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50" />
                   </Slider.Root>
                 </div>
-                <Input type="text" inputMode="decimal" {...procVmaxInput} onKeyDown={blurOnEnter} disabled={!procFrameStats} className="w-20 h-8" />
+                <div className="w-20 shrink-0"><NumberInput field={procVmaxInput} onKeyDown={blurOnEnter} disabled={!procFrameStats} className="w-20 h-8" /></div>
               </div>
               {procFrameStats && procFull && (
                 <div className="flex items-center justify-between gap-2">

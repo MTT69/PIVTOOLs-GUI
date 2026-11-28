@@ -61,6 +61,12 @@
 body {
   color: rgb(var(--foreground-rgb));
   background: rgb(var(--background-rgb));
+  /* A message from the backend (a refused config.yaml or settings.yaml, a save error, a
+     reader's refusal) puts one problem per line. Every element inherits this, so each
+     shows its lines wherever it is rendered; spaces still collapse as normal, and an
+     element's whitespace class still wins. The GUI's own text holds no line breaks:
+     `npm run check:newlines` (part of `npm run lint`) fails on one. */
+  white-space: pre-line;
 }
 
 /* Custom component styles */

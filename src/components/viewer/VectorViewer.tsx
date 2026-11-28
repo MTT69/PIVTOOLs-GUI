@@ -2,6 +2,8 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { FieldError } from "@/components/shared/NumberField";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel, SelectSeparator } from "@/components/ui/select";
 import { useVectorViewer, GroupedVariables, DataSourceType, isEnsembleDataSource } from "@/hooks/useVectorViewer";
@@ -11,8 +13,12 @@ import ColormapSelect from "@/components/shared/ColormapSelect";
 import { unitsForVar, wallScaleDivisor } from "@/lib/plotUnits";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isNanReasonVar, nanReasonEntries, nanReasonLabel, NanReasonPipeline } from "@/lib/nanReasonCodes";
-import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
+
+/** The setting the merge camera selection saves (`merging.cameras`), as its failure toast names it. */
+const MERGING_CAMERAS_SETTING = 'Cameras to merge';
 
 // Available statistics options matching backend VectorStatisticsProcessor.VALID_STATISTICS
 const AVAILABLE_STATISTICS = {
@@ -177,10 +183,10 @@ const useVectorMerging = (backendUrl: string, basePathIdx: number, cameraOptions
   const [jobDetails, setJobDetails] = useState<any>(null);
 
   // Get merging config values
-  const mergingConfig = config?.merging || {};
-  const configCameras = mergingConfig.cameras || [];
-  const configTypeName = mergingConfig.type_name || "instantaneous";
-  const configEndpoint = mergingConfig.endpoint || "";
+  const mergingConfig = config.merging;
+  // merging.cameras null means every camera, so nothing is preselected.
+  const configCameras: number[] = mergingConfig.cameras ?? [];
+  const configTypeName = mergingConfig.type_name;
 
   // Derive effective type_name from dataSource (avoids async config race)
   const effectiveTypeName = useMemo(() => {
@@ -205,8 +211,9 @@ const useVectorMerging = (backendUrl: string, basePathIdx: number, cameraOptions
     // Save to config.yaml
     try {
       await postJson(`${backendUrl}/update_config`, { merging: { cameras } });
+      clearSaveError(MERGING_CAMERAS_SETTING);
     } catch (e) {
-      console.error("Failed to save merging cameras to config:", errorMessage(e));
+      toastSaveError(MERGING_CAMERAS_SETTING, saveErrorText(e));
     }
   }, [backendUrl]);
 
@@ -225,7 +232,6 @@ const useVectorMerging = (backendUrl: string, basePathIdx: number, cameraOptions
         base_path_idx: basePathIdx,
         cameras: selectedCameras,
         type_name: effectiveTypeName,
-        endpoint: configEndpoint,
         image_count: maxFrameCount,
       };
 
@@ -251,7 +257,7 @@ const useVectorMerging = (backendUrl: string, basePathIdx: number, cameraOptions
       setJobDetails({ error: errorMessage(error) });
       setMerging(false);
     }
-  }, [backendUrl, basePathIdx, selectedCameras, maxFrameCount, effectiveTypeName, configEndpoint]);
+  }, [backendUrl, basePathIdx, selectedCameras, maxFrameCount, effectiveTypeName]);
 
   // Poll for job status
   useEffect(() => {
@@ -386,6 +392,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
     handleRender,
     handleImageClick,
     updateOffsets,
+    offsetErrors,
     fetchCornerCoordinates,
     onMouseMove,
     onMouseLeave,
@@ -491,7 +498,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
 
   // Override camera options with config if available
   const cameraOptions = useMemo(() => {
-    const cameras = config?.paths?.camera_numbers || [];
+    const cameras = config.paths.camera_numbers;
     return cameras.length > 0 ? cameras : hookCameraOptions;
   }, [config?.paths?.camera_numbers, hookCameraOptions]);
 
@@ -1600,21 +1607,25 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   <div>
                     <label className="text-sm font-medium block mb-2">X Offset:</label>
                     <Input
-                      type="text" inputMode="numeric"
+                      type="text" inputMode="decimal"
                       value={xOffset}
+                      aria-invalid={offsetErrors.x !== undefined}
+                      className={cn(offsetErrors.x && "border-red-500")}
                       onChange={e => setXOffset(e.target.value)}
-                      placeholder="0"
                     />
+                    <FieldError error={offsetErrors.x} />
                   </div>
 
                   <div>
                     <label className="text-sm font-medium block mb-2">Y Offset:</label>
                     <Input
-                      type="text" inputMode="numeric"
+                      type="text" inputMode="decimal"
                       value={yOffset}
+                      aria-invalid={offsetErrors.y !== undefined}
+                      className={cn(offsetErrors.y && "border-red-500")}
                       onChange={e => setYOffset(e.target.value)}
-                      placeholder="0"
                     />
+                    <FieldError error={offsetErrors.y} />
                   </div>
                 </div>
 

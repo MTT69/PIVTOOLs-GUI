@@ -3,7 +3,7 @@
  * camera (backend `PivrawAlignment.report`). Pure module.
  *
  * A run with a dropped frame is refused: it arrives as the validation error and as
- * `images.pairing_error`, with no report. So a report has no skipped pairs.
+ * `computed.pairing_error`, with no report. So a report has no skipped pairs.
  */
 
 import { isCount } from './pairCount';

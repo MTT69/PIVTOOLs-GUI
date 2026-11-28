@@ -21,7 +21,8 @@ export function Toaster() {
             <div className="grid gap-1">
               {title && <ToastTitle>{title}</ToastTitle>}
               {description && (
-                <ToastDescription>{description}</ToastDescription>
+                // A refused config save is one line per problem, possibly many: keep the lines, scroll past a screenful.
+                <ToastDescription className="whitespace-pre-wrap break-words max-h-[60vh] overflow-y-auto">{description}</ToastDescription>
               )}
             </div>
             {action}

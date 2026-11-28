@@ -2,6 +2,9 @@
 import { useState, useEffect } from "react";
 import { type ToastActionElement, type ToastProps } from "@/components/ui/toast";
 
+// The most transient toasts shown at once; a newer one pushes the oldest out. A toast that stays
+// until closed (a failed save, `duration: Infinity`) is never pushed out: it says a control holds
+// an unsaved value, and each setting has at most one (saveErrorToast.ts replaces it by setting).
 const TOAST_LIMIT = 5;
 const TOAST_REMOVE_DELAY = 1000;
 
@@ -50,6 +53,15 @@ interface State {
   toasts: ToasterToast[];
 }
 
+/** Whether `toast` stays until the user closes it (or its code dismisses it). */
+const isPersistent = (toast: ToasterToast) => toast.duration === Infinity;
+
+/** `toasts` (newest first) with every persistent toast kept and the transient ones capped at TOAST_LIMIT. */
+function withinLimit(toasts: ToasterToast[]): ToasterToast[] {
+  let transient = 0;
+  return toasts.filter((t) => isPersistent(t) || ++transient <= TOAST_LIMIT);
+}
+
 const toastTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 
 const addToRemoveQueue = (toastId: string) => {
@@ -73,7 +85,7 @@ export const reducer = (state: State, action: Action): State => {
     case "ADD_TOAST":
       return {
         ...state,
-        toasts: [action.toast, ...state.toasts].slice(0, TOAST_LIMIT),
+        toasts: withinLimit([action.toast, ...state.toasts]),
       };
 
     case "UPDATE_TOAST":

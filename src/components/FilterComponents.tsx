@@ -1,6 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React from 'react';
 import { ImageFilter } from '@/hooks/useImageFilters';
-import { FILTER_DEFINITIONS, getFilterDefinition } from '@/hooks/filterDefinitions';
+import { FILTER_DEFINITIONS, getFilterDefinition, type FilterDefinition } from '@/hooks/filterDefinitions';
+import { ANY_NUMBER, ODD_KERNEL_SIZE, WHOLE_NUMBER, type NumberFieldRule } from '@/lib/numberField';
+import { NumberField } from '@/components/shared/NumberField';
+
+type FilterParameter = FilterDefinition['parameters'][number];
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -11,7 +15,7 @@ import { ChevronUp, ChevronDown, X } from 'lucide-react';
 interface FilterEditorProps {
   filter: ImageFilter;
   index: number;
-  onUpdate: (index: number, updates: Partial<ImageFilter>) => void;
+  onUpdate: (index: number, updates: Partial<ImageFilter>) => boolean;
   onRemove: (index: number) => void;
   onMoveUp: (index: number) => void;
   onMoveDown: (index: number) => void;
@@ -19,113 +23,57 @@ interface FilterEditorProps {
   isLast: boolean;
 }
 
-/** Local-buffered number input for filter parameters. Allows clearing + retyping. */
+/** A number parameter of a filter. Text that does not read as a number shows its error and changes nothing. */
 function FilterNumberInput({ param, value, index, onUpdate }: {
-  param: any;
-  value: number | undefined;
+  param: FilterParameter;
+  value: number;
   index: number;
-  onUpdate: (index: number, updates: Partial<ImageFilter>) => void;
+  onUpdate: (index: number, updates: Partial<ImageFilter>) => boolean;
 }) {
-  const [localVal, setLocalVal] = useState(String(value ?? param.default ?? ''));
-  const isEditingRef = useRef(false);
-
-  useEffect(() => {
-    if (isEditingRef.current) return;
-    setLocalVal(String(value ?? param.default ?? ''));
-  }, [value, param.default]);
-
   return (
     <div className="space-y-1">
       <Label className="text-xs">{param.name}</Label>
-      <Input
-        type="text"
-        inputMode="numeric"
-        value={localVal}
-        onChange={(e) => setLocalVal(e.target.value)}
-        onFocus={() => { isEditingRef.current = true; }}
-        onBlur={() => {
-          isEditingRef.current = false;
-          const parsed = parseFloat(localVal);
-          if (!isNaN(parsed)) {
-            setLocalVal(String(parsed));
-            onUpdate(index, { [param.key]: parsed });
-          } else {
-            const fallback = param.default ?? 0;
-            setLocalVal(String(fallback));
-            onUpdate(index, { [param.key]: fallback });
-          }
-        }}
+      <NumberField
         className="h-8 text-xs"
+        value={value}
+        rule={ANY_NUMBER}
+        onCommit={(v) => onUpdate(index, { [param.key]: v })}
       />
       <p className="text-xs text-muted-foreground">{param.description}</p>
     </div>
   );
 }
 
-/** Local-buffered tuple input for filter parameters. */
-function FilterTupleInput({ param, value, index, onUpdate }: {
-  param: any;
-  value: [number, number] | undefined;
+/** A (height, width) pair of a filter, each read with `rule`: a kernel size (odd) or the CLAHE tile grid (whole). */
+function FilterTupleInput({ param, value, rule, index, onUpdate }: {
+  param: FilterParameter;
+  value: [number, number];
+  rule: NumberFieldRule;
   index: number;
-  onUpdate: (index: number, updates: Partial<ImageFilter>) => void;
+  onUpdate: (index: number, updates: Partial<ImageFilter>) => boolean;
 }) {
-  const defaults = (param.default as [number, number]) ?? [0, 0];
-  const [localA, setLocalA] = useState(String(value?.[0] ?? defaults[0]));
-  const [localB, setLocalB] = useState(String(value?.[1] ?? defaults[1]));
-  const isEditingARef = useRef(false);
-  const isEditingBRef = useRef(false);
-
-  useEffect(() => {
-    if (!isEditingARef.current) setLocalA(String(value?.[0] ?? defaults[0]));
-    if (!isEditingBRef.current) setLocalB(String(value?.[1] ?? defaults[1]));
-  }, [value?.[0], value?.[1], defaults[0], defaults[1]]);
-
   return (
     <div className="space-y-1">
       <Label className="text-xs">{param.name}</Label>
       <div className="flex gap-2">
-        <Input
-          type="text"
-          inputMode="numeric"
-          value={localA}
-          onChange={(e) => setLocalA(e.target.value)}
-          onFocus={() => { isEditingARef.current = true; }}
-          onBlur={() => {
-            isEditingARef.current = false;
-            const parsed = parseInt(localA);
-            const currentB = value?.[1] ?? defaults[1];
-            if (!isNaN(parsed)) {
-              setLocalA(String(parsed));
-              onUpdate(index, { [param.key]: [parsed, currentB] });
-            } else {
-              setLocalA(String(defaults[0]));
-              onUpdate(index, { [param.key]: [defaults[0], currentB] });
-            }
-          }}
-          className="h-8 text-xs"
-          placeholder="H"
-        />
-        <Input
-          type="text"
-          inputMode="numeric"
-          value={localB}
-          onChange={(e) => setLocalB(e.target.value)}
-          onFocus={() => { isEditingBRef.current = true; }}
-          onBlur={() => {
-            isEditingBRef.current = false;
-            const parsed = parseInt(localB);
-            const currentA = value?.[0] ?? defaults[0];
-            if (!isNaN(parsed)) {
-              setLocalB(String(parsed));
-              onUpdate(index, { [param.key]: [currentA, parsed] });
-            } else {
-              setLocalB(String(defaults[1]));
-              onUpdate(index, { [param.key]: [currentA, defaults[1]] });
-            }
-          }}
-          className="h-8 text-xs"
-          placeholder="W"
-        />
+        <div className="flex-1">
+          <NumberField
+            className="h-8 text-xs"
+            placeholder="H"
+            value={value[0]}
+            rule={rule}
+            onCommit={(v) => onUpdate(index, { [param.key]: [v, value[1]] })}
+          />
+        </div>
+        <div className="flex-1">
+          <NumberField
+            className="h-8 text-xs"
+            placeholder="W"
+            value={value[1]}
+            rule={rule}
+            onCommit={(v) => onUpdate(index, { [param.key]: [value[0], v] })}
+          />
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">{param.description}</p>
     </div>
@@ -155,18 +103,20 @@ export function FilterEditor({
           <FilterNumberInput
             key={param.key as string}
             param={param}
-            value={value as number | undefined}
+            value={value as number}
             index={index}
             onUpdate={onUpdate}
           />
         );
 
       case 'tuple':
+      case 'kernel':
         return (
           <FilterTupleInput
             key={param.key as string}
             param={param}
-            value={value as [number, number] | undefined}
+            value={value as [number, number]}
+            rule={param.type === 'kernel' ? ODD_KERNEL_SIZE : WHOLE_NUMBER}
             index={index}
             onUpdate={onUpdate}
           />
@@ -243,7 +193,7 @@ export function FilterEditor({
 }
 
 interface FilterSelectorProps {
-  onAddFilter: (type: ImageFilter['type'], params?: Partial<ImageFilter>) => void;
+  onAddFilter: (type: ImageFilter['type']) => void;
 }
 
 export function FilterSelector({ onAddFilter }: FilterSelectorProps) {

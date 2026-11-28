@@ -16,6 +16,7 @@ import {
   JointPolynomialParams,
   JointPoseDiversity,
   OrientationCandidate,
+  type JointRequest,
 } from "@/hooks/useJointCalibration";
 import { useJointGridSpec, GuideAction, GuideStatus, MIN_LINK_PAIRS } from "@/hooks/useJointGridSpec";
 import { getWorldFrameMarkers } from "@/components/setup/WorldFrameSetup";
@@ -45,7 +46,7 @@ interface JointMultiCameraProps {
   dt?: number | null;
   // Dotboard-only: the global grid needs a clicked datum + per-view anchors, persisted to the
   // sidecar inputs.mat by useJointGridSpec. ChArUco needs none of this (corner ids give the grid).
-  dotSpacingMm?: number;
+  dotSpacingMm?: number | null;
   // Apply-to-vectors, threaded down from the parent tab's calibration hook (shared with the
   // single-camera button). Applies each camera's joint 2D model to its PIV vectors — planar, not
   // 3C. Optional so the component is inert if a parent does not wire it.
@@ -149,7 +150,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   viewerRefreshKey,
   datumFrame,
   dt = null,
-  dotSpacingMm = 0,
+  dotSpacingMm = null,
   calibrateVectors,
   applyJobs = [],
   isVectorCalibrating,
@@ -269,8 +270,8 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
     loadModel(modelQuery);
   }, [loadModel, modelQuery]);
 
-  const requestBody = useCallback((): Record<string, unknown> => {
-    const base: Record<string, unknown> = {
+  const requestBody = useCallback((): JointRequest => {
+    const base: JointRequest = {
       board,
       source_path_idx: sourcePathIdx,
       cameras,

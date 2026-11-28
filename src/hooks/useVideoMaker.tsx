@@ -70,18 +70,13 @@ export function useVideoMaker(backendUrl: string = '/backend', config?: any) {
   // Directory / base paths - now from config instead of localStorage
   const [directory, setDirectory] = useState<string>('');
   const dirInputRef = useRef<HTMLInputElement | null>(null);
-  const basePaths = useMemo(() => config?.paths?.base_paths || [], [config]);
-  const sourcePaths = useMemo(() => config?.paths?.source_paths || [], [config]);
+  const basePaths = useMemo(() => config.paths.base_paths, [config]);
+  const sourcePaths = useMemo(() => config.paths.source_paths, [config]);
   const [basePathIdx, setBasePathIdx] = useState<number>(0);
 
-  // Multi-path batch selection
-  const [activePaths, setActivePaths] = useState<number[]>(() => {
-    const configPaths = config?.video?.active_paths;
-    if (Array.isArray(configPaths) && configPaths.length > 0) {
-      return configPaths;
-    }
-    return [0];
-  });
+  // Multi-path batch selection. The batch selections (datasets, cameras, merged) live only in
+  // this page: config.yaml's `video` block holds the single-video settings, not these.
+  const [activePaths, setActivePaths] = useState<number[]>([0]);
 
   // Build paths array for CameraSelector
   const paths: PathInfo[] = useMemo(() => {
@@ -92,18 +87,10 @@ export function useVideoMaker(backendUrl: string = '/backend', config?: any) {
   }, [basePaths, sourcePaths]);
 
   // Multi-camera selection for batch
-  const [selectedCameras, setSelectedCameras] = useState<number[]>(() => {
-    const configCameras = config?.video?.cameras;
-    if (Array.isArray(configCameras) && configCameras.length > 0) {
-      return configCameras;
-    }
-    return config?.paths?.camera_numbers || [1];
-  });
+  const [selectedCameras, setSelectedCameras] = useState<number[]>(() => config.paths.camera_numbers);
 
   // Include merged data in batch
-  const [includeMerged, setIncludeMerged] = useState<boolean>(
-    config?.video?.include_merged ?? false
-  );
+  const [includeMerged, setIncludeMerged] = useState<boolean>(false);
 
   // Batch mode toggle
   const [batchMode, setBatchMode] = useState<boolean>(false);
@@ -129,7 +116,7 @@ export function useVideoMaker(backendUrl: string = '/backend', config?: any) {
 
   // Camera options derived from config
   const cameraOptions: string[] = useMemo(() => {
-    const cameras = config?.paths?.camera_numbers || [];
+    const cameras = config.paths.camera_numbers;
     return cameras.map((num: number) => `Cam${num}`);
   }, [config?.paths?.camera_numbers]);
 

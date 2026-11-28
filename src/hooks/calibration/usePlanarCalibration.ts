@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import { errorMessage, postJson } from '@/lib/api';
+import { postJson } from '@/lib/api';
 import { BoardAdapter, useCalibrationCore } from './useCalibrationCore';
+import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { CameraValidationResult, FrameDetection, ModelData, WorldFrameClicks, numOrNull } from './shared';
 
 /**
@@ -118,6 +119,7 @@ export function usePlanarCalibration(
 ) {
   const core = useCalibrationCore({ adapter, mode: 'mono', cameraOptions, detections: true, refetchConfig });
   const { camera, sourcePathIdx, datumFrame, nViews, frameCount, imageFormat, imageType, dt } = core;
+  const calibrationFailure = useCalibrationFailure();
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
   const [multiCameraJobStatus, setMultiCameraJobStatus] = useState<MultiCameraJobStatus | null>(null);
   const boardParamsKey = JSON.stringify(adapter.boardParams);
@@ -159,10 +161,11 @@ export function usePlanarCalibration(
       }
     } catch (e) {
       if (!core.isGenerateCurrent(token)) { setJobStatus(null); return; }
-      setJobStatus({ status: 'failed', progress: 0, processed_images: 0, valid_images: 0, total_images: null, error: errorMessage(e) });
+      setJobStatus({ status: 'failed', progress: 0, processed_images: 0, valid_images: 0, total_images: null, error: calibrationFailure(sourcePathIdx, e) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [camera, frameCount, generateOne, core.beginGenerate, core.isGenerateCurrent, core.setGeneratedModel, core.noteViewCount]);
+  }, [camera, frameCount, generateOne, core.beginGenerate, core.isGenerateCurrent, core.setGeneratedModel, core.noteViewCount,
+      sourcePathIdx, calibrationFailure]);
 
   // Every camera in turn; the world frame is defined on the first camera's view only.
   const generateCameraModelAll = useCallback(async (clicks?: WorldFrameClicks | null) => {
@@ -184,7 +187,7 @@ export function usePlanarCalibration(
           core.noteViewCount(data);
         }
       } catch (e) {
-        results[`Camera ${cam}`] = { status: 'failed', error: errorMessage(e) };
+        results[`Camera ${cam}`] = { status: 'failed', error: calibrationFailure(sourcePathIdx, e) };
       }
     }
     const succeeded = Object.values(results).filter(r => r.status === 'completed').length;
@@ -193,7 +196,8 @@ export function usePlanarCalibration(
       succeeded_cameras: succeeded, camera_results: results,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraOptions, camera, generateOne, core.beginGenerate, core.setGeneratedModel, core.noteViewCount]);
+  }, [cameraOptions, camera, generateOne, core.beginGenerate, core.setGeneratedModel, core.noteViewCount,
+      sourcePathIdx, calibrationFailure]);
 
   const cameraModel = useMemo(() => (core.modelData ? toCameraModel(core.modelData) : null), [core.modelData]);
   const detections: Record<number, FrameDetection> = core.detections[camera] ?? {};

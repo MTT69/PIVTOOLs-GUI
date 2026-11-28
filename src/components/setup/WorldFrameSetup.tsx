@@ -20,7 +20,8 @@ import { useState, useCallback, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
-import { postJson, errorMessage } from "@/lib/api";
+import { postJson } from "@/lib/api";
+import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 
 export type WorldFrameRole = "origin" | "x_axis" | "y_axis";
 
@@ -59,6 +60,7 @@ export function useWorldFrame({
   board, camera, sourcePathIdx, datumFrame, boardParams, imageFormat, imageType,
 }: UseWorldFrameArgs) {
   const [mode, setMode] = useState<WorldFrameRole | "none">("none");
+  const calibrationFailure = useCalibrationFailure();
   const [clicks, setClicks] = useState<Partial<Record<WorldFrameRole, [number, number]>>>({});
   const [originMmX, setOriginMmX] = useState("0");
   const [originMmY, setOriginMmY] = useState("0");
@@ -80,12 +82,12 @@ export function useWorldFrame({
       setReady(!!data.success);
       return !!data.success;
     } catch (e) {
-      setError(errorMessage(e));
+      setError(calibrationFailure(sourcePathIdx, e));
       return false;
     } finally {
       setBusy(false);
     }
-  }, [camera, sourcePathIdx, datumFrame, board, boardParams, imageFormat, imageType]);
+  }, [camera, sourcePathIdx, datumFrame, board, boardParams, imageFormat, imageType, calibrationFailure]);
 
   const startPick = useCallback(async (role: WorldFrameRole) => {
     if (ready) { setMode(role); return; }
@@ -112,9 +114,9 @@ export function useWorldFrame({
         setError(data.error || "Could not snap to a detected dot");
       }
     } catch (e) {
-      setError(errorMessage(e));
+      setError(calibrationFailure(sourcePathIdx, e));
     }
-  }, [mode, camera, sourcePathIdx, board, datumFrame]);
+  }, [mode, camera, sourcePathIdx, board, datumFrame, calibrationFailure]);
 
   const clear = useCallback(() => {
     setClicks({});

@@ -3,6 +3,9 @@ import React, { useState, useCallback, useEffect, useMemo, useRef } from "react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FieldError, NumberField } from "@/components/shared/NumberField";
+import { ANY_NUMBER, ANY_NUMBER_OR_AUTO, numberFieldText, parseNumberField, parseNumberPair, type NumberPairErrors } from "@/lib/numberField";
+import { cn } from "@/lib/utils";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -16,16 +19,27 @@ import { ValidationAlert } from "@/components/setup/ValidationAlert";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
 import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/components/setup/CameraSubfolderInputs";
 import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
+import { PathPicker } from "@/components/shared/PathPicker";
+import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { isApplyJobActive } from "@/lib/applyJob";
 import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from "@/lib/sourceDiagnosis";
-import { CameraValidationResult, calibrationIdentities, emptyValidation } from "@/hooks/calibration/shared";
+import { CameraValidationResult, PIV_TYPES, PivType, calibrationIdentities, emptyValidation, loadedNumberText, numOrNull } from "@/hooks/calibration/shared";
+import {
+  RefusedField, putBack, putBackChoice, putBackNumberText, putBackRefusedSave, restoreFields, storedFlag, storedText, storedTextList,
+} from "@/hooks/calibration/refusedSave";
 import { NO_IDENTITIES } from "@/lib/cameraIdentity";
-import { applyCalibrationSuggestion } from "@/hooks/calibration/useCalibrationCore";
+import { applyCalibrationSuggestion } from "@/lib/calibrationApply";
+import { commitCalibrationPath } from "@/hooks/calibration/commitCalibrationPath";
+import { useCalibrationFill } from "@/contexts/SourceFillContext";
+import { CommitKind } from "@/lib/sourceFill";
 import { CalibrationJobFamily, useCalibrationJobs } from "@/contexts/CalibrationJobContext";
-import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { fetchCalibrationSources } from "@/lib/configBody";
+import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
+import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from "@/contexts/SettingsRefusalContext";
 import { useCalibrationApi } from "@/hooks/useCalibrationApi";
 import {
   GCInlineControls,
@@ -72,6 +86,11 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // Sidecar image.zero_based_indexing: the first FILE is numbered 0 (frames stay 1-based).
   const [zeroBasedIndexing, setZeroBasedIndexing] = useState(false);
   const [calibrationSources, setCalibrationSources] = useState<string[]>([]);
+  // The path box writes the selected source's entry. Functional update: a pick writes
+  // the text and then the path in one event.
+  const setSourcePath = useCallback((path: string) => {
+    setCalibrationSources(prev => withSourceAt(prev, sourcePathIdx, path));
+  }, [sourcePathIdx]);
   // Opens once the source list has loaded. Gates hydration and every write: an
   // unknown list must never be persisted back over the real one.
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -80,6 +99,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [sourcesLoadError, setSourcesLoadError] = useState<string | null>(null);
   // Last failed write of the source list, sidecar settings or PIV type; cleared by a success.
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
+  const noteSettingsAnswer = useNoteSettingsAnswer();
+  const calibrationFailure = useCalibrationFailure();
   const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean>(false);
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
   // Addressed by camera number (the backend reads subfolders[camera - 1]), never by list position.
@@ -109,6 +131,10 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // tabs' world-frame "Origin is at X/Y mm" inputs (baked into the model at generate).
   const [originMmX, setOriginMmX] = useState("0");
   const [originMmY, setOriginMmY] = useState("0");
+  // The origin (mm) boxes as they read; their errors show once a box is left or Generate is pressed.
+  const originMm = useMemo(() => parseNumberPair(originMmX, originMmY, ANY_NUMBER), [originMmX, originMmY]);
+  const [originMmErrors, setOriginMmErrors] = useState<NumberPairErrors>({});
+  const checkOriginMm = () => setOriginMmErrors(originMm.ok ? {} : originMm.errors);
 
   // Buffered numeric origin entry (commit on blur), kept in sync with picked origin.
   const [originXInput, setOriginXInput] = useState("");
@@ -135,19 +161,43 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [result, setResult] = useState<any>(null);
 
   // --- Vector calibration type (rig.piv_type in the settings sidecar) ------------
-  const [vectorTypeName, setVectorTypeName] = useState<"instantaneous" | "ensemble">("instantaneous");
-  const handleVectorTypeChange = useCallback(async (value: "instantaneous" | "ensemble") => {
+  const [vectorTypeName, setVectorTypeName] = useState<PivType>("instantaneous");
+
+  // --- After a refused settings save: put the sent controls back (`putBackRefusedSave`) ---
+  // One restorer per field either settings save below sends.
+  const restoreSent = useCallback((fields: RefusedField[]) => {
+    restoreFields(fields, {
+      "image.image_format": (f) => putBack(setImageFormat, f.sent as string, storedText(f)),
+      // A file holding no image type leaves the choice, as loading it does.
+      "image.image_type": (f) => { if (f.stored != null) putBack(setImageType, f.sent as string, storedText(f)); },
+      "image.zero_based_indexing": (f) => putBack(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
+      "image.use_camera_subfolders": (f) => putBack(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
+      "image.camera_subfolders": (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
+      "rig.dt": (f) => putBackNumberText(setDt, f),
+      "rig.piv_type": (f) => putBackChoice(setVectorTypeName, f, PIV_TYPES),
+      "methods.scale_factor.px_per_mm": (f) => putBackNumberText(setPxPerMm, f),
+      "methods.scale_factor.use_images": (f) => putBack(setUseImages, f.sent as boolean, storedFlag(f)),
+    });
+  }, []);
+
+  const handleVectorTypeChange = useCallback(async (value: PivType) => {
     setVectorTypeName(value);
+    const sent = { rig: { piv_type: value } };
+    // The form's source as this save starts; a newer load means it shows another source.
+    const seq = settingsSeqRef.current;
     try {
-      await postJson("/backend/calibration/settings", {
-        source_path_idx: sourcePathIdx,
-        settings: { rig: { piv_type: value } },
-      });
+      await postJson("/backend/calibration/settings", { source_path_idx: sourcePathIdx, settings: sent });
       setSaveError(null);
     } catch (e) {
-      setSaveError(`PIV type not saved: ${errorMessage(e)}`);
+      // A refused change wrote nothing: the choice goes back to what the file holds.
+      const putBackProblem = await putBackRefusedSave(e, {
+        sourcePathIdx, sent, isCurrent: () => settingsSeqRef.current === seq, restore: restoreSent,
+      });
+      // A file refused on disk goes to the panel; this line points there.
+      noteSettingsAnswer(sourcePathIdx, e);
+      setSaveError([`PIV type not saved: ${settingsFilePointer(e) ?? saveErrorText(e)}`, putBackProblem].filter(Boolean).join(" "));
     }
-  }, [sourcePathIdx]);
+  }, [sourcePathIdx, restoreSent, noteSettingsAnswer]);
 
   // --- Source path validation (folder/pattern diagnosis with one-click fixes) ---
   const [validation, setValidation] = useState<CameraValidationResult | null>(null);
@@ -188,13 +238,17 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // (sourcePathIdx alone doesn't change in that case).
   const [sourceReloadTick, setSourceReloadTick] = useState(0);
 
+  // The source list as the server holds it, null until it has loaded. A silent fill compares
+  // a typed path with it and writes over it, never over the unsaved list in the box.
+  const savedSourcesRef = useRef<string[] | null>(null);
+
   // Load the source list (config pointer) on mount.
   useEffect(() => {
     (async () => {
       try {
-        const cal = (await fetchJson('/backend/config')).calibration || {};
-        const sources: string[] = Array.isArray(cal.calibration_sources) ? cal.calibration_sources : [];
+        const sources = await fetchCalibrationSources();
         setCalibrationSources(sources);
+        savedSourcesRef.current = sources;
         // The persist effect can fire before the first hydrate returns; without
         // this it would read the still-empty ref as an in-place path edit.
         loadedSourcePathRef.current = sources[0] ?? '';
@@ -224,24 +278,28 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           return;
         }
         const img = data.settings.image || {};
+        const rig = data.settings.rig || {};
+        const sf = data.settings.methods?.scale_factor || {};
+        // Read first: a stored value that is not a number fails the load before any field changes.
+        const dtText = loadedNumberText(rig.dt, 'rig.dt');
+        const pxPerMmText = loadedNumberText(sf.px_per_mm, 'methods.scale_factor.px_per_mm');
         setImageFormat(img.image_format ?? '');
         if (img.image_type) setImageType(img.image_type);
         setZeroBasedIndexing(Boolean(img.zero_based_indexing));
         setUseCameraSubfolders(Boolean(img.use_camera_subfolders));
         if (Array.isArray(img.camera_subfolders)) setCameraSubfolders(img.camera_subfolders);
-        const rig = data.settings.rig || {};
-        setDt(rig.dt == null ? '' : String(rig.dt));
+        setDt(dtText);
         if (rig.piv_type === 'instantaneous' || rig.piv_type === 'ensemble') setVectorTypeName(rig.piv_type);
-        const sf = data.settings.methods?.scale_factor || {};
-        setPxPerMm(sf.px_per_mm == null ? '' : String(sf.px_per_mm));
+        setPxPerMm(pxPerMmText);
         setUseImages(Boolean(sf.use_images));
         loadedSourcePathRef.current = calibrationSources[sourcePathIdx] ?? '';
         settingsReadyRef.current = true;
         setHydratedIdx(sourcePathIdx);
         setSettingsEpoch(n => n + 1);
+        noteSettingsAnswer(sourcePathIdx, null);
       } catch (e) {
         if (seq !== settingsSeqRef.current) return;
-        setValidation(emptyValidation(`Failed to load calibration settings: ${errorMessage(e)}`));
+        setValidation(emptyValidation(`Failed to load calibration settings: ${calibrationFailure(sourcePathIdx, e)}`));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,8 +321,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       await postJson("/backend/update_config", {
         calibration: { calibration_sources: calibrationSources },
       });
+      savedSourcesRef.current = calibrationSources;
     } catch (e) {
-      failures.push(`calibration sources not saved: ${errorMessage(e)}`);
+      failures.push(`calibration sources not saved: ${saveErrorText(e)}`);
     }
     // Sidecars are per-source: never write the form into a source it wasn't
     // hydrated from — an in-place path edit repoints the index at a NEW
@@ -272,26 +331,26 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     const currentPath = calibrationSources[sourcePathIdx] ?? '';
     const pathEdited = currentPath !== loadedSourcePathRef.current;
     if (!pathEdited && settingsReadyRef.current) {
-      try {
-        const res = await postJson("/backend/calibration/settings", {
-          source_path_idx: sourcePathIdx,
-          settings: {
-            image: {
-              image_format: imageFormat,
-              image_type: imageType,
-              zero_based_indexing: zeroBasedIndexing,
-              use_camera_subfolders: useCameraSubfolders,
-              camera_subfolders: cameraSubfolders,
-            },
-            rig: { dt: (() => { const v = parseFloat(dt); return Number.isFinite(v) ? v : null; })() },
-            methods: {
-              scale_factor: {
-                px_per_mm: (() => { const v = parseFloat(pxPerMm); return Number.isFinite(v) ? v : null; })(),
-                use_images: useImages,
-              },
-            },
+      const sent = {
+        image: {
+          image_format: imageFormat,
+          image_type: imageType,
+          zero_based_indexing: zeroBasedIndexing,
+          use_camera_subfolders: useCameraSubfolders,
+          camera_subfolders: cameraSubfolders,
+        },
+        rig: { dt: numOrNull(dt) },
+        methods: {
+          scale_factor: {
+            px_per_mm: numOrNull(pxPerMm),
+            use_images: useImages,
           },
-        });
+        },
+      };
+      // The form's source as this save starts; a newer load means it shows another source.
+      const seq = settingsSeqRef.current;
+      try {
+        const res = await postJson("/backend/calibration/settings", { source_path_idx: sourcePathIdx, settings: sent });
         // The backend prunes camera_subfolders to the camera count and echoes the stored
         // list; adopt it (unless edited meanwhile) so stale entries are not re-sent.
         const stored = res.settings?.image?.camera_subfolders;
@@ -303,7 +362,15 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           setCameraSubfolders(prev => (JSON.stringify(prev) === sentSubfolders ? stored : prev));
         }
       } catch (e) {
-        failures.push(`calibration settings not saved: ${errorMessage(e)}`);
+        // A file refused on disk goes to the panel (a still-refused file repeats the same refusal,
+        // which leaves it as it is); this line points there instead of repeating its problems.
+        noteSettingsAnswer(sourcePathIdx, e);
+        failures.push(`calibration settings not saved: ${settingsFilePointer(e) ?? saveErrorText(e)}`);
+        // A refused change wrote nothing: the fields it sent go back to what the file holds.
+        const putBackProblem = await putBackRefusedSave(e, {
+          sourcePathIdx, sent, isCurrent: () => settingsSeqRef.current === seq, restore: restoreSent,
+        });
+        if (putBackProblem) failures.push(putBackProblem);
       }
     }
     setSaveError(failures.length ? failures.join("; ") : null);
@@ -316,7 +383,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       setSourceReloadTick(n => n + 1);
     }
   }, [imageFormat, imageType, zeroBasedIndexing, calibrationSources, useCameraSubfolders, cameraSubfolders,
-      pxPerMm, useImages, dt, sourcePathIdx]);
+      pxPerMm, useImages, dt, sourcePathIdx, restoreSent, noteSettingsAnswer]);
   const persistRef = useRef(persist);
   useEffect(() => {
     persistRef.current = persist;
@@ -372,12 +439,12 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         });
       }
     } catch (e) {
-      setValidation(emptyValidation(errorMessage(e)));
+      setValidation(emptyValidation(calibrationFailure(sourcePathIdx, e)));
     } finally {
       setValidating(false);
     }
   }, [camera, sourcePathIdx, imageFormat, imageType, zeroBasedIndexing, cameraOptions,
-      calibrationSources, useCameraSubfolders, cameraSubfolders]);
+      calibrationSources, useCameraSubfolders, cameraSubfolders, calibrationFailure]);
 
   // Debounced past the 500 ms config persist above: source dir + subfolders are resolved
   // from config on the backend, so validation must run after the persist lands.
@@ -393,7 +460,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     const t = setTimeout(validate, 800);
     return () => clearTimeout(t);
   }, [validate, useImages, calibrationSources, sourcePathIdx, useCameraSubfolders, cameraSubfolders,
-      configLoaded]);
+      configLoaded, settingsEpoch]);
 
   // Clear a stale validation error the instant an input changes and enter a pending state; the
   // debounced re-validate above then refreshes it. Validation is resolved by the backend from
@@ -477,16 +544,31 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // timer re-armed by the flush's own state changes or by typing cannot write the old form over
   // the apply. The guard is not closed here, since a failed apply that wrote nothing never
   // reloads to re-open it.
-  const beforeWrite = useCallback(async () => {
+  const flushPersist = useCallback(async () => {
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
     await runPersist();
-    applyingRef.current = true;
   }, [runPersist]);
+  const beforeWrite = useCallback(async () => {
+    await flushPersist();
+    applyingRef.current = true;
+  }, [flushPersist]);
 
+  // Retry of a refused settings.yaml (the panel above the tabs): land a pending save, then read
+  // the source's settings and model again in place (the settings read re-validates).
+  const retrySettings = useCallback(() => {
+    void retrySource(flushPersist, async () => {
+      restoredFor.current = "";
+      setSourceReloadTick(n => n + 1);
+    });
+  }, [flushPersist]);
+  useShowSettingsRefusal(sourcePathIdx, retrySettings);
+
+  // `sources` is always the list the server holds (as for the board tabs' reload).
   const reload = useCallback(async (sources: string[]) => {
+    savedSourcesRef.current = sources;
     setCalibrationSources(sources);
     loadedSourcePathRef.current = sources[sourcePathIdx] ?? '';
     setResult(null);
@@ -497,13 +579,53 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const applySuggestion = useCallback(async (apply: SuggestionApply) => {
     try {
       await applyCalibrationSuggestion(apply, {
-        sourcePathIdx, calibrationSources, refetchConfig, beforeWrite, reload,
+        sourcePathIdx, calibrationSources, refetchConfig, beforeWrite, reload, noteSettingsAnswer,
       });
     } finally {
       applyingRef.current = false;
       setPersistTick(n => n + 1);
     }
-  }, [sourcePathIdx, calibrationSources, refetchConfig, beforeWrite, reload]);
+  }, [sourcePathIdx, calibrationSources, refetchConfig, beforeWrite, reload, noteSettingsAnswer]);
+
+  // --- Silent fill of a committed source path (`commitCalibrationPath`) -----------
+  // Image-less mode picks a folder for the model only, so there is nothing to detect. The
+  // lines and the commit chain are held above the tabs, so a fill that ends after a tab
+  // switch still shows its line on return.
+  const fillLines = useCalibrationFill();
+
+  const commitSourcePath = useCallback(async (kind: CommitKind, raw: string, detectPath: string) => {
+    const path = sanitizePath(raw);
+    setSourcePath(path);
+    if (!useImages) return;
+    // An unloaded list must never be saved over the server's.
+    const serverSources = (): string[] => {
+      if (savedSourcesRef.current === null) throw new Error('the calibration sources did not load; reload the page');
+      return savedSourcesRef.current;
+    };
+    await commitCalibrationPath(fillLines, kind, path, detectPath, sourcePathIdx, {
+      savedPath: (i) => savedSourcesRef.current?.[i],
+      serverSources,
+      hold: beforeWrite,
+      release: () => {
+        applyingRef.current = false;
+        setPersistTick(n => n + 1);
+      },
+      saveSources: async (sources) => {
+        await postJson("/backend/update_config", { calibration: { calibration_sources: sources } });
+        await reload(sources);
+      },
+      applyTarget: { refetchConfig, beforeWrite, reload, noteSettingsAnswer },
+    });
+  }, [sourcePathIdx, setSourcePath, useImages, beforeWrite, reload, refetchConfig, fillLines, noteSettingsAnswer]);
+
+  const pickSourcePath = useCallback((path: string, detectPath: string) => {
+    void commitSourcePath('pick', path, detectPath);
+  }, [commitSourcePath]);
+  const leaveSourcePath = useCallback((path: string) => { void commitSourcePath('blur', path, path); }, [commitSourcePath]);
+  const applyDetectedCameras = useCallback(async (apply: SuggestionApply) => {
+    await applySuggestion(apply);
+    fillLines.camerasApplied(sourcePathIdx);
+  }, [applySuggestion, fillLines, sourcePathIdx]);
 
   // --- Click routing ------------------------------------------------------------
   // Receives the camera/frame the viewer attributed the click to (it may be driven to
@@ -530,13 +652,19 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       ? Math.hypot(measureP2[0] - measureP1[0], measureP2[1] - measureP1[1])
       : null;
 
+  // The measured length (mm) as typed: read on every keystroke for the live px/mm preview;
+  // text that does not read shows its error and the button stays off.
+  const measuredMmRead = parseNumberField(measureMm, ANY_NUMBER_OR_AUTO);
+  const measuredMm = measuredMmRead.ok ? measuredMmRead.value : null;
+  // The scale the measurement gives, or null while it gives none (no length, or not finite).
+  const measuredScale = measureDistPx && measuredMm !== null && measuredMm > 0 && Number.isFinite(measureDistPx / measuredMm)
+    ? measureDistPx / measuredMm : null;
   const applyMeasuredScale = useCallback(() => {
-    const mm = parseFloat(measureMm);
-    if (measureDistPx && mm > 0) {
-      setPxPerMm(String(measureDistPx / mm));
+    if (measuredScale !== null) {
+      setPxPerMm(String(measuredScale));
       setPickMode("none");
     }
-  }, [measureDistPx, measureMm]);
+  }, [measuredScale]);
 
   // --- Axis preview markers + lines ---------------------------------------------
   const markerPoints: MarkerPoint[] = [];
@@ -583,14 +711,19 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         : "Enter the origin pixel coordinates first.");
       return;
     }
+    if (!originMm.ok) {
+      setOriginMmErrors(originMm.errors);
+      c2.setError("Correct the origin (mm) marked in red first.");
+      return;
+    }
     // px/mm and dt have no defaults — an unset field is an error, never a 1.0.
-    const px = parseFloat(pxPerMm);
-    const dtVal = parseFloat(dt);
-    if (!Number.isFinite(px) || px <= 0) {
+    const px = numOrNull(pxPerMm);
+    const dtVal = numOrNull(dt);
+    if (px === null || px <= 0) {
       c2.setError("Set the scale (px/mm) first.");
       return;
     }
-    if (!Number.isFinite(dtVal) || dtVal <= 0) {
+    if (dtVal === null || dtVal <= 0) {
       c2.setError("Set Δt (seconds) first — it is stamped into the model.");
       return;
     }
@@ -599,7 +732,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       px_per_mm: px,
       dt: dtVal,
       origin_px: originPx,
-      origin_mm: [parseFloat(originMmX) || 0, parseFloat(originMmY) || 0],
+      origin_mm: originMm.value,
       x_dir: xDir, y_dir: yDir, swap_axes: swapAxes,
       frame_idx: frameIdx, image_format: imageFormat, image_type: imageType,
       use_image: useImages,
@@ -607,26 +740,26 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     if (data) {
       setResult(data);
     }
-  }, [sourcePathSet, originPx, originMmX, originMmY, pxPerMm, dt, xDir, yDir, swapAxes, frameIdx,
+  }, [sourcePathSet, originPx, originMm, pxPerMm, dt, xDir, yDir, swapAxes, frameIdx,
       imageFormat, imageType, useImages, locator]);
 
   // --- Apply (model-agnostic mono apply job) ------------------------------------
   // Jobs live in CalibrationJobContext so they keep polling across tab switches; one slot per
   // target dataset selection, so different datasets can run side by side.
   const jobs = useCalibrationJobs();
-  const basePaths: string[] = config?.paths?.base_paths ?? [];
+  const basePaths: string[] = config.paths.base_paths;
   const applyFamily: CalibrationJobFamily = useMemo(
     () => ({ board: "scale_factor", sourcePathIdx }), [sourcePathIdx]);
   const applyJobs = jobs.jobsFor(applyFamily);
   const applyRunning = applyJobs.some(j => isApplyJobActive(j.status));
   const runApply = useCallback(async (datasets: number[]) => {
-    const dtVal = parseFloat(dt);
+    const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
       board: "scale_factor", stereo: false, source_path_idx: sourcePathIdx,
       type_name: vectorTypeName,
       // Empty dt is omitted: apply falls back to the model-stamped dt.
-      ...(Number.isFinite(dtVal) ? { dt: dtVal } : {}),
+      ...(dtVal !== null ? { dt: dtVal } : {}),
       // Always explicit, so the request states which datasets it applies to.
       active_paths: sorted,
     });
@@ -679,12 +812,20 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             <Label className="text-sm font-medium">
               {useImages ? "Calibration Images Location" : "Calibration Folder"}
             </Label>
-            <Input
+            <PathPicker
               value={calibrationSources[sourcePathIdx] || ""}
-              onChange={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, e.target.value))}
-              onBlur={e => setCalibrationSources(withSourceAt(calibrationSources, sourcePathIdx, sanitizePath(e.target.value)))}
+              onChange={setSourcePath}
+              onPick={pickSourcePath}
+              onBlurPath={leaveSourcePath}
+              mode={useImages ? "source" : "folder"}
               placeholder={useImages ? "/path/to/calibration/images" : "/path/to/calibration/folder"}
-              className="font-mono"
+              aria-label={useImages ? "Calibration images location" : "Calibration folder"}
+              dialogTitle={useImages ? "Choose the calibration images" : "Choose the calibration folder"}
+            />
+            <CalibrationSourceLine
+              line={useImages ? fillLines.view(sourcePathIdx, calibrationSources[sourcePathIdx] ?? "") : null}
+              onPickRecording={pickSourcePath}
+              onApplyCameras={applyDetectedCameras}
             />
             <p className="text-xs text-muted-foreground">
               {useImages
@@ -819,8 +960,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                 {originPx && (
                   <span className="text-xs text-muted-foreground">
                     origin = ({originPx[0].toFixed(1)}, {originPx[1].toFixed(1)}) px
-                    {(parseFloat(originMmX) || parseFloat(originMmY))
-                      ? ` = (${parseFloat(originMmX) || 0}, ${parseFloat(originMmY) || 0}) mm`
+                    {originMm.ok && (originMm.value[0] !== 0 || originMm.value[1] !== 0)
+                      ? ` = (${originMm.value[0]}, ${originMm.value[1]}) mm`
                       : ""}
                   </span>
                 )}
@@ -837,13 +978,15 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           {measureDistPx && pickMode === "measure" && (
             <div className="flex items-center gap-2 text-sm bg-muted/40 p-2 rounded">
               <span>{measureDistPx.toFixed(1)} px =</span>
-              <Input className="w-24" placeholder="mm" value={measureMm}
+              <Input className={cn("w-24", !measuredMmRead.ok && "border-red-500")} placeholder="mm" value={measureMm}
+                     aria-invalid={!measuredMmRead.ok}
                      onChange={e => setMeasureMm(e.target.value)} />
               <span>mm</span>
               <Button size="sm" variant="outline" onClick={applyMeasuredScale}
-                      disabled={!(parseFloat(measureMm) > 0)}>
-                Use as px/mm ({(parseFloat(measureMm) > 0 ? (measureDistPx / parseFloat(measureMm)).toFixed(3) : "—")})
+                      disabled={measuredScale === null}>
+                Use as px/mm ({measuredScale !== null ? measuredScale.toFixed(3) : "—"})
               </Button>
+              {!measuredMmRead.ok && <FieldError error={measuredMmRead.error} />}
             </div>
           )}
           </>)}
@@ -868,26 +1011,34 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             </div>
             <div>
               <Label className="text-sm font-medium">Origin X (mm)</Label>
-              <Input type="text" inputMode="numeric" value={originMmX}
-                     onChange={e => setOriginMmX(e.target.value)} />
+              <Input type="text" inputMode="decimal" value={originMmX}
+                     aria-invalid={originMmErrors.x !== undefined}
+                     className={cn(originMmErrors.x && "border-red-500")}
+                     onChange={e => { setOriginMmX(e.target.value); setOriginMmErrors((prev) => ({ ...prev, x: undefined })); }}
+                     onBlur={checkOriginMm} />
+              <FieldError error={originMmErrors.x} />
               <p className="text-xs text-muted-foreground mt-1">World X of the origin pixel</p>
             </div>
             <div>
               <Label className="text-sm font-medium">Origin Y (mm)</Label>
-              <Input type="text" inputMode="numeric" value={originMmY}
-                     onChange={e => setOriginMmY(e.target.value)} />
+              <Input type="text" inputMode="decimal" value={originMmY}
+                     aria-invalid={originMmErrors.y !== undefined}
+                     className={cn(originMmErrors.y && "border-red-500")}
+                     onChange={e => { setOriginMmY(e.target.value); setOriginMmErrors((prev) => ({ ...prev, y: undefined })); }}
+                     onBlur={checkOriginMm} />
+              <FieldError error={originMmErrors.y} />
               <p className="text-xs text-muted-foreground mt-1">World Y of the origin pixel</p>
             </div>
             <div>
               <Label className="text-sm font-medium">Scale (px/mm)</Label>
-              <Input type="text" inputMode="numeric" value={pxPerMm}
-                     onChange={e => setPxPerMm(e.target.value)} />
+              <NumberField value={numOrNull(pxPerMm)} rule={ANY_NUMBER_OR_AUTO}
+                           onCommit={(v) => { setPxPerMm(numberFieldText(v)); return true; }} />
               <p className="text-xs text-muted-foreground mt-1">Pixels per millimetre</p>
             </div>
             <div>
               <Label className="text-sm font-medium">Δt (seconds)</Label>
-              <Input type="text" inputMode="numeric" value={dt}
-                     onChange={e => setDt(e.target.value)} />
+              <NumberField value={numOrNull(dt)} rule={ANY_NUMBER_OR_AUTO}
+                           onCommit={(v) => { setDt(numberFieldText(v)); return true; }} />
               <p className="text-xs text-muted-foreground mt-1">Time between frames</p>
             </div>
             <div>

@@ -10,6 +10,7 @@ import { Progress } from "@/components/ui/progress";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, XCircle } from "lucide-react";
 import { PairStatus, pairStatus as readPairStatus } from '@/lib/pairCount';
+import { usePairCount } from '@/contexts/PairCountContext';
 import { CONTAINER_FRAME_TYPES } from '@/lib/sourceDiagnosis';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import ColormapSelect from "@/components/shared/ColormapSelect";
@@ -25,6 +26,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { usePivJobContext, CODE_VERSION_CHANGED } from '@/contexts/PivJobContext';
 import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
+import { runFailureLines } from '@/lib/configRefusal';
+import { RefusalLines } from '@/components/shared/RefusalLines';
 
 // Helper to display a user-friendly path name
 const basename = (p: string) => p?.replace(/\\/g, "/").split("/").filter(Boolean).pop() || p;
@@ -63,10 +66,14 @@ const RunPIV: React.FC<RunPIVProps> = ({
   const settings = mode === 'ensemble' ? ensembleSettings : instantaneousSettings;
   const { isLoading, isPolling, progress, statusImage, logs, datasetNumber, datasetTotal, datasetLabel, jobState, jobError, failedUnits } = job;
 
+  // A failed run's error as lines: one per issue when the run refused config.yaml.
+  // The status line shows the first; the rest are listed under it.
+  const failureLines = jobState === 'failed' && jobError ? runFailureLines(jobError) : null;
+
   // What the status line says once a job is no longer running.
   const endedLabel =
     jobState === 'completed' ? 'Completed!'
-    : jobState === 'failed' ? `Failed: ${jobError ?? 'the run reported no error line; see the log'}`
+    : jobState === 'failed' ? `Failed: ${failureLines?.[0] ?? 'the run reported no error line; see the log'}`
     : jobState === 'cancelled' ? 'Cancelled'
     : null;
 
@@ -129,9 +136,10 @@ const RunPIV: React.FC<RunPIVProps> = ({
   // --- Derived State (memoized for performance) ---
   // The backend's pair count, or why there is none. A refused .pivraw run (or a count
   // that breaks the contract) blocks Run: the job start would refuse it anyway.
-  const pairStatus = useMemo((): PairStatus => readPairStatus(config?.images), [config?.images]);
-  const sourcePaths = useMemo(() => config?.paths?.source_paths || [], [config]);
-  const basePaths = useMemo(() => config?.paths?.base_paths || [], [config]);
+  const { computed } = usePairCount();
+  const pairStatus = useMemo((): PairStatus => readPairStatus(computed), [computed]);
+  const sourcePaths = useMemo(() => config.paths.source_paths, [config]);
+  const basePaths = useMemo(() => config.paths.base_paths, [config]);
   const activePaths = settings.activePaths;
   const sourcePathIdx = settings.sourcePathIdx;
 
@@ -168,7 +176,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
     // Ensemble resume REQUIRES the existing ensemble_result.mat (passes 1..N-1);
     // the overwrite dialog's only affirmative action deletes it, so skip the check.
     // The backend validates the file exists and errors loudly if it doesn't.
-    const resumeFromPass = mode === 'ensemble' ? (config?.ensemble_piv?.resume_from_pass ?? 0) : 0;
+    const resumeFromPass = mode === 'ensemble' ? config.ensemble_piv.resume_from_pass : 0;
     if (resumeFromPass > 0) {
       console.log(`[RunPIV] resume_from_pass=${resumeFromPass} — skipping overwrite check, resuming`);
       try {
@@ -235,7 +243,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
       console.log('[RunPIV] Clearing output for paths:', activePaths, 'cameras:', config?.paths?.camera_numbers);
       const result = await postJson('/backend/clear_output', {
         active_paths: activePaths,
-        camera_numbers: config?.paths?.camera_numbers || [],
+        camera_numbers: config.paths.camera_numbers,
         mode: mode
       });
       console.log('[RunPIV] Clear result:', result);
@@ -314,37 +322,37 @@ const RunPIV: React.FC<RunPIVProps> = ({
 
         {/* Setup Summary */}
         {config && (() => {
-          const images = config.images || {};
-          const paths = config.paths || {};
-          const processing = config.processing || {};
-          const pivConfig = mode === "ensemble" ? (config.ensemble_piv || {}) : (config.instantaneous_piv || {});
-          const masking = config.masking || {};
-          const filters = config.filters || [];
+          const images = config.images;
+          const paths = config.paths;
+          const processing = config.processing;
+          const pivConfig = mode === "ensemble" ? config.ensemble_piv : config.instantaneous_piv;
+          const masking = config.masking;
+          const filters = config.filters;
 
-          const sourceName = basename(paths.source_paths?.[0] || "");
-          const numLoops = images.num_loops || 1;
-          const numImages = images.num_images || 0;
+          const sourceName = basename(paths.source_paths[0] ?? "");
+          const numLoops = images.num_loops;
+          const numImages = images.num_images;
           const numPairs = pairStatus.pairs ?? 0;
-          const preset = images.pairing_preset || "";
-          const format = Array.isArray(images.image_format) ? images.image_format[0] : images.image_format || "";
+          const preset = images.pairing_preset;
+          const format = images.image_format[0];
 
           // Window sizes: [[128,128],[64,64],...] → "128→64→32→16"
-          const windowSizes = pivConfig.window_size || [];
+          const windowSizes = pivConfig.window_size;
           const windowStr = windowSizes.map((ws: number[]) =>
             Array.isArray(ws) ? (ws[0] === ws[1] ? `${ws[0]}` : `${ws[0]}x${ws[1]}`) : ws
           ).join(" > ");
-          const overlaps = pivConfig.overlap || [];
+          const overlaps = pivConfig.overlap;
           const overlapStr = overlaps.length > 0
             ? (overlaps.every((o: number) => o === overlaps[0]) ? `${overlaps[0]}%` : overlaps.join("/") + "%")
             : "";
           const numPasses = windowSizes.length;
 
-          const batchSize = config.batches?.size || 1;
-          const workers = processing.dask_workers_per_node || 1;
-          const memLimit = processing.dask_memory_limit || "4GB";
+          const batchSize = config.batches.size;
+          const workers = processing.dask_workers_per_node;
+          const memLimit = processing.dask_memory_limit;
 
           // Filter names
-          const filterNames = filters.map((f: any) => f.type || "unknown").join(", ");
+          const filterNames = filters.map((f: any) => f.type).join(", ");
 
           return (
             <div className="p-3 bg-muted/50 rounded-md border text-xs space-y-1">
@@ -379,7 +387,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
                 {(masking.enabled || filters.length > 0) && (<>
                   <span className="text-muted-foreground font-medium">Pre-proc</span>
                   <span>
-                    {masking.enabled ? `Mask (${masking.mode || "file"})` : ""}
+                    {masking.enabled ? `Mask (${masking.mode})` : ""}
                     {masking.enabled && filters.length > 0 ? " + " : ""}
                     {filters.length > 0 ? filterNames : ""}
                   </span>
@@ -528,6 +536,16 @@ const RunPIV: React.FC<RunPIVProps> = ({
               )}
             </p>
           </div>
+        )}
+
+        {!isPolling && failureLines && failureLines.length > 1 && (
+          <Alert variant="destructive">
+            <XCircle className="h-4 w-4" />
+            <AlertTitle>Problems in config.yaml</AlertTitle>
+            <AlertDescription className="text-sm">
+              <RefusalLines lines={failureLines.slice(1)} className="font-mono space-y-1" />
+            </AlertDescription>
+          </Alert>
         )}
 
         {failedUnits.length > 0 && (

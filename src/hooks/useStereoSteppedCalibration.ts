@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorMessage, fetchJson, postJson } from '@/lib/api';
 import { BoardAdapter, useCalibrationCore } from './calibration/useCalibrationCore';
 import { useRequestSeq } from './calibration/useRequestSeq';
-import { CameraValidationResult, SidecarSettings, numOrNull } from './calibration/shared';
+import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
+import { CameraValidationResult, SidecarSettings, loadedNumberText, numOrNull } from './calibration/shared';
 
 /**
  * Stepped (dual-level) board STEREO calibration.
@@ -191,10 +192,12 @@ export function useStereoSteppedCalibration(
 
   const readSettings = useCallback((s: SidecarSettings) => {
     const sp = (s.methods?.stepped ?? {}) as Record<string, unknown>;
-    const str = (v: unknown) => (v == null ? '' : String(v));
-    setDotSpacingMm(str(sp.dot_spacing_mm));
-    setStepHeightMm(str(sp.step_height_mm));
-    setBoardThicknessMm(str(sp.board_thickness_mm));
+    const dotSpacing = loadedNumberText(sp.dot_spacing_mm, 'methods.stepped.dot_spacing_mm');
+    const stepHeight = loadedNumberText(sp.step_height_mm, 'methods.stepped.step_height_mm');
+    const thickness = loadedNumberText(sp.board_thickness_mm, 'methods.stepped.board_thickness_mm');
+    setDotSpacingMm(dotSpacing);
+    setStepHeightMm(stepHeight);
+    setBoardThicknessMm(thickness);
     const ss = (s.methods?.stepped_stereo ?? {}) as Record<string, unknown>;
     if (isStereoConfig(ss.stereo_config)) setStereoConfig(ss.stereo_config);
     if (ss.model_type === 'pinhole' || ss.model_type === 'polynomial3d') setModelType(ss.model_type);
@@ -239,6 +242,7 @@ export function useStereoSteppedCalibration(
 
   const core = useCalibrationCore({ adapter, mode: 'pair', cameraOptions, detections: false, refetchConfig });
   const { cam1, cam2, sourcePathIdx, datumFrame, frameCount, imageFormat, imageType, dt, configLoaded, sourceEpoch } = core;
+  const calibrationFailure = useCalibrationFailure();
 
   // ---------- Sequence + per-camera click state ----------
   const [sequenceId, setSequenceId] = useState<string | null>(null);
@@ -420,9 +424,9 @@ export function useStereoSteppedCalibration(
       }
     } catch (e) {
       setSequenceStatus('error');
-      setSequenceError(errorMessage(e));
+      setSequenceError(calibrationFailure(sourcePathIdx, e));
     }
-  }, [frameCount, datumFrame, cam1, cam2, sourcePathIdx, boardParams, imageFormat, imageType, pollJob]);
+  }, [frameCount, datumFrame, cam1, cam2, sourcePathIdx, boardParams, imageFormat, imageType, pollJob, calibrationFailure]);
 
   // ---------- Snap a fiducial click against a camera's datum pose ----------
   const snapFiducial = useCallback(async (
@@ -553,12 +557,12 @@ export function useStereoSteppedCalibration(
         }
       }
     } catch (e) {
-      setFitJobStatus({ status: 'failed', error: errorMessage(e) });
+      setFitJobStatus({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sequenceId, hasSidecar, cam1, cam2, dt, fixK2, frameCount, modelType, fiducials, clickedLevel,
       buildPoseLevels, stereoConfig, sourcePathIdx, pollJob, core.beginGenerate, core.isGenerateCurrent,
-      core.setGeneratedModel]);
+      core.setGeneratedModel, calibrationFailure]);
 
   // ---------- Restore the sidecar sequence + clicks (replaces, never merges) ----------
   const restoreSequence = useCallback(async () => {
@@ -620,9 +624,9 @@ export function useStereoSteppedCalibration(
     } catch (e) {
       if (!restoreSeq.isCurrent(token)) return;
       setHasSidecar(false);
-      setSequenceError(`Failed to restore the saved detection sequence: ${errorMessage(e)}`);
+      setSequenceError(`Failed to restore the saved detection sequence: ${calibrationFailure(sourcePathIdx, e)}`);
     }
-  }, [restoreSeq, cam1, cam2, sourcePathIdx]);
+  }, [restoreSeq, cam1, cam2, sourcePathIdx, calibrationFailure]);
 
   // Source / pair / path change: drop every per-source value, then read the new sidecar.
   useEffect(() => {
@@ -664,12 +668,12 @@ export function useStereoSteppedCalibration(
             setClicksDirty(false);
           }
         })
-        .catch(e => setClicksSaveError(`Clicks not saved: ${errorMessage(e)}`));
+        .catch(e => setClicksSaveError(`Clicks not saved: ${calibrationFailure(body.source_path_idx, e)}`));
     };
     if (clickSaveRef.current) clearTimeout(clickSaveRef.current.timer);
     clickSaveRef.current = { timer: setTimeout(run, CLICK_SAVE_DEBOUNCE_MS), run };
   }, [clicksDirty, sequenceId, clicksSaveError, fiducials, clickedLevel, poseLevels, stereoConfig,
-      detectionStamp, cam1, cam2, sourcePathIdx]);
+      detectionStamp, cam1, cam2, sourcePathIdx, calibrationFailure]);
 
   // A pending click save belongs to the source it was made on: flush it before a source
   // change resets the state, and on unmount.

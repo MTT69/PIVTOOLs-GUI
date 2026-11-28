@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { NumberField } from "@/components/shared/NumberField";
+import { WHOLE_NUMBER } from "@/lib/numberField";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -274,11 +276,11 @@ const PixelBorderViewer: React.FC<{
 };
 
 const Masking: React.FC<{ config?: any; updateConfig?: (path: string[], value: any) => void }> = ({ config, updateConfig }) => {
-  const sourcePaths = config?.paths?.source_paths || [];
+  const sourcePaths = config.paths.source_paths;
   const [basePathIdx, setBasePathIdx] = useState(0);
   const [camera, setCamera] = useState(1);
 	// derive camera options from config if provided
-	const cameraOptions: number[] = config?.paths?.camera_numbers || [];
+	const cameraOptions: number[] = config.paths.camera_numbers;
 
 	// ensure camera state reflects available options
 	useEffect(() => {
@@ -312,7 +314,7 @@ const Masking: React.FC<{ config?: any; updateConfig?: (path: string[], value: a
 		updateMode,
 		predictorFill,
 		updatePredictorFill
-	} = useMaskingConfig(config?.masking, updateConfig!);
+	} = useMaskingConfig(config.masking, updateConfig!);
 
 	// Mask status for the selected dataset and camera. Re-checked when the camera, the dataset
 	// or the saved masking settings change, and after the editor saves a mask (maskSaves).
@@ -328,25 +330,6 @@ const Masking: React.FC<{ config?: any; updateConfig?: (path: string[], value: a
 		return () => { cancelled = true; };
 	}, [basePathIdx, camera, config?.masking, maskSaves]);
 
-	// Local string state for inputs to allow empty values during editing
-	const [topInputValue, setTopInputValue] = useState(String(rectangularTop));
-	const [bottomInputValue, setBottomInputValue] = useState(String(rectangularBottom));
-	const [leftInputValue, setLeftInputValue] = useState(String(rectangularLeft));
-	const [rightInputValue, setRightInputValue] = useState(String(rectangularRight));
-
-	// Sync input values with config changes
-	useEffect(() => {
-		setTopInputValue(String(rectangularTop));
-	}, [rectangularTop]);
-	useEffect(() => {
-		setBottomInputValue(String(rectangularBottom));
-	}, [rectangularBottom]);
-	useEffect(() => {
-		setLeftInputValue(String(rectangularLeft));
-	}, [rectangularLeft]);
-	useEffect(() => {
-		setRightInputValue(String(rectangularRight));
-	}, [rectangularRight]);
 
 	// Use the centralized hook for fetching images
 	// Use JPEG format for consistency across all pages (faster, shares cache)
@@ -501,98 +484,38 @@ const Masking: React.FC<{ config?: any; updateConfig?: (path: string[], value: a
 							<div className="grid grid-cols-2 gap-4">
 								<div>
 									<Label htmlFor="rect-top">Top (pixels)</Label>
-									<Input
+									<NumberField
 										id="rect-top"
-										type="text" inputMode="numeric"
-										value={topInputValue}
-										min={0}
-										onChange={e => {
-											const val = e.target.value;
-											setTopInputValue(val);
-										}}
-										onBlur={() => {
-											if (topInputValue === '' || isNaN(Number(topInputValue))) {
-												setTopInputValue('0');
-												updateRectangularTop(0);
-											} else {
-												const numVal = Math.max(0, Math.round(Number(topInputValue)));
-												setTopInputValue(String(numVal));
-												updateRectangularTop(numVal);
-											}
-										}}
-										className=""
+										value={rectangularTop}
+										rule={WHOLE_NUMBER}
+										onCommit={updateRectangularTop}
 									/>
 								</div>
 								<div>
 									<Label htmlFor="rect-bottom">Bottom (pixels)</Label>
-									<Input
+									<NumberField
 										id="rect-bottom"
-										type="text" inputMode="numeric"
-										value={bottomInputValue}
-										min={0}
-										onChange={e => {
-											const val = e.target.value;
-											setBottomInputValue(val);
-										}}
-										onBlur={() => {
-											if (bottomInputValue === '' || isNaN(Number(bottomInputValue))) {
-												setBottomInputValue('0');
-												updateRectangularBottom(0);
-											} else {
-												const numVal = Math.max(0, Math.round(Number(bottomInputValue)));
-												setBottomInputValue(String(numVal));
-												updateRectangularBottom(numVal);
-											}
-										}}
-										className=""
+										value={rectangularBottom}
+										rule={WHOLE_NUMBER}
+										onCommit={updateRectangularBottom}
 									/>
 								</div>
 								<div>
 									<Label htmlFor="rect-left">Left (pixels)</Label>
-									<Input
+									<NumberField
 										id="rect-left"
-										type="text" inputMode="numeric"
-										value={leftInputValue}
-										min={0}
-										onChange={e => {
-											const val = e.target.value;
-											setLeftInputValue(val);
-										}}
-										onBlur={() => {
-											if (leftInputValue === '' || isNaN(Number(leftInputValue))) {
-												setLeftInputValue('0');
-												updateRectangularLeft(0);
-											} else {
-												const numVal = Math.max(0, Math.round(Number(leftInputValue)));
-												setLeftInputValue(String(numVal));
-												updateRectangularLeft(numVal);
-											}
-										}}
-										className=""
+										value={rectangularLeft}
+										rule={WHOLE_NUMBER}
+										onCommit={updateRectangularLeft}
 									/>
 								</div>
 								<div>
 									<Label htmlFor="rect-right">Right (pixels)</Label>
-									<Input
+									<NumberField
 										id="rect-right"
-										type="text" inputMode="numeric"
-										value={rightInputValue}
-										min={0}
-										onChange={e => {
-											const val = e.target.value;
-											setRightInputValue(val);
-										}}
-										onBlur={() => {
-											if (rightInputValue === '' || isNaN(Number(rightInputValue))) {
-												setRightInputValue('0');
-												updateRectangularRight(0);
-											} else {
-												const numVal = Math.max(0, Math.round(Number(rightInputValue)));
-												setRightInputValue(String(numVal));
-												updateRectangularRight(numVal);
-											}
-										}}
-										className=""
+										value={rectangularRight}
+										rule={WHOLE_NUMBER}
+										onCommit={updateRectangularRight}
 									/>
 								</div>
 							</div>

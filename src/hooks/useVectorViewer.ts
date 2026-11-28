@@ -1,7 +1,10 @@
 import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { normalizeVarName } from "@/lib/plotUnits";
-import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { fetchConfigBody } from "@/lib/configBody";
+import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { parsePairCount } from "@/lib/pairCount";
+import { ANY_NUMBER, parseNumberPair, type NumberPairErrors } from "@/lib/numberField";
 
 /**
  * The frame count while the config has none (the run cannot be paired, or the count is
@@ -9,6 +12,10 @@ import { parsePairCount } from "@/lib/pairCount";
  * or frame-count job is asked for by a number nobody computed.
  */
 const NO_FRAME_COUNT = 0;
+
+/** The settings the viewer saves on its own, as their failure toasts name them. */
+const DATA_TYPE_SETTING = 'Data type for merging, transforms, statistics and video';
+const TRANSFORMS_CLEAR_SETTING = 'Transform list reset';
 
 interface UseVectorViewerProps {
   backendUrl: string;
@@ -113,7 +120,7 @@ const defaultAvailability: AvailableDataSources = {
 
 export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) => {
   // State variables
-  const [basePaths, setBasePaths] = useState<string[]>(() => config?.paths?.base_paths || []);
+  const [basePaths, setBasePaths] = useState<string[]>(() => config.paths.base_paths);
   const [basePathIdx, setBasePathIdx] = useState<number>(0);
 
   // The initialiser above runs once, and setBasePaths was never called anywhere, so
@@ -185,7 +192,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // request and leave the colour range unset.
   const limitsRequestIdRef = useRef(0);
   const cameraOptions: number[] = useMemo(() => {
-    return config?.paths?.camera_numbers || [];
+    return config.paths.camera_numbers;
   }, [config]);
   const [camera, setCamera] = useState<number>(() => cameraOptions.length > 0 ? cameraOptions[0] : 1);
   // Camera selection for batch transforms (defaults to all cameras)
@@ -339,6 +346,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   const [datumMode, setDatumMode] = useState<boolean>(false);
   const [xOffset, setXOffset] = useState<string>("0");
   const [yOffset, setYOffset] = useState<string>("0");
+  // The offset boxes' errors; while either is set no datum or offset request is sent.
+  const [offsetErrors, setOffsetErrors] = useState<NumberPairErrors>({});
   const [cornerCoordinates, setCornerCoordinates] = useState<CornerCoordinates | null>(null);
   const [showCorners, setShowCorners] = useState<boolean>(false);
   const effectiveDir = useMemo(() => {
@@ -571,8 +580,9 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
           statistics: { type_name: typeName, source_endpoint: sourceEndpoint },
           video: { piv_type: typeName, source_endpoint: sourceEndpoint },
         });
+        clearSaveError(DATA_TYPE_SETTING);
       } catch (err) {
-        console.error('Failed to sync type_name to config:', errorMessage(err));
+        toastSaveError(DATA_TYPE_SETTING, saveErrorText(err));
       }
     };
 
@@ -1276,8 +1286,20 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     }
   };
 
+  /** The x/y offsets as typed, or null with each box's error shown. */
+  const readOffsets = (): [number, number] | null => {
+    const typed = parseNumberPair(xOffset, yOffset, ANY_NUMBER);
+    setOffsetErrors(typed.ok ? {} : typed.errors);
+    return typed.ok ? typed.value : null;
+  };
+
   const handleImageClick = async (e: React.MouseEvent) => {
     if (!datumMode || !meta?.axes_bbox || !imgRef.current) return;
+    const offsets = readOffsets();
+    if (offsets === null) {
+      setDatumMode(false);
+      return;
+    }
     const rect = imgRef.current.getBoundingClientRect();
     const dispX = e.clientX - rect.left;
     const dispY = e.clientY - rect.top;
@@ -1304,7 +1326,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       // in the alert so a y+ view doesn't make the value look wrong.
       const unit = wallUnitsActive ? " mm" : "";
       alert(`New datum set at physical position: x=${json.x?.toFixed(4)}${unit}, y=${json.y?.toFixed(4)}${unit}`);
-      await sendDatumToBackend(json.x, json.y);
+      await sendDatumToBackend(json.x, json.y, offsets);
       void fetchCurrentView();
     } catch (e) {
       setError(`Failed to set datum: ${errorMessage(e)}`);
@@ -1313,13 +1335,15 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   };
 
   const updateOffsets = async () => {
+    const offsets = readOffsets();
+    if (offsets === null) return;
     try {
       const body = {
         base_path: effectiveDir,
         base_path_idx: basePathIdx,
         run: run,
-        x_offset: Number(xOffset) || 0,
-        y_offset: Number(yOffset) || 0,
+        x_offset: offsets[0],
+        y_offset: offsets[1],
         ...locationOf(viewTypeName),
       };
       const url = `${backendUrl}/calibration/set_datum`;
@@ -1333,7 +1357,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     }
   };
 
-  const sendDatumToBackend = async (x: number, y: number) => {
+  const sendDatumToBackend = async (x: number, y: number, offsets: [number, number]) => {
     try {
       const body = {
         base_path: effectiveDir,
@@ -1341,8 +1365,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         run: run,
         x: x,
         y: y,
-        x_offset: Number(xOffset) || 0,
-        y_offset: Number(yOffset) || 0,
+        x_offset: offsets[0],
+        y_offset: offsets[1],
         ...locationOf(viewTypeName),
       };
       const url = `${backendUrl}/calibration/set_datum`;
@@ -1701,8 +1725,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   useEffect(() => {
     async function fetchConfig() {
       try {
-        const json = await fetchJson(`${backendUrl}/config`);
-        const pc = parsePairCount(json.images);
+        const { computed } = await fetchConfigBody(`${backendUrl}/config`);
+        const pc = parsePairCount(computed);
         if (pc.state === 'refused') {
           // The vectors on disk may still be viewed; say why the frame count is unknown.
           setPairingError(pc.error);
@@ -2117,8 +2141,9 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
               }
             }
           });
+          clearSaveError(TRANSFORMS_CLEAR_SETTING);
         } catch (err) {
-          console.error('Failed to clear transform operations from config:', errorMessage(err));
+          toastSaveError(TRANSFORMS_CLEAR_SETTING, saveErrorText(err));
         }
 
         // Invalidate prefetch cache so re-render fetches fresh data
@@ -2235,6 +2260,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     toggleMeanMode,
     handleImageClick,
     updateOffsets,
+    offsetErrors,
     fetchCornerCoordinates,
     fetchLimits,
     onMouseMove,

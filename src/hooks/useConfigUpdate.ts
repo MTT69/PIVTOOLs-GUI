@@ -1,5 +1,6 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
-import { postJson, errorMessage, ApiError } from '@/lib/api';
+import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
+import { postJson, errorMessage, ApiError, saveErrorText } from '@/lib/api';
+import { usePairCount } from '@/contexts/PairCountContext';
 import {
   Diagnosis,
   DiagnosisEntry,
@@ -17,7 +18,7 @@ import {
   agreedIdentities,
   recordingIdentities,
 } from '@/lib/cameraIdentity';
-import { assertNoServerOnlyKeys, isCount, mergeImagesUpdate } from '@/lib/pairCount';
+import { Computed, isCount, parseComputed } from '@/lib/pairCount';
 import { PivrawAlignmentReport, parsePivrawAlignment } from '@/lib/pivrawAlignment';
 
 /** Validation result for a single pattern (A or B) of one camera */
@@ -296,73 +297,119 @@ function aggregate(sources: SourceValidation[]): ValidationState {
 
 type UpdateConfig = (path: string[], value: unknown) => void;
 
+/** Where a Setup save's reply is written: the page's config state, and the pair count beside it. */
+export interface ConfigWriters {
+  updateConfig: UpdateConfig;
+  /** `usePairCount().setComputed`: a paths or images save answers the new pair count. */
+  setComputed: (computed: Computed) => void;
+}
+
+/** The writers a Setup save's reply goes to: the page's `updateConfig` and the page's pair count. */
+export function useConfigWriters(updateConfig: UpdateConfig): ConfigWriters {
+  const { setComputed } = usePairCount();
+  return useMemo(() => ({ updateConfig, setComputed }), [updateConfig, setComputed]);
+}
+
+/** The `paths` and `images` sections an update_config response answers with (`updated`). */
+export interface UpdatedSections {
+  images?: Record<string, unknown>;
+  paths?: Record<string, unknown>;
+}
+
 /**
- * Merge an update_config response's `updated` sections into the local config. Images
- * go through `mergeImagesUpdate`, so a stale `pairing_error` never outlives a fresh
- * pair count. Every Setup save that posts `paths` or `images` merges through here.
+ * An update_config response body: `updated` (the request, paths and calibration as
+ * saved), and `computed` beside it when the request posted `images` or `paths`.
  */
-export function mergeUpdatedSections(
-  updated: { images?: Record<string, unknown>; paths?: Record<string, unknown> },
-  config: { images?: Record<string, unknown>; paths?: Record<string, unknown> },
-  updateConfig: UpdateConfig,
-): void {
-  if (updated.images) updateConfig(['images'], mergeImagesUpdate(config.images ?? {}, updated.images));
-  if (updated.paths) updateConfig(['paths'], { ...config.paths, ...updated.paths });
+export interface UpdateResponse {
+  updated: UpdatedSections;
+  computed?: Computed;
+}
+
+/** Check an update_config response body; throws when `updated` or `computed` breaks the contract. */
+function parseUpdateResponse(raw: unknown): UpdateResponse {
+  const body = raw as Record<string, unknown> | null;
+  const updated = body?.updated;
+  if (typeof updated !== 'object' || updated === null) {
+    throw new Error('update_config response has no "updated"');
+  }
+  if (body?.computed === undefined) return { updated };
+  return { updated, computed: parseComputed(body.computed) };
+}
+
+/**
+ * `config` with an update_config response's `updated` images and paths merged over the
+ * local ones, as {@link mergeUpdatedSections} writes them.
+ */
+export function withUpdatedSections<C extends UpdatedSections>(response: UpdateResponse, config: C): C {
+  const { updated } = parseUpdateResponse(response);
+  return {
+    ...config,
+    ...(updated.images ? { images: { ...config.images, ...updated.images } } : {}),
+    ...(updated.paths ? { paths: { ...config.paths, ...updated.paths } } : {}),
+  };
+}
+
+/**
+ * Merge an update_config response into the page's config. Every Setup save that posts
+ * `paths` or `images` merges through here. Only the keys the response answers are passed
+ * on, and the page's `updateConfig` merges them into its config as it stands then, so a
+ * value saved by another control while this save was in flight is kept. The response's
+ * `computed`, when it carries one, replaces the pair count (a paths or images save re-pairs
+ * the run, so the old count or refusal never survives it).
+ */
+export function mergeUpdatedSections(response: UpdateResponse, writers: ConfigWriters): void {
+  const { updated, computed } = parseUpdateResponse(response);
+  if (updated.images) writers.updateConfig(['images'], updated.images);
+  if (updated.paths) writers.updateConfig(['paths'], updated.paths);
+  if (computed) writers.setComputed(computed);
 }
 
 /**
  * Apply a source-diagnosis suggestion to the Setup config: post the mapped patch to
- * `/backend/update_config` and merge the server's `updated` sections into the local
- * config. Throws on failure (the caller shows the error).
+ * `/backend/update_config`, merge the server's `updated` sections into the local
+ * config, and return them. Throws on failure (the caller shows the error).
  */
 export async function applySetupSuggestion(
   apply: SuggestionApply,
-  target: {
+  target: ConfigWriters & {
     config: SetupConfigView & Record<string, any>;
     sourcePathIdx: number;
-    updateConfig: (path: string[], value: unknown) => void;
   },
-): Promise<void> {
-  const { config, sourcePathIdx, updateConfig } = target;
-  const payload = buildSetupPayload(apply, config, sourcePathIdx);
-  assertNoServerOnlyKeys(payload as Record<string, unknown>);
-  const json = await postJson('/backend/update_config', payload);
-  const updated = json?.updated;
-  if (typeof updated !== 'object' || updated === null) {
-    throw new Error('update_config response has no "updated"');
-  }
-  mergeUpdatedSections(updated, config, updateConfig);
+): Promise<UpdatedSections> {
+  const payload = buildSetupPayload(apply, target.config, target.sourcePathIdx);
+  const response = parseUpdateResponse(await postJson('/backend/update_config', payload));
+  mergeUpdatedSections(response, target);
+  return response.updated;
 }
 
+/**
+ * Save one setting at `path` and, once saved, write it into the page's config. Resolves whether
+ * it saved; the saver shows a failure itself, so a caller holding its own copy of the value only
+ * goes back to the saved one on `false`.
+ */
+export type UpdateConfigValue = (path: string[], value: unknown) => Promise<boolean>;
+
+/** What `useConfigUpdate().updateConfig` resolves to: the response body, or what the failed save said. */
+export type ConfigUpdateResult = { success: true; data: any } | { success: false; error: string };
+
 export function useConfigUpdate() {
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-
   /**
-   * Update configuration on the backend
+   * Post `payload` to the config. Never throws: a failure resolves to `{ success: false, error }`,
+   * `error` holding every issue line of a refused config, and the caller must show it.
    */
-  const updateConfig = useCallback(async (payload: any): Promise<{ success: boolean; data?: any; error?: string }> => {
-    setIsUpdating(true);
-    setUpdateError(null);
-
+  const updateConfig = useCallback(async (payload: any): Promise<ConfigUpdateResult> => {
     try {
-      assertNoServerOnlyKeys(payload);
       const json = await postJson('/backend/update_config', payload);
       return { success: true, data: json };
     } catch (e) {
-      const errorMsg = `Failed to update config: ${errorMessage(e)}`;
-      setUpdateError(errorMsg);
-      return { success: false, error: errorMsg };
-    } finally {
-      setIsUpdating(false);
+      // A refused config keeps every issue line (saveErrorText), not the status line alone. No
+      // prefix: each caller shows it under its own "not saved" title, and the save-error toast
+      // recognises a refusal of the file on disk by this exact text.
+      return { success: false, error: saveErrorText(e) };
     }
   }, []);
 
-  return {
-    updateConfig,
-    isUpdating,
-    updateError,
-  };
+  return { updateConfig };
 }
 
 /**

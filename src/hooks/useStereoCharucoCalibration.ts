@@ -38,7 +38,7 @@ export function useStereoCharucoCalibration(
 
   const s = usePinholeStereoCalibration(adapter, cameraOptions, {}, refetchConfig);
   const c = s.core;
-  const { readCharuco: _r, fields: _f, boardParams: _bp, geometryDiff: _g, ...boardState } = b;
+  const { readCharuco: _r, fields: _f, geometryDiff: _g, ...boardState } = b;
 
   return {
     ...c,

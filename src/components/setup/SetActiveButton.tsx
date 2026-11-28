@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { errorMessage, postJson } from "@/lib/api";
+import { postJson, saveErrorText } from "@/lib/api";
 
 interface SetActiveButtonProps {
   /** `calibration.active` value this tab sets, e.g. "dotboard" or "stereo_stepped". */
@@ -28,7 +28,7 @@ export const SetActiveButton: React.FC<SetActiveButtonProps> = ({ method, config
       }
       setError(null);
     } catch (err) {
-      setError(`Could not set as active: ${errorMessage(err)}`);
+      setError(`Could not set as active: ${saveErrorText(err)}`);
     }
   }, [method, config, updateConfig]);
 

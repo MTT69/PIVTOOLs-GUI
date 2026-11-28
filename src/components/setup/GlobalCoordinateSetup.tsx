@@ -1,5 +1,7 @@
 "use client";
 import React from "react";
+import { FieldError } from "@/components/shared/NumberField";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -215,22 +217,28 @@ export function GCInlineControls({
               <span className="text-xs text-muted-foreground">X:</span>
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={gc.datumPhysicalX}
+                aria-invalid={gc.datumPhysicalErrors.x !== undefined}
                 onChange={e => gc.setDatumPhysicalX(e.target.value)}
                 onBlur={gc.handlePhysicalBlur}
-                className="w-14 h-6 text-xs border rounded px-1"
+                className={cn("w-14 h-6 text-xs border rounded px-1", gc.datumPhysicalErrors.x && "border-red-500")}
               />
               <span className="text-xs text-muted-foreground">Y:</span>
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={gc.datumPhysicalY}
+                aria-invalid={gc.datumPhysicalErrors.y !== undefined}
                 onChange={e => gc.setDatumPhysicalY(e.target.value)}
                 onBlur={gc.handlePhysicalBlur}
-                className="w-14 h-6 text-xs border rounded px-1"
+                className={cn("w-14 h-6 text-xs border rounded px-1", gc.datumPhysicalErrors.y && "border-red-500")}
               />
               <span className="text-xs text-muted-foreground">mm</span>
+              <FieldError error={[
+                gc.datumPhysicalErrors.x && `X: ${gc.datumPhysicalErrors.x}`,
+                gc.datumPhysicalErrors.y && `Y: ${gc.datumPhysicalErrors.y}`,
+              ].filter(Boolean).join("; ") || null} />
             </div>
           )}
 
@@ -298,10 +306,10 @@ export function GCInlineControls({
                   </span>
                 )}
                 {gc.globalError && (
-                  <span className="text-[11px] text-red-600 whitespace-nowrap">{gc.globalError}</span>
+                  <span className="basis-full text-[11px] text-red-600">{gc.globalError}</span>
                 )}
                 {gc.autosaveError && (
-                  <span className="text-[11px] text-red-600 whitespace-nowrap">{gc.autosaveError}</span>
+                  <span className="basis-full text-[11px] text-red-600">{gc.autosaveError}</span>
                 )}
               </div>
             </>

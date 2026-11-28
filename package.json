@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint && npm run check:save-errors && npm run check:newlines",
+    "check:save-errors": "node scripts/check-config-save-errors.mjs",
+    "check:newlines": "node scripts/check-text-newlines.mjs"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.7",
