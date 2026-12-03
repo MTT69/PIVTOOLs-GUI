@@ -602,16 +602,13 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         }
         setResult(m);
         setOriginPx([Number(m.origin_px[0]), Number(m.origin_px[1])]);
-        // guard: a malformed record must not render the literal "undefined"
-        setPxPerMm(m.px_per_mm == null ? "" : String(m.px_per_mm));
-        // A model stamped without dt must not blank the field: the settings save would then
-        // write rig.dt = null over the user's value. The card still says dt is missing.
-        if (m.dt != null) setDt(String(m.dt));
         // Restore the frame the origin was picked on, so the overlay lands on the
         // same image rather than always frame 1.
         if (imagesUsed) setFrameIdx(frame as number);
         setOriginOnImage(imagesUsed as boolean);
-        // The axes are the settings file's (methods.scale_factor.x_dir / y_dir), never the model's.
+        // The axes, px/mm and dt are the settings file's (methods.scale_factor.x_dir / y_dir /
+        // px_per_mm, rig.dt), never the model's: the backend seeds that file from the newest
+        // records when the source has none. The result card shows what the model holds.
         if (Array.isArray(m.origin_mm)) {
           setOriginMmX(String(m.origin_mm[0]));
           setOriginMmY(String(m.origin_mm[1]));
