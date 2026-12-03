@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { ANY_NUMBER, parseNumberPair } from "@/lib/numberField";
 import { useJointGridSpec, GuideAction, GuideStatus, MIN_LINK_PAIRS } from "@/hooks/useJointGridSpec";
 import { getWorldFrameMarkers } from "@/components/setup/WorldFrameSetup";
+import { ClicksIgnoredNote } from "@/components/setup/calibration/DetectionNotices";
 import { ApplyDatasetButtons, ApplyJobsStatus } from "@/components/setup/ApplyToDatasets";
 import { CalibrationFamilyJob } from "@/contexts/CalibrationJobContext";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
@@ -171,6 +172,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   const {
     resolveData,
     resolving,
+    clicksIgnored,
     jobStatus,
     generating,
     model,
@@ -656,7 +658,9 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               {resolving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Eye className="h-4 w-4 mr-2" />}
               Preview Image &amp; Grid
             </Button>
-            {resolveData && (
+            {/* Also after a failed Preview: a Re-detect is what replaces an inputs.mat made by an
+                older PIVTOOLs or damaged, which Preview refuses. */}
+            {(resolveData || error) && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -727,6 +731,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               {error}
             </div>
           )}
+          <ClicksIgnoredNote sentence={clicksIgnored} />
           {model && !model.exists && model.error && (
             <div role="alert" className="text-sm text-red-600 flex items-center gap-1">
               <AlertTriangle className="h-4 w-4" />
@@ -1535,8 +1540,9 @@ const JointModelResults: React.FC<{
 };
 
 /**
- * The world X, Y (mm) of a joint ChArUco solve's origin (corner 0), stored with the joint inputs
- * and read by the next solve. Both boxes blank store (0, 0).
+ * The world X, Y (mm) of a joint ChArUco solve's origin, the board's bottom-left corner as the
+ * datum view shows it, stored with the joint inputs and read by the next solve. Both boxes blank
+ * store (0, 0).
  */
 const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx }) => {
   const origin = useJointCharucoOrigin(sourcePathIdx, true);
@@ -1565,7 +1571,7 @@ const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx
 
   return (
     <div className="space-y-1">
-      <div className="text-sm font-medium">Origin (mm), at ChArUco corner 0</div>
+      <div className="text-sm font-medium">Origin (mm), at the board&apos;s bottom-left corner as seen in the image</div>
       <div className="flex items-center gap-2 flex-wrap">
         <Input className="w-28" aria-label="Origin X (mm)" placeholder="X" value={x} disabled={!origin.loaded}
           onChange={(e) => setX(e.target.value)} />
@@ -1575,7 +1581,11 @@ const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx
           {origin.saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}Save origin
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">Blank is (0, 0). The next joint solve uses the saved origin.</p>
+      <p className="text-xs text-muted-foreground">
+        X and Y are the world position (mm) of that corner: the inner ChArUco corner at the bottom
+        left of the board in the datum view, with +X the board axis nearest image-right and +Y the
+        one nearest image-up. Blank is (0, 0). The next joint solve uses the saved origin.
+      </p>
       {problem && <p role="alert" className="text-xs text-red-700">{problem}</p>}
       {origin.error && <p role="alert" className="text-xs text-red-700">{origin.error}</p>}
     </div>

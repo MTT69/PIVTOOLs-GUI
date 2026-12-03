@@ -3,7 +3,7 @@ import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
-  readViewStatus,
+  readClicksIgnored, readViewStatus,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { FrameDetection, ModelData } from './shared';
@@ -62,7 +62,8 @@ export interface SteppedPlanarOptions {
  * stepped model folder, so a reload restores them without detecting again.
  *
  * The clicks belong to the detection set they were made on: a save echoes the set's
- * `detection_stamp`, and a stale stamp or stale saved detections (made with another board)
+ * `detection_stamp` and takes the stamp it answers (removing a pose's clicks re-detects that
+ * pose, a new set), and a stale stamp or stale saved detections (made with another board)
  * ask the user to detect again (`redetect`).
  */
 export function useSteppedPlanar({
@@ -80,6 +81,8 @@ export function useSteppedPlanar({
   const [error, setError] = useState<string | null>(null);
   /** Why the saved detections cannot be used and must be made again; null when they can. */
   const [redetect, setRedetect] = useState<string | null>(null);
+  /** Why the last detection did not use the stored clicks (`clicks_ignored`); null when it did. */
+  const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<string | null>(null);
   // Bumped on every input change: replies issued before it are dropped.
   const gen = useRef(0);
@@ -92,6 +95,7 @@ export function useSteppedPlanar({
     setOverlay({});
     setStoredClicks({});
     setRedetect(null);
+    setClicksIgnored(null);
     setError(null);
     setGenerateError(null);
     setDetecting(false);
@@ -183,6 +187,7 @@ export function useSteppedPlanar({
     setDetecting(true);
     setError(null);
     setRedetect(null);
+    setClicksIgnored(null);
     const mine = gen.current;
     try {
       const start = await postJson('/backend/calibration/stepped/detect_sequence', {
@@ -197,6 +202,7 @@ export function useSteppedPlanar({
         return;
       }
       takeSequence(done, camera, 'detect_sequence');
+      setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
       if (!done.persisted) setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
       // The saved clicks of the earlier set are read back where the stamp still matches.
@@ -237,8 +243,12 @@ export function useSteppedPlanar({
     });
   }, [datumFrame, sequenceId]);
 
-  /** Save (or with null, remove) one pose's clicks; answers the pose's status. */
+  /**
+   * Save (or with null, remove) one pose's clicks; answers the pose's status. A save answers the
+   * stamp of the set it leaves saved, which the next save echoes.
+   */
   const saveClicks = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
+    const mine = gen.current;
     const data = await postJson('/backend/calibration/stepped/inputs/save', {
       camera: target.camera, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
@@ -249,6 +259,10 @@ export function useSteppedPlanar({
       if (answer && answer.status === 'refused') return answer;
       throw new Error(String(data.error ?? 'the clicks were not saved'));
     }
+    if (typeof data.detection_stamp !== 'string') {
+      throw new Error(`the save answered detection_stamp ${JSON.stringify(data.detection_stamp)}, not a stamp`);
+    }
+    if (gen.current === mine) setDetectionStamp(data.detection_stamp);
     if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
     void restore();
     return answer;
@@ -293,7 +307,7 @@ export function useSteppedPlanar({
       calibrationFailure]);
 
   return {
-    sequenceId, views, overlay, storedClicks, detecting, generating, error, redetect, generateError,
+    sequenceId, views, overlay, storedClicks, detecting, generating, error, redetect, clicksIgnored, generateError,
     detect, loadPose, snap, saveClicks, generate,
   };
 }

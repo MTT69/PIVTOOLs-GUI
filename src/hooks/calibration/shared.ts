@@ -70,6 +70,48 @@ export const loadedRequiredNumberText = (value: unknown, key: string): string =>
   return loadedNumberText(value, key);
 };
 
+/*
+ * Readers of the settings reply for hydration. The backend's schema refuses a settings file
+ * without any of these keys, so a missing or mistyped value is a broken reply: each throws an
+ * error naming `key`, and the load fails visibly instead of the form holding a value of its own.
+ */
+
+/** A settings value the file always holds (it may itself be null where the schema allows). */
+export function loadedRequired<T>(value: T | undefined, key: string): T {
+  if (value === undefined) throw new Error(`settings.yaml ${key} is missing: the settings file holds no value for it`);
+  return value;
+}
+
+/** A whole number of the settings file (a camera, a 1-based frame). */
+export function loadedWhole(value: unknown, key: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not a whole number`);
+  }
+  return value;
+}
+
+/** A true/false of the settings file. */
+export function loadedFlag(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not true or false`);
+  return value;
+}
+
+/** A choice of the settings file. */
+export function loadedChoice<T extends string>(value: unknown, key: string, choices: readonly T[]): T {
+  const found = choices.find((c) => c === value);
+  if (found === undefined) throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not one of ${choices.join(', ')}`);
+  return found;
+}
+
+/**
+ * A form value the settings reply always sets, read where the form shows it only once loaded:
+ * null there is a broken hydration and throws naming the setting.
+ */
+export function loaded<T>(value: T | null, name: string): T {
+  if (value === null) throw new Error(`The calibration settings loaded without ${name}`);
+  return value;
+}
+
 /** A 1-based frame number (the datum frame): a whole number of at least 1. */
 export const FRAME_NUMBER = { kind: 'integer', min: 1 } as const satisfies NumberFieldRule;
 

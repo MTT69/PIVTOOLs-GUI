@@ -4,8 +4,8 @@ import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type BoardBackend, boardBackend, boardTakesClicks } from '@/lib/calibrationBoard';
 import {
-  type ClickRequest, type Pixel, type SnapAnswer, type ViewClickAnswer, type ViewState,
-  storedRecord, viewKey,
+  type ClickRequest, type Pixel, type SnapAnswer, type ViewClickAnswer, type ViewSave, type ViewState,
+  readClicksIgnored, storedRecord, viewKey,
 } from '@/lib/calibrationClicks';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { FEW_VIEW_LIMIT, type GenerateState } from './usePlanarCalibration';
@@ -150,6 +150,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const { cam1, cam2, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method } = core;
   const {
     loadModel, restoreDetections, beginGenerate, isGenerateCurrent, setGeneratedModel, noteViewCount, detectAllViews,
+    noteClicksIgnored,
   } = core;
   const backend: BoardBackend | null = board ? boardBackend(board) : null;
   const isStepped = backend === 'stepped';
@@ -186,10 +187,11 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       if (d.status !== 'ok' && d.status !== 'needs_clicks') {
         throw new Error(`camera ${target.camera}'s datum view was not detected: ${d.reason ?? d.error ?? 'no reason given'}`);
       }
+      noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
       datumKeysRef.current[target.camera] = datumKey;
     }
     return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
-  }, [pairBody, sourcePathIdx, datumFrame, imageFormat, imageType, datumKey]);
+  }, [pairBody, sourcePathIdx, datumFrame, imageFormat, imageType, datumKey, noteClicksIgnored]);
 
   const flatSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
     const data = await postJson('/backend/calibration/clicks/save', {
@@ -210,12 +212,12 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   }, [pairBody, sourcePathIdx, datumFrame, imageFormat, imageType, loadModel, restoreDetections]);
 
   // ---------- Click session, answers and skips ----------
-  const [answers, setAnswers] = useState<Record<string, ViewClickAnswer>>({});
+  const [answers, setAnswers] = useState<Record<string, ViewSave>>({});
   const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
 
   const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
     const answer = await (isStepped ? steppedSave : flatSave)(target, request);
-    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: answer }));
+    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: { answer, removal: request === null } }));
     return answer;
   }, [isStepped, steppedSave, flatSave]);
 
@@ -397,6 +399,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectProgress: isStepped ? stepped.progress : null,
     detectError: isStepped ? stepped.error : core.detectError,
+    clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
     redetect: isStepped ? stepped.redetect : null,
     steppedOverlay: stepped.overlay,
     loadPose: stepped.loadPose,

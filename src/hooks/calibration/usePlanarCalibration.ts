@@ -4,8 +4,8 @@ import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend, boardTakesClicks } from '@/lib/calibrationBoard';
 import {
-  type ClickRequest, type Pixel, type SnapAnswer, type ViewClickAnswer, type ViewState,
-  storedRecord, viewKey,
+  type ClickRequest, type Pixel, type SnapAnswer, type ViewClickAnswer, type ViewSave, type ViewState,
+  readClicksIgnored, storedRecord, viewKey,
 } from '@/lib/calibrationClicks';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useSteppedPlanar } from './useSteppedPlanar';
@@ -88,6 +88,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   const { camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method } = core;
   const {
     loadModel, restoreDetections, beginGenerate, isGenerateCurrent, setGeneratedModel, noteViewCount, detectAllViews,
+    noteClicksIgnored,
   } = core;
   const backend = board ? boardBackend(board) : null;
   const isStepped = backend === 'stepped';
@@ -118,11 +119,12 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     if (datumKeyRef.current !== datumKey) {
       const d = await postJson('/backend/calibration/detect_datum', body);
       if (!d.success) throw new Error(d.error ?? 'the datum view was not detected');
+      noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
       if (d.status === 'refused') throw new Error(`the datum view is refused: ${d.reason}`);
       datumKeyRef.current = datumKey;
     }
     return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
-  }, [method, sourcePathIdx, datumFrame, imageFormat, imageType, datumKey]);
+  }, [method, sourcePathIdx, datumFrame, imageFormat, imageType, datumKey, noteClicksIgnored]);
 
   const flatSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
     const data = await postJson('/backend/calibration/clicks/save', {
@@ -140,12 +142,12 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   }, [method, sourcePathIdx, datumFrame, imageFormat, imageType, loadModel, restoreDetections]);
 
   // ---------- Click session, answers and skips ----------
-  const [answers, setAnswers] = useState<Record<string, ViewClickAnswer>>({});
+  const [answers, setAnswers] = useState<Record<string, ViewSave>>({});
   const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
 
   const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
     const answer = await (isStepped ? steppedSave : flatSave)(target, request);
-    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: answer }));
+    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: { answer, removal: request === null } }));
     return answer;
   }, [isStepped, steppedSave, flatSave]);
 
@@ -271,6 +273,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     datumClicked, originX, setOriginX, originY, setOriginY, typedOrigin,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectError: isStepped ? stepped.error : core.detectError,
+    clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
     redetect: isStepped ? stepped.redetect : flatRedetect,
     loadPose: stepped.loadPose,
     generate,

@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson, postJson, errorMessage } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
+import { readClicksIgnored } from "@/lib/calibrationClicks";
 
 /** A joint request's fields; `source_path_idx` names the calibration source it is for. */
 export type JointRequest = { source_path_idx: number } & Record<string, unknown>;
 
 /**
  * Joint multi-camera calibration hook — drives the three /calibration/joint/* routes
- * (resolve_grid, generate + status, model) added in S2·C0.
+ * (resolve_grid, generate + status, model).
  *
  * The joint solve ties every camera to ONE shared released board through a global dot
  * index, the DaVis-matching calibration. This hook owns the network + job-polling state;
@@ -66,6 +67,11 @@ export interface JointResolveResult {
   error?: string;
   /** "no_cached_detections" when a cached_only probe missed — a quiet non-error. */
   reason?: string;
+  /**
+   * On a success: why a `refresh` (Re-detect) did not use the stored joint inputs, because the
+   * inputs.mat was made by an older PIVTOOLs or is damaged; null otherwise.
+   */
+  clicks_ignored?: unknown;
 }
 
 /**
@@ -197,6 +203,9 @@ interface JointGenerateStart {
 export function useJointCalibration() {
   const [resolveData, setResolveData] = useState<JointResolveResult | null>(null);
   const [resolving, setResolving] = useState(false);
+  // Why the last Re-detect did not use the stored joint inputs, or null. Only a refresh reads
+  // past an unusable inputs.mat, so the other resolves leave it as it is.
+  const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<JointJobStatus | null>(null);
   const [model, setModel] = useState<JointModel | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -218,10 +227,13 @@ export function useJointCalibration() {
   /** Detect-all (cached server-side) + resolve the global grid for the live overlay. */
   const resolveGrid = useCallback(
     async (body: JointRequest): Promise<JointResolveResult | null> => {
+      const refresh = body.refresh === true;
       setResolving(true);
       setError(null);
+      if (refresh) setClicksIgnored(null);
       try {
         const data = await postJson<JointResolveResult>(`${BASE}/joint/resolve_grid`, body);
+        if (data.success && refresh) setClicksIgnored(readClicksIgnored(data.clicks_ignored, "resolve_grid"));
         if (!data.success) {
           if (data.reason === "no_cached_detections") {
             // Automatic cached-only probe missed — nothing detected yet. Quiet by design:
@@ -311,13 +323,17 @@ export function useJointCalibration() {
     [stopPolling, calibrationFailure],
   );
 
-  const clearResolve = useCallback(() => setResolveData(null), []);
+  const clearResolve = useCallback(() => {
+    setResolveData(null);
+    setClicksIgnored(null);
+  }, []);
 
   useEffect(() => () => stopPolling(), [stopPolling]);
 
   return {
     resolveData,
     resolving,
+    clicksIgnored,
     jobStatus,
     generating: jobStatus?.status === "running" || jobStatus?.status === "starting",
     model,
@@ -334,9 +350,11 @@ export function useJointCalibration() {
 const JOINT_METHOD = "planar";
 
 /**
- * The world X, Y (mm) of a joint ChArUco solve's origin, ChArUco corner 0, stored with the joint
- * inputs: read from `GET /calibration/joint/inputs` (`origin_mm`, [X, Y] or null for (0, 0)) and
- * written by `POST /calibration/joint/inputs/save`. A dot board's origin is the datum clicks'
+ * The world X, Y (mm) of a joint ChArUco solve's origin, stored with the joint inputs: read from
+ * `GET /calibration/joint/inputs` (`origin_mm`, [X, Y] or null for (0, 0)) and written by
+ * `POST /calibration/joint/inputs/save`. The origin is the board's bottom-left corner as the
+ * datum view shows it: the inner ChArUco corner with the least X and Y once +X is the board axis
+ * nearest image-right and +Y the one nearest image-up. A dot board's origin is the datum clicks'
  * origin_mm instead (useJointGridSpec).
  */
 export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {

@@ -9,7 +9,7 @@ import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 const PLANAR_METHOD = "planar";
 
 /**
- * Dotboard global-grid spec builder for the joint multi-camera flow (S2·C2).
+ * Dotboard global-grid spec builder for the joint multi-camera flow.
  *
  * A dotboard has no built-in global index (unlike ChArUco corner ids), so the user defines
  * one with a few clicks, captured here as a `GlobalGridSpec` that resolve_grid/generate consume
