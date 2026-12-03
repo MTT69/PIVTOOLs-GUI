@@ -825,6 +825,11 @@ export function useCalibrationCore({
       if (!('origin_mm' in data)) throw new Error('the model reply carries no origin_mm');
       const originMm = readPixelOrNull(data.origin_mm, "the model reply's origin_mm");
       const worldFrame = data.exists ? readWorldFrame(data.world_frame, "the model reply's world_frame") : null;
+      // Every board model records the geometry it was fitted with (an older one is refused with
+      // its reason above); the "changed since generate" line compares the form against it.
+      if (data.exists && (!data.geometry || typeof data.geometry !== 'object' || Array.isArray(data.geometry))) {
+        throw new Error(`the model reply's geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
+      }
       setStoredClicks(data.clicks as StoredClicks);
       setStoredOriginMm(originMm);
       setModelData(data.exists ? data : null);
@@ -1168,8 +1173,10 @@ export function useCalibrationCore({
 
   // ---------- Changed since generate ----------
   const changedSinceGenerate = useMemo((): string[] => {
-    const geo = modelData?.geometry;
-    if (!geo || typeof geo !== 'object') return [];
+    // A generate reply carries no geometry; the saved record, reloaded at once, does (loadModel
+    // requires it), so there is nothing to compare until it lands.
+    if (!modelData || !('geometry' in modelData)) return [];
+    const geo = modelData.geometry as Record<string, unknown>;
     const diff = [...boardGeometryDiff(board, geo), ...adapterRef.current.geometryDiff(geo)];
     if (geo.datum_frame != null && Number(geo.datum_frame) !== datumFrame) diff.push('datum frame');
     if (modelData?.n_views != null && nViews != null && Number(modelData.n_views) !== nViews) diff.push('number of images');
