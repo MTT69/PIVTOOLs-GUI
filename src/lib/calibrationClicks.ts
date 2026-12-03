@@ -156,4 +156,64 @@ export interface WorldFramePayload {
   arrows_note: string;
   /** World X, Y (mm) of the origin. */
   origin_mm: Pixel;
+  /** The view (1-based) the frame was set on, as the record stamped it. */
+  datum_frame: number;
+  /** The camera whose datum view holds the frame, as the record stamped it. */
+  datum_camera: number;
+}
+
+/** Whether `v` is an [X, Y] pair of finite numbers. */
+function isPixel(v: unknown): v is Pixel {
+  return Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
+}
+
+/** A reply's [X, Y] pair or null; anything else is a broken reply and throws naming `where`. */
+export function readPixelOrNull(value: unknown, where: string): Pixel | null {
+  if (value === null) return null;
+  if (isPixel(value)) return value;
+  throw new Error(`${where} is ${JSON.stringify(value)}, not [X, Y] or null`);
+}
+
+/** A model reply's `world_frame`, checked field by field; anything else throws naming the field. */
+export function readWorldFrame(value: unknown, where: string): WorldFramePayload {
+  const w = value as Record<string, unknown> | null;
+  if (!w || typeof w !== 'object') throw new Error(`${where} is ${JSON.stringify(value)}, not a world frame`);
+  if (typeof w.mode !== 'string') throw new Error(`${where}.mode is ${JSON.stringify(w.mode)}, not a frame source`);
+  if (typeof w.arrows_note !== 'string') {
+    throw new Error(`${where}.arrows_note is ${JSON.stringify(w.arrows_note)}, not a sentence`);
+  }
+  if (!isPixel(w.origin_mm)) throw new Error(`${where}.origin_mm is ${JSON.stringify(w.origin_mm)}, not [X, Y]`);
+  for (const key of ['datum_frame', 'datum_camera'] as const) {
+    const v = w[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
+      throw new Error(`${where}.${key} is ${JSON.stringify(v)}, not a 1-based number: the record does not say where its frame was set`);
+    }
+  }
+  return {
+    mode: w.mode,
+    origin: readPixelOrNull(w.origin, `${where}.origin`),
+    x_axis: readPixelOrNull(w.x_axis, `${where}.x_axis`),
+    y_axis: readPixelOrNull(w.y_axis, `${where}.y_axis`),
+    arrows_note: w.arrows_note,
+    origin_mm: w.origin_mm,
+    datum_frame: w.datum_frame as number,
+    datum_camera: w.datum_camera as number,
+  };
+}
+
+/**
+ * A stepped reply's `n_fit_views` (`{"<camera>": count}`): per camera, the poses a fit of the
+ * sequence fits, the count the few-view k2 rule reads. Every camera must have one.
+ */
+export function readFitViewCounts(value: unknown, cameras: readonly number[], where: string): Record<number, number> {
+  const raw = value as Record<string, unknown> | null | undefined;
+  const out: Record<number, number> = {};
+  for (const cam of cameras) {
+    const n = raw?.[String(cam)];
+    if (typeof n !== 'number' || !Number.isInteger(n)) {
+      throw new Error(`${where}: camera ${cam}'s n_fit_views is ${JSON.stringify(n)}, not a count`);
+    }
+    out[cam] = n;
+  }
+  return out;
 }

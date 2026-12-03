@@ -21,7 +21,7 @@ function qs(o: Record<string, unknown>): string {
  * figure, not just a reported RMS.
  *
  * `query` is the model locator (planar: {method, camera, source_path_idx}; stereo:
- * {method, stereo:1, camera_pair, source_path_idx}). `trigger` should be the model object itself — a new reference
+ * {method, camera_pair, source_path_idx}; the method says stereo). `trigger` should be the model object itself — a new reference
  * (on generate or restore) re-fetches the list and busts the image cache, so a fresh
  * calibration's overwritten figures are shown rather than the browser's stale copies.
  */

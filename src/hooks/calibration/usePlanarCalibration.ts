@@ -1,27 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { postJson } from '@/lib/api';
-import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
-import { boardBackend, boardTakesClicks } from '@/lib/calibrationBoard';
-import {
-  type ClickRequest, type Pixel, type SnapAnswer, type ViewClickAnswer, type ViewSave, type ViewState,
-  readClicksIgnored, storedRecord, viewKey,
-} from '@/lib/calibrationClicks';
-import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
-import { useSteppedPlanar } from './useSteppedPlanar';
-import { type ClickTarget, useViewClicks } from './useViewClicks';
+import { boardBackend } from '@/lib/calibrationBoard';
 import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } from './shared';
+import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
+import { useBoardClicks } from './useBoardClicks';
+import { useSteppedPlanar } from './useSteppedPlanar';
 
 /** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
 export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
 export type PlanarModelType = (typeof PLANAR_MODEL_TYPES)[number];
-
-/**
- * `fit.fix_k2` reaches a pinhole fit only below this many views (the backend's
- * `FEW_VIEW_LIMIT`): with one or two views of a plane the r⁴ radial term is unconstrained,
- * and from three views on it is fitted. The box shows only where it acts.
- */
-export const FEW_VIEW_LIMIT = 3;
 
 /** A generate's outcome for the Calibrate section. */
 export type GenerateState =
@@ -84,8 +72,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   const core = useCalibrationCore({ adapter, mode: 'mono', cameraOptions, refetchConfig });
   const { camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method } = core;
   const {
-    loadModel, restoreDetections, beginGenerate, isGenerateCurrent, setGeneratedModel, noteViewCount, detectAllViews,
-    noteClicksIgnored,
+    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews,
   } = core;
   const backend = board ? boardBackend(board) : null;
   const isStepped = backend === 'stepped';
@@ -98,128 +85,25 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
     beginGenerate, isGenerateCurrent, setGeneratedModel,
   });
-  const { saveClicks: steppedSave, snap: steppedSnap, generate: steppedGenerate, detect: steppedDetect } = stepped;
+  const { generate: steppedGenerate, detect: steppedDetect } = stepped;
 
-  // ---------- Flat routes: datum snap and click save ----------
-  // The datum detection the backend caches for snapping, by everything it depends on.
-  const datumKeyRef = useRef<string | null>(null);
-  const datumKey = `${camera}|${sourcePathIdx}|${datumFrame}|${JSON.stringify(board)}|${viewerRefreshKey}`;
+  // The clicks, skips, typed origin, Calibrate gate and fix_k2 box, shared with the Stereo tab.
+  const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: modelType === 'pinhole' });
+  const { generateBlocked, generateOrigin, selectionKey } = boardClicks;
 
-  const flatSnap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
-    // Only the datum view is cached for snapping; another view keeps its clicked pixel and is
-    // labelled from the clicks when they are saved.
-    if (target.frame !== datumFrame) return null;
-    const body = {
-      method, camera: target.camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
-      image_format: imageFormat, image_type: imageType,
-    };
-    if (datumKeyRef.current !== datumKey) {
-      const d = await postJson('/backend/calibration/detect_datum', body);
-      // A datum that needs clicks is cached too (the snap then answers snapped:false, and the
-      // click is labelled when it is saved). A refused datum, or a reply with no status (the
-      // board could not be resolved), is not.
-      if (d.status !== 'ok' && d.status !== 'needs_clicks') {
-        throw new Error(`the datum view was not detected: ${d.reason || d.error || 'no reason given'}`);
-      }
-      noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
-      datumKeyRef.current = datumKey;
-    }
-    return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
-  }, [method, sourcePathIdx, datumFrame, imageFormat, imageType, datumKey, noteClicksIgnored]);
-
-  const flatSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
-    const data = await postJson('/backend/calibration/clicks/save', {
-      method, camera: target.camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
-      image_format: imageFormat, image_type: imageType,
-      clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
-    });
-    if (data.success === false) throw new Error(String(data.error ?? 'the clicks were not saved'));
-    const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
-    if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
-    // The stored records come back with the model reply; the view statuses with the detections.
-    void loadModel();
-    void restoreDetections();
-    return answer;
-  }, [method, sourcePathIdx, datumFrame, imageFormat, imageType, loadModel, restoreDetections]);
-
-  // ---------- Click session, answers and skips ----------
-  const [answers, setAnswers] = useState<Record<string, ViewSave>>({});
-  const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
-
-  const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
-    const answer = await (isStepped ? steppedSave : flatSave)(target, request);
-    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: { answer, removal: request === null } }));
-    return answer;
-  }, [isStepped, steppedSave, flatSave]);
-
-  const clicks = useViewClicks({ stepped: isStepped, snap: isStepped ? steppedSnap : flatSnap, save });
-
-  const views: ViewState[] = isStepped ? stepped.views : core.views;
-  const storedClicks = isStepped ? stepped.storedClicks : core.storedClicks;
   const overlay: Record<number, FrameDetection> = isStepped
     ? stepped.overlay
     : (camera != null ? core.detections[camera] ?? {} : {});
 
-  // Another set of views (another camera, source or view count) starts with no skips and no
-  // answers; a status change within the set (a view clicked) keeps the others'.
-  const viewSetKey = views.map((v) => viewKey(v.camera, v.frame)).join(',');
-  useEffect(() => {
-    setSkipRequests(new Set());
-    setAnswers({});
-  }, [viewSetKey]);
-
-  /** The skips in force: views still needing clicks, with none stored, that the user skipped. */
-  const skipped = useMemo((): ReadonlySet<string> => new Set(views
-    .filter((v) => v.status === 'needs_clicks' && storedRecord(storedClicks, v.camera, v.frame) == null)
-    .map((v) => viewKey(v.camera, v.frame))
-    .filter((k) => skipRequests.has(k))), [views, storedClicks, skipRequests]);
-
-  const skip = useCallback((v: ViewState) => {
-    setSkipRequests((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
-  }, []);
-  const unskip = useCallback((v: ViewState) => {
-    setSkipRequests((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
-  }, []);
-
-  /** A view the user may click: one that needs clicks, or the datum view, whose clicks set the frame. */
-  const canClick = useCallback((v: ViewState) => (
-    board != null && boardTakesClicks(board) && v.status !== 'refused'
-    && (v.status === 'needs_clicks' || v.frame === datumFrame)
-  ), [board, datumFrame]);
-
-  /** Whether camera 1's datum view holds clicks: the frame is then the clicks', and no origin is typed. */
-  const datumClicked = camera != null && datumFrame != null && storedRecord(storedClicks, camera, datumFrame) != null;
-
-  // ---------- Typed origin (a datum without clicks) ----------
-  const [originX, setOriginX] = useState('');
-  const [originY, setOriginY] = useState('');
-  useEffect(() => {
-    const o = core.storedOriginMm;
-    setOriginX(o ? String(o[0]) : '');
-    setOriginY(o ? String(o[1]) : '');
-  }, [core.storedOriginMm]);
-
-  /** The typed origin as the generate sends it: [X, Y], null when both are blank; an error otherwise. */
-  const typedOrigin = useMemo((): { ok: true; value: Pixel | null } | { ok: false; error: string } => {
-    if (originX.trim() === '' && originY.trim() === '') return { ok: true, value: null };
-    const x = parseNumberField(originX, ANY_NUMBER);
-    const y = parseNumberField(originY, ANY_NUMBER);
-    if (!x.ok) return { ok: false, error: `Origin X: ${x.error}` };
-    if (!y.ok) return { ok: false, error: `Origin Y: ${y.error}` };
-    return { ok: true, value: [x.value, y.value] };
-  }, [originX, originY]);
-
   // ---------- Generate ----------
   const [generateState, setGenerateState] = useState<GenerateState | null>(null);
-  useEffect(() => { setGenerateState(null); }, [datumKey]);
+  useEffect(() => { setGenerateState(null); }, [selectionKey]);
 
   const generate = useCallback(async () => {
-    if (camera == null || !typedOrigin.ok) return;
-    // A typed origin goes only with a datum that has no clicks (the backend refuses it beside them).
-    const origin = datumClicked ? undefined : typedOrigin.value;
+    if (camera == null || generateBlocked !== null) return;
     if (isStepped) {
       setGenerateState({ status: 'running' });
-      await steppedGenerate(origin);
+      await steppedGenerate(generateOrigin);
       setGenerateState(null);
       return;
     }
@@ -231,7 +115,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
         frame_total: nViews, image_format: imageFormat, image_type: imageType,
         // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
         ...(dtValue != null ? { dt: dtValue } : {}),
-        ...(origin !== undefined ? { origin_mm: origin } : {}),
+        ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
       });
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       if (!data.success) {
@@ -239,14 +123,14 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
         return;
       }
       setGeneratedModel(token, data);
-      noteViewCount(data);
+      noteGenerateReply(data);
       setGenerateState({ status: 'completed' });
     } catch (e) {
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
-  }, [camera, typedOrigin, datumClicked, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
-      setGeneratedModel, noteViewCount, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
+  }, [camera, generateBlocked, generateOrigin, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
+      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
       calibrationFailure]);
 
   /** Detect every view again, with the route the board uses. */
@@ -255,19 +139,14 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     else await detectAllViews();
   }, [isStepped, steppedDetect, detectAllViews]);
 
-  /** The fix_k2 box acts on a pinhole fit of fewer than FEW_VIEW_LIMIT views. */
-  const viewCount = nViews ?? core.autoViewCount?.n ?? null;
-  const showFixK2 = modelType === 'pinhole' && viewCount != null && viewCount < FEW_VIEW_LIMIT;
-
   return {
     core, backend, isStepped, joint,
-    modelType, setModelType, minCorners, setMinCorners, showFixK2,
-    views, storedClicks, overlay, answers, skipped, skip, unskip, canClick, clicks,
-    datumClicked, originX, setOriginX, originY, setOriginY, typedOrigin,
+    modelType, setModelType, minCorners, setMinCorners,
+    ...boardClicks, overlay,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectError: isStepped ? stepped.error : core.detectError,
     clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: isStepped ? stepped.redetect : null,
+    redetect: isStepped ? stepped.redetect : core.redetect,
     loadPose: stepped.loadPose,
     generate,
     generating: isStepped ? stepped.generating : generateState?.status === 'running',

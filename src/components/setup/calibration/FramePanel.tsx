@@ -39,24 +39,25 @@ interface FrameImage {
 
 /**
  * The world frame of a saved model: where it came from (`mode`), the origin's world X, Y, and
- * the +X and +Y arrows drawn on camera 1's datum view from the frame's origin pixel. When the
- * frame has no pixels to draw, the backend's `arrows_note` says why.
+ * the +X and +Y arrows drawn from the frame's origin pixel on the datum view the RECORD names
+ * (`datum_camera`, `datum_frame`), never the form's current datum, which may have changed since
+ * the model was calibrated. When the frame has no pixels to draw, the backend's `arrows_note`
+ * says why.
  */
-export function FramePanel({ frame, camera, datumFrame, sourcePathIdx, refreshKey }: {
+export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
   frame: WorldFramePayload | null;
-  /** Camera 1 of the rig: the camera whose datum view holds the frame. */
-  camera: number;
-  datumFrame: number;
   sourcePathIdx: number;
   /** The tab's frame-cache key: a change of source, format or folders re-reads the image. */
   refreshKey: string;
 }) {
   const drawable = !!(frame?.origin && frame.x_axis && frame.y_axis);
+  const camera = frame?.datum_camera;
+  const datumFrame = frame?.datum_frame;
   const [img, setImg] = useState<{ key: string; data: FrameImage | null; error: string | null } | null>(null);
   const key = `${sourcePathIdx}|${camera}|${datumFrame}|${refreshKey}`;
 
   useEffect(() => {
-    if (!drawable) return;
+    if (!drawable || camera == null || datumFrame == null) return;
     let live = true;
     fetchJson<FrameImage>(
       `/backend/calibration/frame?camera=${camera}&idx=${datumFrame}&source_path_idx=${sourcePathIdx}&format=jpeg`,
@@ -79,7 +80,7 @@ export function FramePanel({ frame, camera, datumFrame, sourcePathIdx, refreshKe
     };
   }, [frame]);
 
-  if (!frame) return null;
+  if (!frame || camera == null) return null;
   const shown = img && img.key === key ? img : null;
   return (
     <div className="space-y-2">
@@ -92,7 +93,7 @@ export function FramePanel({ frame, camera, datumFrame, sourcePathIdx, refreshKe
       {drawable && shown?.data && (
         <div className="space-y-1">
           <p className="text-xs text-muted-foreground flex items-center gap-1">
-            <CameraName camera={camera} />, view {datumFrame}: +X in red, +Y in blue.
+            <CameraName camera={camera} />, view {datumFrame} (the datum view this model was calibrated on): +X in red, +Y in blue.
           </p>
           <div className="h-[300px] relative">
             <ZoomableCanvas

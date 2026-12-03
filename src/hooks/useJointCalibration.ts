@@ -367,6 +367,8 @@ export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let live = true;
+    // Another source's origin is not this one's: nothing is shown until this source's reads.
+    setStored(null);
     setLoaded(false);
     (async () => {
       try {

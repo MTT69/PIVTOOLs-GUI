@@ -1,0 +1,269 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { postJson } from '@/lib/api';
+import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
+import { boardTakesClicks } from '@/lib/calibrationBoard';
+import {
+  type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewSave,
+  type ViewState, readClicksIgnored, storedRecord, viewKey,
+} from '@/lib/calibrationClicks';
+import type { CalibrationCore } from './useCalibrationCore';
+import { useCalibrationDefaults } from './useCalibrationDefaults';
+import { type ClickTarget, useViewClicks } from './useViewClicks';
+
+/** One camera's datum view as the generate needs it: labelled by the board, by its clicks, or not. */
+export type DatumState =
+  | { kind: 'labelled'; byClicks: boolean }
+  | { kind: 'needs_clicks'; reason: string }
+  | { kind: 'refused'; reason: string }
+  | { kind: 'not_detected' };
+
+/** The stepped routes' side of the clicks, for a tab whose board is stepped. */
+export interface SteppedClickRoutes {
+  views: ViewState[];
+  storedClicks: StoredClicks;
+  /** Per camera, the poses a fit of the stored sequence fits (`n_fit_views`); null until one is read. */
+  fitViewCounts: Record<number, number> | null;
+  snap: (target: ClickTarget, px: number, py: number) => Promise<SnapAnswer | null>;
+  saveClicks: (target: ClickTarget, request: ClickRequest | null) => Promise<ViewClickAnswer>;
+}
+
+export interface BoardClicksOptions {
+  core: CalibrationCore;
+  /** Whether the board is stepped: the stepped routes then serve the views and the clicks. */
+  isStepped: boolean;
+  stepped: SteppedClickRoutes;
+  /** Whether the tab's fit is a pinhole fit, the only one `fit.fix_k2` acts on. */
+  pinholeFit: boolean;
+}
+
+/** The typed origin as the generate sends it: [X, Y], null when both boxes are blank; an error otherwise. */
+export type TypedOrigin = { ok: true; value: Pixel | null } | { ok: false; error: string };
+
+/** A click save reply's `detection_stamp`; anything but a stamp or null is a broken reply. */
+function readSavedStamp(value: unknown): string | null {
+  if (value === null || typeof value === 'string') return value;
+  throw new Error(`the click save answered detection_stamp ${JSON.stringify(value)}, not a stamp or null`);
+}
+
+/**
+ * The clicks of the Planar and Stereo tabs, one way for both: the snap and save routes (flat or
+ * stepped, as the board decides), the click session, each view's last save answer, the skips,
+ * which views take clicks, the typed origin, each camera's datum view, the Calibrate gate and
+ * whether the fix_k2 box applies.
+ *
+ * The world frame is the first camera's (the mono camera, or camera 1 of a pair): its datum view
+ * may be clicked to set the frame, and any camera's view that needs clicks may be clicked or
+ * skipped. A flat click save echoes the stamp of the detections the clicks were made on (the
+ * core holds it); a save answered `stale` asks for a detection (`core.redetect`).
+ */
+export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardClicksOptions) {
+  const { defaults } = useCalibrationDefaults();
+  const {
+    method, cameras, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, board, viewerRefreshKey,
+    detectionStamp, noteSavedStamp, noteRedetect, noteClicksIgnored, loadModel, restoreDetections,
+  } = core;
+  /** The camera whose datum view sets the world frame. */
+  const frameCamera = cameras[0] ?? null;
+
+  // ---------- Flat routes: datum snap and click save ----------
+  // The datum detection the backend caches for snapping, per camera, by everything it depends on.
+  const selectionKey = `${cameras.join(',')}|${sourcePathIdx}|${datumFrame}|${JSON.stringify(board)}|${viewerRefreshKey}`;
+  const datumKeysRef = useRef<Record<number, string>>({});
+
+  const flatSnap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
+    // Only the datum view is cached for snapping; another view keeps its clicked pixel and is
+    // labelled from the clicks when they are saved.
+    if (target.frame !== datumFrame) return null;
+    const body = {
+      method, ...cameraBody, camera: target.camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+      image_format: imageFormat, image_type: imageType,
+    };
+    if (datumKeysRef.current[target.camera] !== selectionKey) {
+      const d = await postJson('/backend/calibration/detect_datum', body);
+      // A datum that needs clicks is cached too (the snap then answers snapped:false, and the
+      // click is labelled when it is saved). A refused datum, or a reply with no status (the
+      // board could not be resolved), is not.
+      if (d.status !== 'ok' && d.status !== 'needs_clicks') {
+        throw new Error(`camera ${target.camera}'s datum view was not detected: ${d.reason || d.error || 'no reason given'}`);
+      }
+      noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
+      datumKeysRef.current[target.camera] = selectionKey;
+    }
+    return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
+  }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored]);
+
+  /**
+   * Save (or with null, remove) one view's clicks over the detections they were made on. A view
+   * the clicks cannot label is answered refused with its reason; a save that wrote nothing adds
+   * its own reason to the refused view's, and throws it otherwise.
+   */
+  const flatSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
+    const sentStamp = detectionStamp;
+    const data = await postJson('/backend/calibration/clicks/save', {
+      method, ...cameraBody, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+      image_format: imageFormat, image_type: imageType, detection_stamp: sentStamp,
+      clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
+    });
+    const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
+    if (data.success === false) {
+      if (typeof data.error !== 'string') {
+        throw new Error(`the click save failed with error ${JSON.stringify(data.error)}, not a reason`);
+      }
+      // Made on another detection set (detected again since), or over a sidecar to replace.
+      if (data.stale === true) noteRedetect(`The clicks were not saved: ${data.error}`);
+      if (answer && answer.status === 'refused') {
+        return { ...answer, reason: `${answer.reason} (nothing was saved: ${data.error})` };
+      }
+      throw new Error(data.error);
+    }
+    if (data.success !== true) {
+      throw new Error(`the click save's success is ${JSON.stringify(data.success)}, not true or false`);
+    }
+    noteSavedStamp(sentStamp, readSavedStamp(data.detection_stamp));
+    if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
+    // The stored records come back with the model reply; the view statuses and fitted-view
+    // counts with the detections.
+    void loadModel();
+    void restoreDetections();
+    return answer;
+  }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, detectionStamp, noteSavedStamp,
+      noteRedetect, loadModel, restoreDetections]);
+
+  // ---------- Click session and each view's last answer ----------
+  const [answers, setAnswers] = useState<Record<string, ViewSave>>({});
+  const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
+  const steppedSave = stepped.saveClicks;
+
+  const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
+    const answer = await (isStepped ? steppedSave : flatSave)(target, request);
+    setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: { answer, removal: request === null } }));
+    return answer;
+  }, [isStepped, steppedSave, flatSave]);
+
+  const clicks = useViewClicks({ stepped: isStepped, snap: isStepped ? stepped.snap : flatSnap, save });
+
+  const views: ViewState[] = isStepped ? stepped.views : core.views;
+  const storedClicks = isStepped ? stepped.storedClicks : core.storedClicks;
+
+  // Another set of views (another camera, pair, source or view count) starts with no skips and
+  // no answers; a status change within the set (a view clicked) keeps the others'.
+  const viewSetKey = views.map((v) => viewKey(v.camera, v.frame)).join(',');
+  useEffect(() => {
+    setSkipRequests(new Set());
+    setAnswers({});
+  }, [viewSetKey]);
+
+  /** The skips in force: views still needing clicks, with none stored, that the user skipped. */
+  const skipped = useMemo((): ReadonlySet<string> => new Set(views
+    .filter((v) => v.status === 'needs_clicks' && storedRecord(storedClicks, v.camera, v.frame) == null)
+    .map((v) => viewKey(v.camera, v.frame))
+    .filter((k) => skipRequests.has(k))), [views, storedClicks, skipRequests]);
+
+  const skip = useCallback((v: ViewState) => {
+    setSkipRequests((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
+  }, []);
+  const unskip = useCallback((v: ViewState) => {
+    setSkipRequests((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
+  }, []);
+
+  /**
+   * A view the user may click: one that needs clicks (any camera), or the frame camera's datum
+   * view, whose clicks set the world frame. Another camera sets no frame, so its labelled datum
+   * view is not clicked.
+   */
+  const canClick = useCallback((v: ViewState) => (
+    board != null && boardTakesClicks(board) && v.status !== 'refused'
+    && (v.status === 'needs_clicks' || (v.camera === frameCamera && v.frame === datumFrame))
+  ), [board, frameCamera, datumFrame]);
+
+  /** Whether the frame camera's datum view holds clicks: the frame is then the clicks', and no origin is typed. */
+  const datumClicked = frameCamera != null && datumFrame != null && storedRecord(storedClicks, frameCamera, datumFrame) != null;
+
+  // ---------- Typed origin (a datum without clicks) ----------
+  const [originX, setOriginX] = useState('');
+  const [originY, setOriginY] = useState('');
+  useEffect(() => {
+    const o = core.storedOriginMm;
+    setOriginX(o ? String(o[0]) : '');
+    setOriginY(o ? String(o[1]) : '');
+  }, [core.storedOriginMm]);
+
+  const typedOrigin = useMemo((): TypedOrigin => {
+    if (originX.trim() === '' && originY.trim() === '') return { ok: true, value: null };
+    const x = parseNumberField(originX, ANY_NUMBER);
+    const y = parseNumberField(originY, ANY_NUMBER);
+    if (!x.ok) return { ok: false, error: `Origin X: ${x.error}` };
+    if (!y.ok) return { ok: false, error: `Origin Y: ${y.error}` };
+    return { ok: true, value: [x.value, y.value] };
+  }, [originX, originY]);
+
+  /**
+   * The origin a generate sends: undefined beside datum clicks (the backend refuses a typed one
+   * there; the clicks name the origin), else the typed [X, Y], or null for (0, 0).
+   */
+  const generateOrigin: Pixel | null | undefined = datumClicked || !typedOrigin.ok ? undefined : typedOrigin.value;
+
+  // ---------- Each camera's datum view ----------
+  const datumState = useCallback((camera: number): DatumState => {
+    if (datumFrame == null) return { kind: 'not_detected' };
+    const v = views.find((x) => x.camera === camera && x.frame === datumFrame);
+    if (!v) return { kind: 'not_detected' };
+    if (v.status === 'refused') return { kind: 'refused', reason: v.reason };
+    if (v.status === 'ok') return { kind: 'labelled', byClicks: false };
+    return storedRecord(storedClicks, camera, datumFrame) != null
+      ? { kind: 'labelled', byClicks: true }
+      : { kind: 'needs_clicks', reason: v.reason };
+  }, [views, storedClicks, datumFrame]);
+
+  // ---------- The Calibrate gate ----------
+  /**
+   * Why Calibrate cannot run yet, null when it can. The world frame needs every camera's datum
+   * view labelled (the backend refuses a datum view that is not), and a view that needs clicks is
+   * clicked or skipped first, so none is left out unseen.
+   */
+  const generateBlocked = useMemo((): string | null => {
+    if (!core.validation?.valid) return 'Validate the calibration images first';
+    if (views.length === 0) return 'Detect the views first';
+    const pair = cameras.length > 1;
+    const name = (camera: number) => (pair ? `Camera ${camera}'s datum view` : 'The datum view');
+    for (const camera of cameras) {
+      const state = datumState(camera);
+      if (state.kind === 'not_detected') {
+        return `${name(camera)} (view ${datumFrame}) is not among the detected views: detect again, or pick another datum view.`;
+      }
+      if (state.kind === 'refused') {
+        return `${name(camera)} (view ${datumFrame}) is refused (${state.reason}). Pick another datum view.`;
+      }
+      if (state.kind === 'needs_clicks') return `${name(camera)} (view ${datumFrame}) needs 3 clicks (${state.reason}).`;
+    }
+    const unresolved = views.filter((v) => v.status === 'needs_clicks'
+      && storedRecord(storedClicks, v.camera, v.frame) == null
+      && !skipped.has(viewKey(v.camera, v.frame)));
+    if (unresolved.length > 0) {
+      const named = unresolved.map((v) => (pair ? `camera ${v.camera} view ${v.frame}` : `view ${v.frame}`));
+      return `Click or skip ${named.join(', ')} first`;
+    }
+    return typedOrigin.ok ? null : typedOrigin.error;
+  }, [core.validation?.valid, views, cameras, datumState, datumFrame, storedClicks, skipped, typedOrigin]);
+
+  // ---------- fix_k2 ----------
+  /**
+   * The fix_k2 box shows where it acts: a pinhole fit in which some camera fits fewer views than
+   * the backend's few-view limit. The counts are the views a generate from the stored detections
+   * fits; none is shown until a detection reports them, or while the defaults have not loaded.
+   */
+  const fitViewCounts = isStepped ? stepped.fitViewCounts : core.fitViewCounts;
+  const fewViewLimit = defaults?.few_view_limit ?? null;
+  // The counts are dropped with the cameras they belong to (a camera or pair change clears them).
+  const showFixK2 = pinholeFit && fewViewLimit != null && fitViewCounts != null
+    && cameras.some((c) => c in fitViewCounts && fitViewCounts[c] < fewViewLimit);
+
+  return {
+    selectionKey, frameCamera,
+    views, storedClicks, answers, skipped, skip, unskip, canClick, clicks, datumClicked,
+    originX, setOriginX, originY, setOriginY, typedOrigin, generateOrigin,
+    datumState, generateBlocked, showFixK2, fitViewCounts, fewViewLimit,
+  };
+}
+
+export type BoardClicks = ReturnType<typeof useBoardClicks>;

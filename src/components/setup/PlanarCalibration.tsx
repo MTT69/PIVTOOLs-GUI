@@ -30,7 +30,7 @@ import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
-import { storedRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
+import { viewKey, type ViewState } from "@/lib/calibrationClicks";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
@@ -95,11 +95,14 @@ export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
             {core.formReady ? (
               <PlanarForm planar={planar} config={config} updateConfig={updateConfig} />
             ) : (
-              <p className="text-sm text-muted-foreground">
-                {(core.calibrationSources[core.sourcePathIdx] ?? "").trim()
-                  ? "Loading the calibration settings…"
-                  : "Set the calibration images location: its settings load from there."}
-              </p>
+              // A failed load says why above; the form stays hidden until the settings load.
+              !core.loadError && (
+                <p className="text-sm text-muted-foreground">
+                  {(core.calibrationSources[core.sourcePathIdx] ?? "").trim()
+                    ? "Loading the calibration settings…"
+                    : "Set the calibration images location: its settings load from there."}
+                </p>
+              )
             )}
           </CardContent>
         </Card>
@@ -200,8 +203,6 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
             {core.loadedWorldFrame ? (
               <FramePanel
                 frame={core.loadedWorldFrame}
-                camera={camera}
-                datumFrame={datumFrame}
                 sourcePathIdx={core.sourcePathIdx}
                 refreshKey={core.viewerRefreshKey}
               />
@@ -438,19 +439,7 @@ function ModelSection({ planar }: { planar: PlanarState }) {
 function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: number }) {
   const { core } = planar;
   const dtField = useNumberField({ value: numOrNull(core.dt), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { core.setDt(numberFieldText(v)); return true; } });
-  // A view that needs clicks is clicked or skipped before the fit, so none is left out unseen.
-  const unresolved = planar.views.filter((v) => v.status === "needs_clicks"
-    && storedRecord(planar.storedClicks, v.camera, v.frame) == null
-    && !planar.skipped.has(viewKey(v.camera, v.frame)));
-  const blocked = !core.validation?.valid
-    ? "Validate the calibration images first"
-    : planar.views.length === 0
-      ? "Detect the views first"
-      : unresolved.length > 0
-        ? `Click or skip ${unresolved.map((v) => `view ${v.frame}`).join(", ")} first`
-        : !planar.typedOrigin.ok
-          ? planar.typedOrigin.error
-          : null;
+  const blocked = planar.generateBlocked;
 
   return (
     <div className="border-t pt-4 space-y-3">

@@ -56,12 +56,23 @@ export function useViewClicks({ stepped, snap, save }: UseViewClicksOptions) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  /** Open a view for clicking, filled from its stored record when it has one. */
+  /**
+   * Open a view for clicking, filled from its stored record when it has one. A stored record
+   * that cannot be read leaves the session closed, with the reason shown.
+   */
   const start = useCallback((next: ClickTarget, record: ClickRecord | null) => {
+    let req: ClickRequest | null = null;
+    try {
+      req = record ? requestFromRecord(record, stepped) : null;
+    } catch (e) {
+      setTarget(null);
+      setRole(null);
+      setError(`Camera ${next.camera}, view ${next.frame}: its stored clicks cannot be opened: ${errorMessage(e)}`);
+      return;
+    }
     setTarget(next);
     setError(null);
-    if (record) {
-      const req = requestFromRecord(record, stepped);
+    if (req) {
       setPicks({ origin: req.origin.px, x_axis: req.x_axis.px, y_axis: req.y_axis.px });
       setOriginLevel(req.origin.level ?? null);
       setMmX(req.origin_mm ? String(req.origin_mm[0]) : '');
@@ -143,6 +154,7 @@ export function useViewClicks({ stepped, snap, save }: UseViewClicksOptions) {
     setBusy(true);
     setError(null);
     try {
+      // A refused removal is shown on the view's row (its answer), so the session adds nothing.
       await save(view, null);
     } catch (e) {
       setError(`Clicks not removed: ${errorMessage(e)}`);

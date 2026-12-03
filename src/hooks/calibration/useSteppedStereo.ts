@@ -3,7 +3,7 @@ import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
-  readClicksIgnored, readViewStatus,
+  readClicksIgnored, readFitViewCounts, readViewStatus,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
@@ -70,6 +70,7 @@ function readPose(payload: PosePayload, where: string): SteppedPose {
     throw new Error(`${where}: a labelled pose carries no dots, drawing indices, lattices or levels`);
   }
   const n = points.length;
+  if (n === 0) throw new Error(`${where}: the pose is labelled but carries no dots`);
   if (indices.length !== n || lattice.length !== n || level.length !== n) {
     throw new Error(`${where}: the pose's dots, indices, lattices and levels differ in length`);
   }
@@ -135,6 +136,8 @@ export function useSteppedStereo({
   const [datumLevels, setDatumLevels] = useState<DatumLevels[]>([]);
   // Labelled dots by camera, then pose; the datum's come with the sequence, the rest on demand.
   const [overlay, setOverlay] = useState<Record<number, Record<number, SteppedPose>>>({});
+  /** The poses a fit of the stored sequence fits, by camera (`n_fit_views`); null until one is read. */
+  const [fitViewCounts, setFitViewCounts] = useState<Record<number, number> | null>(null);
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   const [detecting, setDetecting] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -157,6 +160,7 @@ export function useSteppedStereo({
     setViews([]);
     setDatumLevels([]);
     setOverlay({});
+    setFitViewCounts(null);
     setStoredClicks({});
     setRedetect(null);
     setClicksIgnored(null);
@@ -216,8 +220,14 @@ export function useSteppedStereo({
       const status = readViewStatus(d.status, `${where}: camera ${cam}'s datum view`);
       nextOverlay[cam] = status === 'ok' ? { [datumIdx]: readPose(d, `${where}: camera ${cam}'s datum view`) } : {};
     }
+    const counts = readFitViewCounts(data.n_fit_views, cams, where);
+    const stamp = data.detection_stamp;
+    if (stamp !== null && typeof stamp !== 'string') {
+      throw new Error(`${where}: detection_stamp is ${JSON.stringify(stamp)}, not a stamp or null`);
+    }
     setSequenceId(String(data.sequence_id));
-    setDetectionStamp((data.detection_stamp as string | null) ?? null);
+    setDetectionStamp(stamp);
+    setFitViewCounts(counts);
     setViews(nextViews);
     setDatumLevels(nextLevels);
     setOverlay(nextOverlay);
@@ -238,6 +248,7 @@ export function useSteppedStereo({
         setViews([]);
         setDatumLevels([]);
         setOverlay({});
+        setFitViewCounts(null);
         setStoredClicks({});
         setRedetect(typeof data.stale_reason === 'string' ? data.stale_reason : null);
         return;
@@ -284,10 +295,18 @@ export function useSteppedStereo({
         setError(`Detection failed: ${done.error ?? 'the job gave no reason'}`);
         return;
       }
+      if (typeof done.persisted !== 'boolean') {
+        throw new Error(`the detect reply's persisted is ${JSON.stringify(done.persisted)}, not true or false`);
+      }
       takeSequence(done, pair, 'detect_sequence');
       setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
-      if (!done.persisted) setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
+      if (!done.persisted) {
+        // The saved sequence is an older one: reading it back would show it as these detections
+        // and clear this warning, so the fresh detections stay on screen with it.
+        setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
+        return;
+      }
       // The saved clicks of the earlier set are read back where the stamp still matches.
       void restore();
     } catch (e) {
@@ -399,7 +418,7 @@ export function useSteppedStereo({
       calibrationFailure]);
 
   return {
-    sequenceId, views, datumLevels, overlay, storedClicks, detecting, progress, generating, error, redetect,
+    sequenceId, views, datumLevels, overlay, fitViewCounts, storedClicks, detecting, progress, generating, error, redetect,
     clicksIgnored, generateError, datumAnchor,
     detect, loadPose, snap, saveClicks, generate,
   };

@@ -3,7 +3,7 @@ import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
-  readClicksIgnored, readViewStatus,
+  readClicksIgnored, readFitViewCounts, readViewStatus,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { FrameDetection, ModelData } from './shared';
@@ -75,6 +75,8 @@ export function useSteppedPlanar({
   const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
   const [views, setViews] = useState<ViewState[]>([]);
   const [overlay, setOverlay] = useState<Record<number, FrameDetection>>({});
+  /** The poses a fit of the stored sequence fits, by camera (`n_fit_views`); null until one is read. */
+  const [fitViewCounts, setFitViewCounts] = useState<Record<number, number> | null>(null);
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   const [detecting, setDetecting] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -93,6 +95,7 @@ export function useSteppedPlanar({
     setDetectionStamp(null);
     setViews([]);
     setOverlay({});
+    setFitViewCounts(null);
     setStoredClicks({});
     setRedetect(null);
     setClicksIgnored(null);
@@ -123,24 +126,38 @@ export function useSteppedPlanar({
     });
   }, []);
 
-  /** Take a detected or restored sequence: its id, stamp, pose statuses and the datum overlay. */
-  const takeSequence = useCallback((data: Record<string, unknown>, cam: number, where: string) => {
+  /**
+   * Take a detected or restored sequence: its id, stamp, pose statuses, fitted-pose counts and the
+   * datum overlay. Answers why the labelled datum view shows no dots, or null when it does (or is
+   * not labelled).
+   */
+  const takeSequence = useCallback((data: Record<string, unknown>, cam: number, where: string): string | null => {
     const poses = (data.poses as Record<string, PoseSummary[]> | undefined)?.[String(cam)];
     if (!Array.isArray(poses)) throw new Error(`${where}: the reply has no poses for camera ${cam}`);
-    setSequenceId(String(data.sequence_id));
-    setDetectionStamp((data.detection_stamp as string | null) ?? null);
-    setViews(poses.map((p) => ({
+    const nextViews: ViewState[] = poses.map((p) => ({
       camera: cam,
       frame: p.frame_idx,
       status: readViewStatus(p.status, `${where}: camera ${cam}, view ${p.frame_idx}`),
       reason: p.reason,
       nPoints: p.n_points,
-    })));
+    }));
+    const counts = readFitViewCounts(data.n_fit_views, [cam], where);
+    const stamp = data.detection_stamp;
+    if (stamp !== null && typeof stamp !== 'string') {
+      throw new Error(`${where}: detection_stamp is ${JSON.stringify(stamp)}, not a stamp or null`);
+    }
     const datum = (data.datum_detection as Record<string, PosePayload> | undefined)?.[String(cam)];
     const datumIdx = Number(data.datum_frame_idx);
-    setOverlay(datum?.image_points && datum.image_points.length > 0
-      ? { [datumIdx]: { grid_points: datum.image_points, grid_indices: datum.grid_indices } }
-      : {});
+    const datumDots = datum?.status === 'ok' && Array.isArray(datum.image_points) && datum.image_points.length > 0
+      ? datum.image_points : null;
+    setSequenceId(String(data.sequence_id));
+    setDetectionStamp(stamp);
+    setViews(nextViews);
+    setFitViewCounts(counts);
+    setOverlay(datumDots ? { [datumIdx]: { grid_points: datumDots, grid_indices: datum?.grid_indices } } : {});
+    return datum?.status === 'ok' && !datumDots
+      ? `The datum view (view ${datumIdx}) is labelled, but its dots did not come back from the backend, so none are drawn.`
+      : null;
   }, []);
 
   /** Read the camera's saved sequence (detections and clicks), if any. */
@@ -157,15 +174,16 @@ export function useSteppedPlanar({
         setDetectionStamp(null);
         setViews([]);
         setOverlay({});
+        setFitViewCounts(null);
         setStoredClicks({});
         setRedetect(typeof data.stale_reason === 'string' ? data.stale_reason : null);
         return;
       }
-      takeSequence(data, camera, 'restore_sequence');
+      const dotsProblem = takeSequence(data, camera, 'restore_sequence');
       if (!data.clicks || typeof data.clicks !== 'object') throw new Error('restore_sequence: the reply carries no clicks');
       setStoredClicks(data.clicks as StoredClicks);
       setRedetect(null);
-      setError(null);
+      setError(dotsProblem);
     } catch (e) {
       if (gen.current !== mine) return;
       setError(`Could not read the saved detections: ${calibrationFailure(sourcePathIdx, e)}`);
@@ -201,10 +219,20 @@ export function useSteppedPlanar({
         setError(`Detection failed: ${done.error ?? 'the job gave no reason'}`);
         return;
       }
-      takeSequence(done, camera, 'detect_sequence');
+      if (typeof done.persisted !== 'boolean') {
+        throw new Error(`the detect reply's persisted is ${JSON.stringify(done.persisted)}, not true or false`);
+      }
+      const dotsProblem = takeSequence(done, camera, 'detect_sequence');
       setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
-      if (!done.persisted) setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
+      if (!done.persisted) {
+        // The saved sequence is an older one: reading it back would show it as these detections
+        // and clear this warning, so the fresh detections stay on screen with it.
+        setError([`Detected, but not saved for Generate: ${String(done.persist_skipped)}`, dotsProblem]
+          .filter(Boolean).join(' '));
+        return;
+      }
+      setError(dotsProblem);
       // The saved clicks of the earlier set are read back where the stamp still matches.
       void restore();
     } catch (e) {
@@ -226,8 +254,13 @@ export function useSteppedPlanar({
       const d = await fetchJson<PosePayload>(
         `/backend/calibration/stepped/sequence_pose_detection?sequence_id=${sequenceId}&camera=${camera}&frame_idx=${frame}`,
       );
-      if (gen.current !== mine || !d.image_points) return;
-      setOverlay((prev) => ({ ...prev, [frame]: { grid_points: d.image_points!, grid_indices: d.grid_indices } }));
+      if (gen.current !== mine) return;
+      if (d.status !== 'ok' || !Array.isArray(d.image_points) || d.image_points.length === 0) {
+        setError(`View ${frame} is labelled in the list, but its detection came back ${d.status === 'ok' ? 'with no dots' : `as ${JSON.stringify(d.status)}`}, so none are drawn.`);
+        return;
+      }
+      const dots = d.image_points;
+      setOverlay((prev) => ({ ...prev, [frame]: { grid_points: dots, grid_indices: d.grid_indices } }));
     } catch (e) {
       if (gen.current !== mine) return;
       setError(`Could not read view ${frame}'s dots: ${errorMessage(e)}`);
@@ -307,7 +340,8 @@ export function useSteppedPlanar({
       calibrationFailure]);
 
   return {
-    sequenceId, views, overlay, storedClicks, detecting, generating, error, redetect, clicksIgnored, generateError,
+    sequenceId, views, overlay, fitViewCounts, storedClicks, detecting, generating, error, redetect, clicksIgnored,
+    generateError,
     detect, loadPose, snap, saveClicks, generate,
   };
 }
