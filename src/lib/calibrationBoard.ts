@@ -82,7 +82,7 @@ export interface CalibrationDefaults {
   scale_factor_axis_pairs: AxisPair[];
 }
 
-const IMAGE_DIRECTIONS: readonly ImageDirection[] = ['right', 'left', 'up', 'down'];
+export const IMAGE_DIRECTIONS: readonly ImageDirection[] = ['right', 'left', 'up', 'down'];
 
 /** The defaults reply, checked field by field. Throws naming the first field that is not as stated. */
 export function readCalibrationDefaults(d: unknown): CalibrationDefaults {

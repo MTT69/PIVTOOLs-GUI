@@ -44,6 +44,8 @@ import { fetchCalibrationSources } from "@/lib/configBody";
 import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from "@/contexts/SettingsRefusalContext";
 import { useCalibrationApi } from "@/hooks/useCalibrationApi";
+import { useCalibrationDefaults } from "@/hooks/calibration/useCalibrationDefaults";
+import { type AxisPair, type ImageDirection, IMAGE_DIRECTIONS } from "@/lib/calibrationBoard";
 import {
   GCInlineControls,
   GlobalFrameSummary,
@@ -63,9 +65,6 @@ interface ScaleFactorCalibrationProps {
   refetchConfig: () => Promise<void>;
 }
 
-/** An image direction a world axis can point along. */
-type ImageDirection = "right" | "left" | "up" | "down";
-
 /** Image-down pixel unit vector of each direction. */
 const IMAGE_DIRECTION_PX: Record<ImageDirection, [number, number]> = {
   right: [1, 0],
@@ -75,23 +74,19 @@ const IMAGE_DIRECTION_PX: Record<ImageDirection, [number, number]> = {
 };
 
 /**
- * The (+X, +Y) pairs that make a right-handed frame with +Z toward the camera: +Y a quarter
- * turn counter-clockwise from +X on the screen. The other perpendicular pairs are mirrored,
- * and the backend refuses them.
+ * Put one stored axis direction back after a refused save, while the control still shows the
+ * sent one (`putBack`). A file holding no value leaves the control as it is.
  */
-const AXIS_PAIRS = [
-  { x: "right", y: "up" },
-  { x: "left", y: "down" },
-  { x: "up", y: "left" },
-  { x: "down", y: "right" },
-] as const satisfies readonly { x: ImageDirection; y: ImageDirection }[];
-type AxisPair = (typeof AXIS_PAIRS)[number];
+function putBackAxisWith(
+  setAxes: React.Dispatch<React.SetStateAction<AxisPair | null>>, key: keyof AxisPair, field: RefusedField,
+): void {
+  if (field.stored == null) return;
+  const stored = loadedChoice(field.stored, field.path, IMAGE_DIRECTIONS);
+  setAxes((shown) => (shown && shown[key] === field.sent ? { ...shown, [key]: stored } : shown));
+}
 
-const axisPairKey = (a: { x: string; y: string }) => `${a.x}|${a.y}`;
-
-/** The pair a saved model names, or null when it names none of the four. */
-const findAxisPair = (x: unknown, y: unknown): AxisPair | null =>
-  AXIS_PAIRS.find((a) => a.x === x && a.y === y) ?? null;
+/** The select key of an axis pair. */
+const axisPairKey = (a: AxisPair) => `${a.x_dir}|${a.y_dir}`;
 
 /** Every request of this tab names its method; the backend has no board for it. */
 const SCALE_FACTOR_METHOD = "scale_factor";
@@ -108,6 +103,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   refetchConfig,
 }) => {
   const c2 = useCalibrationApi();
+  // The right-handed axis pairs the backend accepts (`scale_factor_axis_pairs`).
+  const calibrationDefaults = useCalibrationDefaults();
 
   // --- Source + image selection -------------------------------------------------
   // The source LIST is the config pointer, fetched from the backend on mount (the
@@ -136,6 +133,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [sourcesLoadError, setSourcesLoadError] = useState<string | null>(null);
   // Last failed write of the source list, sidecar settings or PIV type; cleared by a success.
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Why the selected source's settings did not load; shown whatever the images toggle holds,
+  // since the toggle itself comes from those settings. Cleared by a load that succeeds.
+  const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
   // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
   const noteSettingsAnswer = useNoteSettingsAnswer();
   const calibrationFailure = useCalibrationFailure();
@@ -161,9 +161,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [pxPerMm, setPxPerMm] = useState<string>('');
   const [dt, setDt] = useState<string>('');
   const [originPx, setOriginPx] = useState<[number, number] | null>(null);
-  // The world axes' image directions: until a model is restored, +X right and +Y up, the frame of
-  // an image read as a plot.
-  const [axes, setAxes] = useState<AxisPair>(AXIS_PAIRS[0]);
+  // The image directions of world +X and +Y (methods.scale_factor.x_dir / y_dir); null until the
+  // source's settings load. The user's pick is saved back to the settings file.
+  const [axes, setAxes] = useState<AxisPair | null>(null);
   // World (X, Y) mm assigned to the picked origin pixel — same semantics as the board
   // tabs' world-frame "Origin is at X/Y mm" inputs (baked into the model at generate).
   const [originMmX, setOriginMmX] = useState("0");
@@ -203,6 +203,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // --- After a refused settings save: put the sent controls back (`putBackRefusedSave`) ---
   // One restorer per field either settings save below sends.
   const restoreSent = useCallback((fields: RefusedField[]) => {
+    const putBackAxis = (key: keyof AxisPair, f: RefusedField) => putBackAxisWith(setAxes, key, f);
     restoreFields(fields, {
       "image.image_format": (f) => putBack(setImageFormat, (f.sent as string | null) ?? '', storedText(f)),
       "image.image_type": (f) => putBack(setImageType, (f.sent as string | null) ?? '', storedText(f)),
@@ -213,6 +214,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       "rig.piv_type": (f) => putBackChoice(setVectorTypeName, f, PIV_TYPES),
       "methods.scale_factor.px_per_mm": (f) => putBackNumberText(setPxPerMm, f),
       "methods.scale_factor.use_images": (f) => putBack<boolean | null>(setUseImages, f.sent as boolean, storedFlag(f)),
+      "methods.scale_factor.x_dir": (f) => putBackAxis("x_dir", f),
+      "methods.scale_factor.y_dir": (f) => putBackAxis("y_dir", f),
     });
   }, []);
 
@@ -309,8 +312,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         if (!data.settings) {
           // Guard stays CLOSED: the form still holds another source's values
           // and an open guard would let the debounced save write them into
-          // THIS source's sidecar. Surface the failure in the validation panel.
-          setValidation(emptyValidation(`Failed to load calibration settings: ${data.error ?? "no settings in response"}`));
+          // THIS source's sidecar.
+          setValidation(null);
+          setSettingsLoadError(`Failed to load calibration settings: ${data.error ?? "no settings in response"}`);
           return;
         }
         // Read every field first: the file holds each one (the backend's schema refuses one that
@@ -329,6 +333,10 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
         const pxPerMmText = loadedNumberText(sf.px_per_mm, 'methods.scale_factor.px_per_mm');
         const images = loadedFlag(sf.use_images, 'methods.scale_factor.use_images');
+        const axisPair: AxisPair = {
+          x_dir: loadedChoice(sf.x_dir, 'methods.scale_factor.x_dir', IMAGE_DIRECTIONS),
+          y_dir: loadedChoice(sf.y_dir, 'methods.scale_factor.y_dir', IMAGE_DIRECTIONS),
+        };
         setImageFormat(format ?? '');
         setImageType(type ?? '');
         setZeroBasedIndexing(zeroBased);
@@ -338,6 +346,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         setVectorTypeName(piv);
         setPxPerMm(pxPerMmText);
         setUseImages(images);
+        setAxes(axisPair);
+        setSettingsLoadError(null);
         loadedSourcePathRef.current = calibrationSources[sourcePathIdx] ?? '';
         settingsReadyRef.current = true;
         setHydratedIdx(sourcePathIdx);
@@ -345,7 +355,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         noteSettingsAnswer(sourcePathIdx, null);
       } catch (e) {
         if (seq !== settingsSeqRef.current) return;
-        setValidation(emptyValidation(`Failed to load calibration settings: ${calibrationFailure(sourcePathIdx, e)}`));
+        setValidation(null);
+        setSettingsLoadError(`Failed to load calibration settings: ${calibrationFailure(sourcePathIdx, e)}`);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -391,6 +402,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           scale_factor: {
             px_per_mm: numOrNull(pxPerMm),
             use_images: useImages,
+            // Sent together: the backend refuses a pair that is not right-handed.
+            x_dir: axes?.x_dir,
+            y_dir: axes?.y_dir,
           },
         },
       };
@@ -430,7 +444,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       setSourceReloadTick(n => n + 1);
     }
   }, [imageFormat, imageType, zeroBasedIndexing, calibrationSources, useCameraSubfolders, cameraSubfolders,
-      pxPerMm, useImages, dt, sourcePathIdx, restoreSent, noteSettingsAnswer]);
+      pxPerMm, useImages, axes, dt, sourcePathIdx, restoreSent, noteSettingsAnswer]);
   const persistRef = useRef(persist);
   useEffect(() => {
     persistRef.current = persist;
@@ -562,9 +576,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         // Restore the frame the origin was picked on, so the overlay lands on the
         // same image rather than always frame 1.
         if (m.frame_idx) setFrameIdx(Number(m.frame_idx));
-        const saved = findAxisPair(m.x_dir, m.y_dir);
-        if (saved) setAxes(saved);
-        else c2.setError(`The saved model's axes (+X ${m.x_dir}, +Y ${m.y_dir}) are not a right-handed pair: choose the axes and generate again.`);
+        // The axes are the settings file's (methods.scale_factor.x_dir / y_dir), never the model's.
         if (Array.isArray(m.origin_mm)) {
           setOriginMmX(String(m.origin_mm[0]));
           setOriginMmY(String(m.origin_mm[1]));
@@ -724,12 +736,12 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   if (gcIsSelecting) {
     markerPoints.push(...getGlobalCoordMarkers(gc, viewCamera, viewFrame));
   } else {
-    if (originPx) {
+    if (originPx && axes) {
       markerPoints.push({ x: originPx[0], y: originPx[1], color: "#facc15", label: "Origin" });
       const L = dims ? 0.12 * Math.max(dims.w, dims.h) : 80;
       // Pixel-space direction of each world axis (mirrors ScaleFactorModel).
-      const xd = IMAGE_DIRECTION_PX[axes.x];
-      const yd = IMAGE_DIRECTION_PX[axes.y];
+      const xd = IMAGE_DIRECTION_PX[axes.x_dir];
+      const yd = IMAGE_DIRECTION_PX[axes.y_dir];
       const xt: [number, number] = [originPx[0] + xd[0] * L, originPx[1] + xd[1] * L];
       const yt: [number, number] = [originPx[0] + yd[0] * L, originPx[1] + yd[1] * L];
       overlayLines.push({ x1: originPx[0], y1: originPx[1], x2: xt[0], y2: xt[1], color: "#ef4444" });
@@ -749,7 +761,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // --- Generate -----------------------------------------------------------------
   const sourcePathSet = Boolean((calibrationSources[sourcePathIdx] ?? '').trim());
   const generate = useCallback(async () => {
-    if (useImages === null) {
+    if (useImages === null || axes === null) {
       c2.setError("The calibration settings have not loaded: set the calibration folder, or retry the settings above.");
       return;
     }
@@ -787,7 +799,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       dt: dtVal,
       origin_px: originPx,
       origin_mm: originMm.value,
-      x_dir: axes.x, y_dir: axes.y,
+      x_dir: axes.x_dir, y_dir: axes.y_dir,
       frame_idx: frameIdx, image_format: imageFormat, image_type: imageType,
       use_image: useImages,
     });
@@ -866,6 +878,11 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             </Alert>
           )}
           {saveError && <p className="text-xs text-red-600">{saveError}</p>}
+          {settingsLoadError && (
+            <div role="alert" className="text-sm text-red-700 flex items-center gap-1">
+              <AlertTriangle className="h-4 w-4 shrink-0" />{settingsLoadError}
+            </div>
+          )}
 
           {/* Section 1: Calibration Source Path (primary input). Shown in both modes:
               the model is saved under this folder, images or not. Until the source's settings
@@ -1109,23 +1126,31 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             </div>
             <div className="col-span-2">
               <Label htmlFor="sf-axes" className="text-sm font-medium">Axes</Label>
-              <Select
-                value={axisPairKey(axes)}
-                onValueChange={(v) => {
-                  const pair = AXIS_PAIRS.find((a) => axisPairKey(a) === v);
-                  if (!pair) throw new Error(`Unknown axis pair ${v}`);
-                  setAxes(pair);
-                }}
-              >
-                <SelectTrigger id="sf-axes"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {AXIS_PAIRS.map((a) => (
-                    <SelectItem key={axisPairKey(a)} value={axisPairKey(a)}>+X {a.x}, +Y {a.y}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {calibrationDefaults.error ? (
+                <div role="alert" className="text-sm text-red-700 flex items-center gap-2 flex-wrap">
+                  {calibrationDefaults.error}
+                  <Button size="sm" variant="outline" onClick={calibrationDefaults.retry}>Retry</Button>
+                </div>
+              ) : (
+                <Select
+                  value={axes ? axisPairKey(axes) : undefined}
+                  disabled={axes === null || calibrationDefaults.defaults === null}
+                  onValueChange={(v) => {
+                    const pair = calibrationDefaults.defaults?.scale_factor_axis_pairs.find((a) => axisPairKey(a) === v);
+                    if (pair) setAxes(pair);
+                    else c2.setError(`The axes were not changed: ${v} is not a pair the backend lists.`);
+                  }}
+                >
+                  <SelectTrigger id="sf-axes"><SelectValue placeholder="loading" /></SelectTrigger>
+                  <SelectContent>
+                    {(calibrationDefaults.defaults?.scale_factor_axis_pairs ?? []).map((a) => (
+                      <SelectItem key={axisPairKey(a)} value={axisPairKey(a)}>+X {a.x_dir}, +Y {a.y_dir}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               <p className="text-xs text-muted-foreground mt-1">
-                The image directions of world +X and +Y. Only the right-handed pairs are offered, so +Z = +X × +Y points toward the camera.
+                The image directions of world +X and +Y, saved in the calibration settings. Only the right-handed pairs are offered, so +Z = +X × +Y points toward the camera.
               </p>
             </div>
           </div>
