@@ -166,7 +166,7 @@ export function useSteppedPlanar({
     const mine = gen.current;
     try {
       const data = await fetchJson<Record<string, unknown>>(
-        `/backend/calibration/stepped/restore_sequence?source_path_idx=${sourcePathIdx}&camera=${camera}`,
+        `/backend/calibration/stepped/restore_sequence?method=planar&source_path_idx=${sourcePathIdx}&camera=${camera}`,
       );
       if (gen.current !== mine) return;
       if (!data.exists) {
@@ -283,7 +283,7 @@ export function useSteppedPlanar({
   const saveClicks = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
     const mine = gen.current;
     const data = await postJson('/backend/calibration/stepped/inputs/save', {
-      camera: target.camera, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
+      method: 'planar', camera: target.camera, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
     });
     const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
