@@ -161,6 +161,10 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [pxPerMm, setPxPerMm] = useState<string>('');
   const [dt, setDt] = useState<string>('');
   const [originPx, setOriginPx] = useState<[number, number] | null>(null);
+  // Whether originPx belongs on the calibration images: false while it is the origin of a
+  // restored model made without images (its record says images_used: false), whose pixel was
+  // typed against no image. A pick on the image or a typed change makes it true again.
+  const [originOnImage, setOriginOnImage] = useState(true);
   // The image directions of world +X and +Y (methods.scale_factor.x_dir / y_dir); null until the
   // source's settings load. The user's pick is saved back to the settings file.
   const [axes, setAxes] = useState<AxisPair | null>(null);
@@ -183,8 +187,13 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const commitOrigin = useCallback(() => {
     const x = parseFloat(originXInput);
     const y = parseFloat(originYInput);
-    if (Number.isFinite(x) && Number.isFinite(y)) setOriginPx([x, y]);
-  }, [originXInput, originYInput]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    // A blur that changed nothing leaves a restored origin where it was.
+    const changed = !originPx
+      || x.toFixed(1) !== originPx[0].toFixed(1) || y.toFixed(1) !== originPx[1].toFixed(1);
+    setOriginPx([x, y]);
+    if (changed) setOriginOnImage(true);
+  }, [originXInput, originYInput, originPx]);
 
   // --- Viewer interaction ---------------------------------------------------------
   const [pickMode, setPickMode] = useState<PickMode>("none");
@@ -575,6 +584,22 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         return;
       }
       if (m?.exists && m.model_type === "scale_factor" && Array.isArray(m.origin_px)) {
+        // Whether the origin was picked on a calibration image, and on which frame: a model
+        // made without images has no frame (frame_idx null) and its origin is not drawn on one.
+        const imagesUsed: unknown = m.images_used;
+        const frame: unknown = m.frame_idx;
+        const refused = typeof imagesUsed !== "boolean"
+          ? `the model reply's images_used is ${JSON.stringify(imagesUsed)}, not true or false`
+          : imagesUsed && !(typeof frame === "number" && Number.isInteger(frame) && frame >= 1)
+            ? `the model reply's frame_idx is ${JSON.stringify(frame)}, not the 1-based frame its origin was picked on`
+            : !imagesUsed && frame !== null
+              ? `the model reply's frame_idx is ${JSON.stringify(frame)} for a model made without images, not null`
+              : null;
+        if (refused) {
+          setResult(null);
+          c2.setError(`The saved model cannot be used: ${refused}`);
+          return;
+        }
         setResult(m);
         setOriginPx([Number(m.origin_px[0]), Number(m.origin_px[1])]);
         // guard: a malformed record must not render the literal "undefined"
@@ -584,7 +609,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         if (m.dt != null) setDt(String(m.dt));
         // Restore the frame the origin was picked on, so the overlay lands on the
         // same image rather than always frame 1.
-        if (m.frame_idx) setFrameIdx(Number(m.frame_idx));
+        if (imagesUsed) setFrameIdx(frame as number);
+        setOriginOnImage(imagesUsed as boolean);
         // The axes are the settings file's (methods.scale_factor.x_dir / y_dir), never the model's.
         if (Array.isArray(m.origin_mm)) {
           setOriginMmX(String(m.origin_mm[0]));
@@ -710,6 +736,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     }
     if (pickMode === "origin") {
       setOriginPx([x, y]);
+      setOriginOnImage(true);
       setPickMode("none");
     } else if (pickMode === "measure") {
       if (!measureP1 || (measureP1 && measureP2)) {
@@ -745,7 +772,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   if (gcIsSelecting) {
     markerPoints.push(...getGlobalCoordMarkers(gc, viewCamera, viewFrame));
   } else {
-    if (originPx && axes) {
+    if (originPx && axes && originOnImage) {
       markerPoints.push({ x: originPx[0], y: originPx[1], color: "#facc15", label: "Origin" });
       const L = dims ? 0.12 * Math.max(dims.w, dims.h) : 80;
       // Pixel-space direction of each world axis (mirrors ScaleFactorModel).
