@@ -46,6 +46,7 @@ import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } 
 import { useCalibrationApi } from "@/hooks/useCalibrationApi";
 import { useCalibrationDefaults } from "@/hooks/calibration/useCalibrationDefaults";
 import { type AxisPair, type ImageDirection, IMAGE_DIRECTIONS } from "@/lib/calibrationBoard";
+import { readWorldFrame } from "@/lib/calibrationClicks";
 import {
   GCInlineControls,
   GlobalFrameSummary,
@@ -94,6 +95,26 @@ const SCALE_FACTOR_METHOD = "scale_factor";
 type PickMode = "none" | "origin" | "measure";
 
 const BASE = "/backend/calibration";
+
+/**
+ * Whether a scale-factor model reply's origin was picked on a calibration image, and on which
+ * 1-based frame (null when it was not). The record says so in `world_frame.image_used`, and its
+ * top-level `frame_idx` must agree: the frame its world frame was set on when an image was used,
+ * null when none was. A reply that breaks either rule throws naming the field.
+ */
+function scaleFactorImageFrame(m: Record<string, unknown>): { imageUsed: boolean; frame: number | null } {
+  const wf = readWorldFrame(m.world_frame, "the model reply's world_frame");
+  if (!wf.image_used) {
+    if (m.frame_idx !== null) {
+      throw new Error(`the model reply's frame_idx is ${JSON.stringify(m.frame_idx)} for a model made without images, not null`);
+    }
+    return { imageUsed: false, frame: null };
+  }
+  if (m.frame_idx !== wf.datum_frame) {
+    throw new Error(`the model reply's frame_idx is ${JSON.stringify(m.frame_idx)}, not the frame its world frame was set on (${wf.datum_frame})`);
+  }
+  return { imageUsed: true, frame: wf.datum_frame };
+}
 
 export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   config,
@@ -162,7 +183,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [dt, setDt] = useState<string>('');
   const [originPx, setOriginPx] = useState<[number, number] | null>(null);
   // Whether originPx belongs on the calibration images: false while it is the origin of a
-  // restored model made without images (its record says images_used: false), whose pixel was
+  // restored model made without images (its world_frame.image_used is false), whose pixel was
   // typed against no image. A pick on the image or a typed change makes it true again.
   const [originOnImage, setOriginOnImage] = useState(true);
   // The image directions of world +X and +Y (methods.scale_factor.x_dir / y_dir); null until the
@@ -585,27 +606,21 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       }
       if (m?.exists && m.model_type === "scale_factor" && Array.isArray(m.origin_px)) {
         // Whether the origin was picked on a calibration image, and on which frame: a model
-        // made without images has no frame (frame_idx null) and its origin is not drawn on one.
-        const imagesUsed: unknown = m.images_used;
-        const frame: unknown = m.frame_idx;
-        const refused = typeof imagesUsed !== "boolean"
-          ? `the model reply's images_used is ${JSON.stringify(imagesUsed)}, not true or false`
-          : imagesUsed && !(typeof frame === "number" && Number.isInteger(frame) && frame >= 1)
-            ? `the model reply's frame_idx is ${JSON.stringify(frame)}, not the 1-based frame its origin was picked on`
-            : !imagesUsed && frame !== null
-              ? `the model reply's frame_idx is ${JSON.stringify(frame)} for a model made without images, not null`
-              : null;
-        if (refused) {
+        // made without images has no frame and its origin is not drawn on one.
+        let imageFrame: { imageUsed: boolean; frame: number | null };
+        try {
+          imageFrame = scaleFactorImageFrame(m);
+        } catch (e) {
           setResult(null);
-          c2.setError(`The saved model cannot be used: ${refused}`);
+          c2.setError(`The saved model cannot be used: ${errorMessage(e)}`);
           return;
         }
         setResult(m);
         setOriginPx([Number(m.origin_px[0]), Number(m.origin_px[1])]);
         // Restore the frame the origin was picked on, so the overlay lands on the
         // same image rather than always frame 1.
-        if (imagesUsed) setFrameIdx(frame as number);
-        setOriginOnImage(imagesUsed as boolean);
+        if (imageFrame.frame != null) setFrameIdx(imageFrame.frame);
+        setOriginOnImage(imageFrame.imageUsed);
         // The axes, px/mm and dt are the settings file's (methods.scale_factor.x_dir / y_dir /
         // px_per_mm, rig.dt), never the model's: the backend seeds that file from the newest
         // records when the source has none. The result card shows what the model holds.

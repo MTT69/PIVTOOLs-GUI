@@ -209,7 +209,7 @@ export function useSteppedPlanar({
     const mine = gen.current;
     try {
       const start = await postJson('/backend/calibration/stepped/detect_sequence', {
-        camera, source_path_idx: sourcePathIdx, start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
+        method: 'planar', camera, source_path_idx: sourcePathIdx, start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
         image_format: imageFormat, image_type: imageType,
         ...(nViews != null ? { num_frames: nViews } : {}),
       });
@@ -314,7 +314,7 @@ export function useSteppedPlanar({
     setGenerateError(null);
     try {
       const start = await postJson('/backend/calibration/stepped/generate_model', {
-        camera, stereo: false, source_path_idx: sourcePathIdx,
+        method: 'planar', camera, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
         ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),

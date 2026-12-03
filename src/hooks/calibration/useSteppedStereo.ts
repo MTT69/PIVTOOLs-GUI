@@ -284,7 +284,7 @@ export function useSteppedStereo({
     const mine = gen.current;
     try {
       const start = await postJson('/backend/calibration/stepped/detect_sequence', {
-        stereo: true, camera_pair: pair, source_path_idx: sourcePathIdx,
+        method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
         image_format: imageFormat, image_type: imageType,
         ...(nViews != null ? { num_frames: nViews } : {}),
@@ -390,7 +390,7 @@ export function useSteppedStereo({
     setDatumAnchor(null);
     try {
       const start = await postJson('/backend/calibration/stepped/generate_model', {
-        stereo: true, camera_pair: pair, source_path_idx: sourcePathIdx,
+        method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
         ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),

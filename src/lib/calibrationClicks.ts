@@ -144,11 +144,16 @@ export function requestFromRecord(record: ClickRecord, stepped: boolean): ClickR
   };
 }
 
-/** A saved model's world frame (`world_frame` of `GET /calibration/model`). */
-export interface WorldFramePayload {
+/**
+ * A saved model's world frame (`world_frame` of `GET /calibration/model`). `image_used` says
+ * whether the frame was set on a calibration image: when it was, `datum_frame` (1-based) and
+ * `datum_camera` name that view, as the record stamped it; when it was not (a scale factor made
+ * without images), both are null. Every board model's frame was set on an image.
+ */
+export type WorldFramePayload = {
   /** clicks | fiducials | image | scale_factor. */
   mode: string;
-  /** Pixels on camera 1's datum view of the origin and of a point along +X and +Y; null when not drawn. */
+  /** Pixels on the datum view of the origin and of a point along +X and +Y; null when not drawn. */
   origin: Pixel | null;
   x_axis: Pixel | null;
   y_axis: Pixel | null;
@@ -156,11 +161,10 @@ export interface WorldFramePayload {
   arrows_note: string;
   /** World X, Y (mm) of the origin. */
   origin_mm: Pixel;
-  /** The view (1-based) the frame was set on, as the record stamped it. */
-  datum_frame: number;
-  /** The camera whose datum view holds the frame, as the record stamped it. */
-  datum_camera: number;
-}
+} & (
+  | { image_used: true; datum_frame: number; datum_camera: number }
+  | { image_used: false; datum_frame: null; datum_camera: null }
+);
 
 /** Whether `v` is an [X, Y] pair of finite numbers. */
 function isPixel(v: unknown): v is Pixel {
@@ -183,21 +187,34 @@ export function readWorldFrame(value: unknown, where: string): WorldFramePayload
     throw new Error(`${where}.arrows_note is ${JSON.stringify(w.arrows_note)}, not a sentence`);
   }
   if (!isPixel(w.origin_mm)) throw new Error(`${where}.origin_mm is ${JSON.stringify(w.origin_mm)}, not [X, Y]`);
-  for (const key of ['datum_frame', 'datum_camera'] as const) {
-    const v = w[key];
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
-      throw new Error(`${where}.${key} is ${JSON.stringify(v)}, not a 1-based number: the record does not say where its frame was set`);
-    }
+  if (typeof w.image_used !== 'boolean') {
+    throw new Error(`${where}.image_used is ${JSON.stringify(w.image_used)}, not true or false`);
   }
-  return {
+  const common = {
     mode: w.mode,
     origin: readPixelOrNull(w.origin, `${where}.origin`),
     x_axis: readPixelOrNull(w.x_axis, `${where}.x_axis`),
     y_axis: readPixelOrNull(w.y_axis, `${where}.y_axis`),
     arrows_note: w.arrows_note,
     origin_mm: w.origin_mm,
-    datum_frame: w.datum_frame as number,
-    datum_camera: w.datum_camera as number,
+  };
+  if (!w.image_used) {
+    for (const key of ['datum_frame', 'datum_camera'] as const) {
+      if (w[key] !== null) {
+        throw new Error(`${where}.${key} is ${JSON.stringify(w[key])} for a frame set on no image, not null`);
+      }
+    }
+    return { ...common, image_used: false, datum_frame: null, datum_camera: null };
+  }
+  const datumNumber = (key: 'datum_frame' | 'datum_camera'): number => {
+    const v = w[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
+      throw new Error(`${where}.${key} is ${JSON.stringify(v)}, not a 1-based number: the record does not say where its frame was set`);
+    }
+    return v;
+  };
+  return {
+    ...common, image_used: true, datum_frame: datumNumber('datum_frame'), datum_camera: datumNumber('datum_camera'),
   };
 }
 

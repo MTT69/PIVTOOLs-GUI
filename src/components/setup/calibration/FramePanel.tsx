@@ -41,8 +41,8 @@ interface FrameImage {
  * The world frame of a saved model: where it came from (`mode`), the origin's world X, Y, and
  * the +X and +Y arrows drawn from the frame's origin pixel on the datum view the RECORD names
  * (`datum_camera`, `datum_frame`), never the form's current datum, which may have changed since
- * the model was calibrated. When the frame has no pixels to draw, the backend's `arrows_note`
- * says why.
+ * the model was calibrated. Arrows are drawn only on a frame set on an image (`image_used`);
+ * when the frame has no pixels to draw, the backend's `arrows_note` says why.
  */
 export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
   frame: WorldFramePayload | null;
@@ -50,9 +50,9 @@ export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
   /** The tab's frame-cache key: a change of source, format or folders re-reads the image. */
   refreshKey: string;
 }) {
-  const drawable = !!(frame?.origin && frame.x_axis && frame.y_axis);
-  const camera = frame?.datum_camera;
-  const datumFrame = frame?.datum_frame;
+  const drawable = !!(frame?.image_used && frame.origin && frame.x_axis && frame.y_axis);
+  const camera = frame?.image_used ? frame.datum_camera : null;
+  const datumFrame = frame?.image_used ? frame.datum_frame : null;
   const [img, setImg] = useState<{ key: string; data: FrameImage | null; error: string | null } | null>(null);
   const key = `${sourcePathIdx}|${camera}|${datumFrame}|${refreshKey}`;
 
@@ -80,7 +80,7 @@ export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
     };
   }, [frame]);
 
-  if (!frame || camera == null) return null;
+  if (!frame) return null;
   const shown = img && img.key === key ? img : null;
   return (
     <div className="space-y-2">
@@ -88,9 +88,13 @@ export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
         World frame {MODE_TEXT[frame.mode] ?? `from "${frame.mode}"`}.
         {" "}Origin at X = {frame.origin_mm[0]} mm, Y = {frame.origin_mm[1]} mm. +Z = +X × +Y points toward camera 1.
       </p>
-      {!drawable && <p className="text-xs text-muted-foreground">No arrows to draw: {frame.arrows_note}</p>}
+      {!drawable && (
+        <p className="text-xs text-muted-foreground">
+          No arrows to draw: {frame.image_used ? frame.arrows_note : "the frame was set on no calibration image."}
+        </p>
+      )}
       {drawable && shown?.error && <p role="alert" className="text-xs text-red-700">{shown.error}</p>}
-      {drawable && shown?.data && (
+      {drawable && camera != null && shown?.data && (
         <div className="space-y-1">
           <p className="text-xs text-muted-foreground flex items-center gap-1">
             <CameraName camera={camera} />, view {datumFrame} (the datum view this model was calibrated on): +X in red, +Y in blue.
