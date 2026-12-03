@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, errorMessage, postJson } from '@/lib/api';
+import { postJson } from '@/lib/api';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend, boardTakesClicks } from '@/lib/calibrationBoard';
@@ -22,9 +22,6 @@ export type PlanarModelType = (typeof PLANAR_MODEL_TYPES)[number];
  * and from three views on it is fitted. The box shows only where it acts.
  */
 export const FEW_VIEW_LIMIT = 3;
-
-/** The flat generate answers stale saved detections (another board, an older detector) with 409. */
-const STALE_DETECTIONS_STATUS = 409;
 
 /** A generate's outcome for the Calibrate section. */
 export type GenerateState =
@@ -118,9 +115,13 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     };
     if (datumKeyRef.current !== datumKey) {
       const d = await postJson('/backend/calibration/detect_datum', body);
-      if (!d.success) throw new Error(d.error ?? 'the datum view was not detected');
+      // A datum that needs clicks is cached too (the snap then answers snapped:false, and the
+      // click is labelled when it is saved). A refused datum, or a reply with no status (the
+      // board could not be resolved), is not.
+      if (d.status !== 'ok' && d.status !== 'needs_clicks') {
+        throw new Error(`the datum view was not detected: ${d.reason || d.error || 'no reason given'}`);
+      }
       noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
-      if (d.status === 'refused') throw new Error(`the datum view is refused: ${d.reason}`);
       datumKeyRef.current = datumKey;
     }
     return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
@@ -210,8 +211,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
 
   // ---------- Generate ----------
   const [generateState, setGenerateState] = useState<GenerateState | null>(null);
-  const [flatRedetect, setFlatRedetect] = useState<string | null>(null);
-  useEffect(() => { setFlatRedetect(null); setGenerateState(null); }, [datumKey]);
+  useEffect(() => { setGenerateState(null); }, [datumKey]);
 
   const generate = useCallback(async () => {
     if (camera == null || !typedOrigin.ok) return;
@@ -225,7 +225,6 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     }
     const token = beginGenerate();
     setGenerateState({ status: 'running' });
-    setFlatRedetect(null);
     try {
       const data = await postJson('/backend/calibration/generate_model', {
         method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
@@ -244,11 +243,6 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       setGenerateState({ status: 'completed' });
     } catch (e) {
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
-      if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {
-        setFlatRedetect(errorMessage(e));
-        setGenerateState(null);
-        return;
-      }
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
   }, [camera, typedOrigin, datumClicked, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
@@ -257,7 +251,6 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
 
   /** Detect every view again, with the route the board uses. */
   const detect = useCallback(async () => {
-    setFlatRedetect(null);
     if (isStepped) await steppedDetect();
     else await detectAllViews();
   }, [isStepped, steppedDetect, detectAllViews]);
@@ -274,7 +267,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectError: isStepped ? stepped.error : core.detectError,
     clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: isStepped ? stepped.redetect : flatRedetect,
+    redetect: isStepped ? stepped.redetect : null,
     loadPose: stepped.loadPose,
     generate,
     generating: isStepped ? stepped.generating : generateState?.status === 'running',
