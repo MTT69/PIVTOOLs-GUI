@@ -211,7 +211,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
 
   // ---------- Click session, answers and skips ----------
   const [answers, setAnswers] = useState<Record<string, ViewClickAnswer>>({});
-  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
 
   const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
     const answer = await (isStepped ? steppedSave : flatSave)(target, request);
@@ -224,18 +224,25 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const views: ViewState[] = isStepped ? stepped.views : core.views;
   const storedClicks = isStepped ? stepped.storedClicks : core.storedClicks;
 
-  // A new detection set starts with no skips and no answers.
-  const viewsSig = views.map((v) => `${viewKey(v.camera, v.frame)}=${v.status}`).join(',');
+  // Another set of views (another pair, source or view count) starts with no skips and no
+  // answers; a status change within the set (a view clicked) keeps the others'.
+  const viewSetKey = views.map((v) => viewKey(v.camera, v.frame)).join(',');
   useEffect(() => {
-    setSkipped(new Set());
+    setSkipRequests(new Set());
     setAnswers({});
-  }, [viewsSig]);
+  }, [viewSetKey]);
+
+  /** The skips in force: views still needing clicks, with none stored, that the user skipped. */
+  const skipped = useMemo((): ReadonlySet<string> => new Set(views
+    .filter((v) => v.status === 'needs_clicks' && storedRecord(storedClicks, v.camera, v.frame) == null)
+    .map((v) => viewKey(v.camera, v.frame))
+    .filter((k) => skipRequests.has(k))), [views, storedClicks, skipRequests]);
 
   const skip = useCallback((v: ViewState) => {
-    setSkipped((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
+    setSkipRequests((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
   }, []);
   const unskip = useCallback((v: ViewState) => {
-    setSkipped((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
+    setSkipRequests((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
   }, []);
 
   /**
@@ -299,11 +306,28 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   }, [originX, originY]);
 
   // ---------- Generate ----------
+  /**
+   * Why Generate cannot run yet, null when it can. A view that needs clicks, in either camera,
+   * is clicked or skipped first, so none is left out unseen.
+   */
+  const generateBlocked = useMemo((): string | null => {
+    if (!core.validation?.valid) return 'Validate the calibration images first';
+    if (views.length === 0) return 'Detect the views first';
+    if (datumProblem !== null) return datumProblem;
+    const unresolved = views.filter((v) => v.status === 'needs_clicks'
+      && storedRecord(storedClicks, v.camera, v.frame) == null
+      && !skipped.has(viewKey(v.camera, v.frame)));
+    if (unresolved.length > 0) {
+      return `Click or skip ${unresolved.map((v) => `camera ${v.camera} view ${v.frame}`).join(', ')} first`;
+    }
+    return typedOrigin.ok ? null : typedOrigin.error;
+  }, [core.validation?.valid, views, datumProblem, storedClicks, skipped, typedOrigin]);
+
   const [generateState, setGenerateState] = useState<GenerateState | null>(null);
   useEffect(() => { setGenerateState(null); }, [datumKey, pair]);
 
   const generate = useCallback(async () => {
-    if (pair == null || datumProblem !== null || !typedOrigin.ok) return;
+    if (pair == null || generateBlocked !== null || !typedOrigin.ok) return;
     // A typed origin goes only with a datum that has no clicks (the backend refuses it beside them).
     const origin = datumClicked ? undefined : typedOrigin.value;
     if (isStepped) {
@@ -340,7 +364,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
-  }, [pair, datumProblem, typedOrigin, datumClicked, isStepped, steppedGenerate, beginGenerate, pairBody,
+  }, [pair, generateBlocked, typedOrigin, datumClicked, isStepped, steppedGenerate, beginGenerate, pairBody,
       sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue, isGenerateCurrent, setGeneratedModel,
       noteViewCount, restoreDetections, calibrationFailure]);
 
@@ -368,7 +392,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     core, backend, isStepped, pair,
     stereoConfig, setStereoConfig, minCorners, setMinCorners, showFixK2,
     views, storedClicks, answers, skipped, skip, unskip, canClick, clicks,
-    datum1, datum2, datumProblem, datumLevels: stepped.datumLevels,
+    datum1, datum2, generateBlocked, datumLevels: stepped.datumLevels,
     datumClicked, originX, setOriginX, originY, setOriginY, typedOrigin,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectProgress: isStepped ? stepped.progress : null,

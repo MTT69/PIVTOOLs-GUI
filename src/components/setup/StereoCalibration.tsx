@@ -133,9 +133,6 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
   const basePaths: string[] = config.paths.base_paths;
   const model = s.stereoModel;
   const hasModel = model != null;
-  const generateDisabledReason = !core.validation?.valid
-    ? "The calibration images are not valid yet"
-    : s.datumProblem ?? (!s.typedOrigin.ok ? s.typedOrigin.error : null);
 
   if (cameraOptions.length < 2) {
     return (
@@ -500,14 +497,12 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                   <p className="text-xs text-muted-foreground mt-1">Time between the two frames of a PIV pair, stamped into the model.</p>
                 </div>
                 <div className="flex items-center gap-3 flex-wrap">
-                  <Button onClick={() => void s.generate()} disabled={s.generating || generateDisabledReason !== null}
-                    title={generateDisabledReason ?? undefined} className="bg-blue-600 hover:bg-blue-700 text-white">
+                  <Button onClick={() => void s.generate()} disabled={s.generating || s.generateBlocked !== null}
+                    title={s.generateBlocked ?? undefined} className="bg-blue-600 hover:bg-blue-700 text-white">
                     {s.generating ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Generating…</> : "Generate stereo model"}
                   </Button>
+                  {s.generateBlocked && <span className="text-xs text-muted-foreground">{s.generateBlocked}</span>}
                 </div>
-                {generateDisabledReason && core.validation?.valid && (
-                  <p className="text-xs text-muted-foreground">{generateDisabledReason}</p>
-                )}
                 <ChangedSinceGenerate fields={core.changedSinceGenerate} />
                 {s.generateError && (
                   <div role="alert" className="p-3 border border-red-300 rounded bg-red-50 text-red-800 text-sm space-y-1">
