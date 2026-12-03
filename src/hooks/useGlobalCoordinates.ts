@@ -351,9 +351,9 @@ export function useGlobalCoordinates(
   );
 
   // Compute the datum-chain shifts AND bake them into each camera's model.mat, so the
-  // calibrate step reads them. The board + source identify which models to update.
+  // calibrate step reads them. The method + source identify which models to update.
   const saveGlobalFrame = useCallback(
-    async (board: string, srcIdx: number): Promise<GlobalShiftResult | null> => {
+    async (method: string, srcIdx: number): Promise<GlobalShiftResult | null> => {
       if (!datumPixel) {
         setGlobalError('Set the datum point on the datum camera first.');
         return null;
@@ -367,7 +367,7 @@ export function useGlobalCoordinates(
       setGlobalError(null);
       try {
         const data = await postJson('/backend/calibration/global/save', {
-          board,
+          method,
           source_path_idx: srcIdx,
           datum_camera: 1,
           datum_pixel: datumPixel,

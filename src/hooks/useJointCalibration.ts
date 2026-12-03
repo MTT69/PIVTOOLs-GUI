@@ -152,6 +152,8 @@ export interface JointCameraParams {
 
 export interface JointModel {
   exists: boolean;
+  /** With `exists: false`: a saved model is there but refused (older PIVTOOLs, unreadable), and why. */
+  error?: string;
   model_type?: "pinhole" | "polynomial";
   board?: string;
   cameras?: number[];

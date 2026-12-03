@@ -60,8 +60,39 @@ interface ScaleFactorCalibrationProps {
   refetchConfig: () => Promise<void>;
 }
 
-type AxisDirX = "right" | "left";
-type AxisDirY = "up" | "down";
+/** An image direction a world axis can point along. */
+type ImageDirection = "right" | "left" | "up" | "down";
+
+/** Image-down pixel unit vector of each direction. */
+const IMAGE_DIRECTION_PX: Record<ImageDirection, [number, number]> = {
+  right: [1, 0],
+  left: [-1, 0],
+  up: [0, -1],
+  down: [0, 1],
+};
+
+/**
+ * The (+X, +Y) pairs that make a right-handed frame with +Z toward the camera: +Y a quarter
+ * turn counter-clockwise from +X on the screen. The other perpendicular pairs are mirrored,
+ * and the backend refuses them.
+ */
+const AXIS_PAIRS = [
+  { x: "right", y: "up" },
+  { x: "left", y: "down" },
+  { x: "up", y: "left" },
+  { x: "down", y: "right" },
+] as const satisfies readonly { x: ImageDirection; y: ImageDirection }[];
+type AxisPair = (typeof AXIS_PAIRS)[number];
+
+const axisPairKey = (a: { x: string; y: string }) => `${a.x}|${a.y}`;
+
+/** The pair a saved model names, or null when it names none of the four. */
+const findAxisPair = (x: unknown, y: unknown): AxisPair | null =>
+  AXIS_PAIRS.find((a) => a.x === x && a.y === y) ?? null;
+
+/** Every request of this tab names its method; the backend has no board for it. */
+const SCALE_FACTOR_METHOD = "scale_factor";
+
 type PickMode = "none" | "origin" | "measure";
 
 const BASE = "/backend/calibration";
@@ -124,9 +155,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [pxPerMm, setPxPerMm] = useState<string>('');
   const [dt, setDt] = useState<string>('');
   const [originPx, setOriginPx] = useState<[number, number] | null>(null);
-  const [xDir, setXDir] = useState<AxisDirX>("right");
-  const [yDir, setYDir] = useState<AxisDirY>("up");
-  const [swapAxes, setSwapAxes] = useState(false);
+  // The world axes' image directions: until a model is restored, +X right and +Y up, the frame of
+  // an image read as a plot.
+  const [axes, setAxes] = useState<AxisPair>(AXIS_PAIRS[0]);
   // World (X, Y) mm assigned to the picked origin pixel — same semantics as the board
   // tabs' world-frame "Origin is at X/Y mm" inputs (baked into the model at generate).
   const [originMmX, setOriginMmX] = useState("0");
@@ -214,7 +245,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const viewFrame = gcIsSelecting && gcViewerTarget ? gcViewerTarget.frame : frameIdx;
 
   const locator = useCallback(
-    () => ({ board: "scale_factor", camera, source_path_idx: sourcePathIdx }),
+    () => ({ method: SCALE_FACTOR_METHOD, camera, source_path_idx: sourcePathIdx }),
     [camera, sourcePathIdx]);
 
   // --- Hydrate from the per-source settings sidecar ------------------------------
@@ -512,9 +543,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         // Restore the frame the origin was picked on, so the overlay lands on the
         // same image rather than always frame 1.
         if (m.frame_idx) setFrameIdx(Number(m.frame_idx));
-        setXDir(m.x_dir === "left" ? "left" : "right");
-        setYDir(m.y_dir === "down" ? "down" : "up");
-        setSwapAxes(Boolean(m.swap_axes));
+        const saved = findAxisPair(m.x_dir, m.y_dir);
+        if (saved) setAxes(saved);
+        else c2.setError(`The saved model's axes (+X ${m.x_dir}, +Y ${m.y_dir}) are not a right-handed pair: choose the axes and generate again.`);
         if (Array.isArray(m.origin_mm)) {
           setOriginMmX(String(m.origin_mm[0]));
           setOriginMmY(String(m.origin_mm[1]));
@@ -676,10 +707,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       markerPoints.push({ x: originPx[0], y: originPx[1], color: "#facc15", label: "Origin" });
       const L = dims ? 0.12 * Math.max(dims.w, dims.h) : 80;
       // Pixel-space direction of each world axis (mirrors ScaleFactorModel).
-      const cs = xDir === "right" ? 1 : -1;
-      const rs = yDir === "up" ? -1 : 1;
-      const xd = swapAxes ? [0, cs] : [cs, 0];
-      const yd = swapAxes ? [rs, 0] : [0, rs];
+      const xd = IMAGE_DIRECTION_PX[axes.x];
+      const yd = IMAGE_DIRECTION_PX[axes.y];
       const xt: [number, number] = [originPx[0] + xd[0] * L, originPx[1] + xd[1] * L];
       const yt: [number, number] = [originPx[0] + yd[0] * L, originPx[1] + yd[1] * L];
       overlayLines.push({ x1: originPx[0], y1: originPx[1], x2: xt[0], y2: xt[1], color: "#ef4444" });
@@ -733,14 +762,14 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       dt: dtVal,
       origin_px: originPx,
       origin_mm: originMm.value,
-      x_dir: xDir, y_dir: yDir, swap_axes: swapAxes,
+      x_dir: axes.x, y_dir: axes.y,
       frame_idx: frameIdx, image_format: imageFormat, image_type: imageType,
       use_image: useImages,
     });
     if (data) {
       setResult(data);
     }
-  }, [sourcePathSet, originPx, originMm, pxPerMm, dt, xDir, yDir, swapAxes, frameIdx,
+  }, [sourcePathSet, originPx, originMm, pxPerMm, dt, axes, frameIdx,
       imageFormat, imageType, useImages, locator]);
 
   // --- Apply (model-agnostic mono apply job) ------------------------------------
@@ -749,14 +778,14 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const jobs = useCalibrationJobs();
   const basePaths: string[] = config.paths.base_paths;
   const applyFamily: CalibrationJobFamily = useMemo(
-    () => ({ board: "scale_factor", sourcePathIdx }), [sourcePathIdx]);
+    () => ({ method: SCALE_FACTOR_METHOD, sourcePathIdx }), [sourcePathIdx]);
   const applyJobs = jobs.jobsFor(applyFamily);
   const applyRunning = applyJobs.some(j => isApplyJobActive(j.status));
   const runApply = useCallback(async (datasets: number[]) => {
     const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      board: "scale_factor", stereo: false, source_path_idx: sourcePathIdx,
+      method: SCALE_FACTOR_METHOD, stereo: false, source_path_idx: sourcePathIdx,
       type_name: vectorTypeName,
       // Empty dt is omitted: apply falls back to the model-stamped dt.
       ...(dtVal !== null ? { dt: dtVal } : {}),
@@ -968,7 +997,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                 {cameraOptions.length > 1 && (
                   <GCInlineControls gc={gc} currentCamera={viewCamera}
                                     cameraOptions={cameraOptions} onCameraChange={setCamera}
-                                    board="scale_factor" sourcePathIdx={sourcePathIdx} />
+                                    method={SCALE_FACTOR_METHOD} sourcePathIdx={sourcePathIdx} />
                 )}
               </div>
             }
@@ -1041,30 +1070,27 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                            onCommit={(v) => { setDt(numberFieldText(v)); return true; }} />
               <p className="text-xs text-muted-foreground mt-1">Time between frames</p>
             </div>
-            <div>
-              <Label className="text-sm font-medium">+X direction</Label>
-              <Select value={xDir} onValueChange={(v) => setXDir(v as AxisDirX)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+            <div className="col-span-2">
+              <Label htmlFor="sf-axes" className="text-sm font-medium">Axes</Label>
+              <Select
+                value={axisPairKey(axes)}
+                onValueChange={(v) => {
+                  const pair = AXIS_PAIRS.find((a) => axisPairKey(a) === v);
+                  if (!pair) throw new Error(`Unknown axis pair ${v}`);
+                  setAxes(pair);
+                }}
+              >
+                <SelectTrigger id="sf-axes"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="right">Right</SelectItem>
-                  <SelectItem value="left">Left</SelectItem>
+                  {AXIS_PAIRS.map((a) => (
+                    <SelectItem key={axisPairKey(a)} value={axisPairKey(a)}>+X {a.x}, +Y {a.y}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground mt-1">
+                The image directions of world +X and +Y. Only the right-handed pairs are offered, so +Z = +X × +Y points toward the camera.
+              </p>
             </div>
-            <div>
-              <Label className="text-sm font-medium">+Y direction</Label>
-              <Select value={yDir} onValueChange={(v) => setYDir(v as AxisDirY)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="up">Up</SelectItem>
-                  <SelectItem value="down">Down</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Switch id="sf-swap" checked={swapAxes} onCheckedChange={setSwapAxes} />
-            <Label htmlFor="sf-swap" className="text-sm">Swap axes (+X follows the vertical pixel axis)</Label>
           </div>
 
           {c2.error && (
@@ -1120,7 +1146,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             onCancel={datasets => jobs.cancelApply({ ...applyFamily, datasets })} />
 
           <GlobalFrameSummary
-            gc={gc} cameraOptions={cameraOptions} board="scale_factor" sourcePathIdx={sourcePathIdx} />
+            gc={gc} cameraOptions={cameraOptions} method={SCALE_FACTOR_METHOD} sourcePathIdx={sourcePathIdx} />
         </CardContent>
       </Card>
 
@@ -1144,7 +1170,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                   ? <span className="ml-2 font-medium text-amber-600">dt missing — regenerate</span>
                   : <span className="ml-2 font-medium">{result.dt} s</span>}</div>
               <div><span className="text-muted-foreground">Axes:</span>
-                <span className="ml-2 font-medium">+X {result.x_dir}, +Y {result.y_dir}{result.swap_axes ? ", swapped" : ""}</span></div>
+                <span className="ml-2 font-medium">+X {result.x_dir}, +Y {result.y_dir}</span></div>
             </div>
             <CalibrationFigureGallery query={locator()} trigger={result} />
           </CardContent>

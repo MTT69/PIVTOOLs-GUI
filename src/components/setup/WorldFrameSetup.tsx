@@ -33,11 +33,11 @@ export interface WorldFrameClicks {
 }
 
 interface UseWorldFrameArgs {
-  board: string;
+  /** The tab's calibration method (planar or stereo); the board is the settings file's. */
+  method: string;
   camera: number;
   sourcePathIdx: number;
   datumFrame: number;
-  boardParams: () => Record<string, unknown>;
   imageFormat: string;
   imageType: string;
 }
@@ -57,7 +57,7 @@ const ROLE_STYLE: Record<WorldFrameRole, { label: string; color: string }> = {
 };
 
 export function useWorldFrame({
-  board, camera, sourcePathIdx, datumFrame, boardParams, imageFormat, imageType,
+  method, camera, sourcePathIdx, datumFrame, imageFormat, imageType,
 }: UseWorldFrameArgs) {
   const [mode, setMode] = useState<WorldFrameRole | "none">("none");
   const calibrationFailure = useCalibrationFailure();
@@ -75,8 +75,8 @@ export function useWorldFrame({
     setError(null);
     try {
       const data = await postJson("/backend/calibration/detect_datum", {
-        camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame, board,
-        board_params: boardParams(), image_format: imageFormat, image_type: imageType,
+        method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+        image_format: imageFormat, image_type: imageType,
       });
       if (!data.success) setError(data.error || "Board not detected on the datum frame");
       setReady(!!data.success);
@@ -87,7 +87,7 @@ export function useWorldFrame({
     } finally {
       setBusy(false);
     }
-  }, [camera, sourcePathIdx, datumFrame, board, boardParams, imageFormat, imageType, calibrationFailure]);
+  }, [method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, calibrationFailure]);
 
   const startPick = useCallback(async (role: WorldFrameRole) => {
     if (ready) { setMode(role); return; }
@@ -103,7 +103,7 @@ export function useWorldFrame({
       // The datum identity is sent so the backend can refuse a snap against another view's
       // cached detection.
       const data = await postJson("/backend/calibration/snap_fiducial", {
-        camera, click_x: px, click_y: py, source_path_idx: sourcePathIdx, board, datum_frame: datumFrame,
+        method, camera, click_x: px, click_y: py, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       });
       if (data.snapped_x !== undefined) {
         setClicks(prev => ({ ...prev, [role]: [data.snapped_x, data.snapped_y] }));
@@ -116,7 +116,7 @@ export function useWorldFrame({
     } catch (e) {
       setError(calibrationFailure(sourcePathIdx, e));
     }
-  }, [mode, camera, sourcePathIdx, board, datumFrame, calibrationFailure]);
+  }, [mode, method, camera, sourcePathIdx, datumFrame, calibrationFailure]);
 
   const clear = useCallback(() => {
     setClicks({});

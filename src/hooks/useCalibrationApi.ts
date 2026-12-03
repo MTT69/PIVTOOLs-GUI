@@ -6,9 +6,9 @@ import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 
 const BASE = "/backend/calibration";
 
-/** Which model a request is for: the board, camera and calibration source. */
+/** Which model a request is for: the calibration method, camera and calibration source. */
 export interface ModelLocator {
-  board: string;
+  method: string;
   camera: number;
   source_path_idx: number;
 }

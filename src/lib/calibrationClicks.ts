@@ -123,3 +123,17 @@ export function requestFromRecord(record: ClickRecord, stepped: boolean): ClickR
     origin_mm: record.origin_mm,
   };
 }
+
+/** A saved model's world frame (`world_frame` of `GET /calibration/model`). */
+export interface WorldFramePayload {
+  /** clicks | fiducials | image | scale_factor. */
+  mode: string;
+  /** Pixels on camera 1's datum view of the origin and of a point along +X and +Y; null when not drawn. */
+  origin: Pixel | null;
+  x_axis: Pixel | null;
+  y_axis: Pixel | null;
+  /** Why the three pixels are null, when they are. */
+  arrows_note: string;
+  /** World X, Y (mm) of the origin. */
+  origin_mm: Pixel;
+}

@@ -190,13 +190,15 @@ export interface FrameDetection {
 export type DetectionsByCamera = Record<number, Record<number, FrameDetection>>;
 
 /**
- * The per-source settings sidecar (`GET /calibration/settings`). Only the shared blocks are
- * typed; board blocks under `methods` are read by each board adapter.
+ * The per-source settings sidecar (`GET /calibration/settings`). The backend's schema refuses a
+ * file missing any of these, so every key is present in a reply; they are optional here only
+ * because a refused save's put-back hands a tab one section at a time. Each tab reads its own
+ * blocks under `methods`.
  */
 export interface SidecarSettings {
   image?: {
-    image_format?: string;
-    image_type?: string;
+    image_format?: string | null;
+    image_type?: string | null;
     n_views?: number | null;
     zero_based_indexing?: boolean;
     use_camera_subfolders?: boolean;
@@ -206,10 +208,15 @@ export interface SidecarSettings {
     camera?: number;
     camera_pair?: [number, number];
     dt?: number | null;
-    datum_frame?: number | null;
+    datum_frame?: number;
     interpolator?: string;
     piv_type?: string;
   };
+  fit?: {
+    fix_k2?: boolean;
+  };
+  /** The board block (`BoardBlock`), null until one is chosen; read with `readBoardBlock`. */
+  board?: unknown;
   methods?: Record<string, Record<string, unknown> | undefined>;
 }
 
@@ -218,7 +225,7 @@ export const PIV_TYPES = ['instantaneous', 'ensemble'] as const;
 export type PivType = (typeof PIV_TYPES)[number];
 
 /** The sidecar's `rig.interpolator` choices for a stereo rig's image remap. */
-export const INTERPOLATORS = ['cubic', 'lanczos'] as const;
+export const INTERPOLATORS = ['linear', 'cubic', 'lanczos'] as const;
 export type Interpolator = (typeof INTERPOLATORS)[number];
 
 /** Raw `/calibration/model` or generate response; each tab maps it to its card shape. */

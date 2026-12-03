@@ -4,21 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import ZoomableCanvas, { type MarkerPoint, type OverlayLine } from "@/components/viewer/zoomableCanvas";
 import { CameraName } from "@/components/shared/CameraName";
 import { errorMessage, fetchJson } from "@/lib/api";
-import { CLICK_ROLE_COLOR, type Pixel } from "@/lib/calibrationClicks";
-
-/** A saved model's world frame (`world_frame` of `GET /calibration/model`). */
-export interface WorldFramePayload {
-  /** clicks | fiducials | image | scale_factor. */
-  mode: string;
-  /** Pixels on camera 1's datum view of the origin and of a point along +X and +Y; null when not drawn. */
-  origin: Pixel | null;
-  x_axis: Pixel | null;
-  y_axis: Pixel | null;
-  /** Why the three pixels are null, when they are. */
-  arrows_note: string;
-  /** World X, Y (mm) of the origin. */
-  origin_mm: Pixel;
-}
+import { CLICK_ROLE_COLOR, type Pixel, type WorldFramePayload } from "@/lib/calibrationClicks";
 
 /** What each frame source means, in the user's terms. */
 const MODE_TEXT: Record<string, string> = {

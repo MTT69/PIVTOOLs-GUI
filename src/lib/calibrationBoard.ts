@@ -110,3 +110,40 @@ export function readBoardBlock(value: unknown): BoardBlock | null {
   }
   return value as BoardBlock;
 }
+
+/** A stamped value and the board's own differ (both float64 end to end, so compared exactly); unset never differs. */
+function differs(stamped: unknown, own: unknown): boolean {
+  if (own == null || stamped == null) return false;
+  return own !== stamped;
+}
+
+/**
+ * The board fields that differ from the geometry a saved model stamped (`geometry` of
+ * `GET /calibration/model`: board_type, dot_spacing_mm, step_height_mm, ... as the backend's
+ * `geometry_meta` writes them), named for the "changed since generate" line.
+ */
+export function boardGeometryDiff(board: BoardBlock | null, geometry: Record<string, unknown>): string[] {
+  if (board == null) return [];
+  if (geometry.board_type != null && geometry.board_type !== boardBackend(board)) return ['board'];
+  const out: string[] = [];
+  const check = (name: string, stamped: unknown, own: unknown) => { if (differs(stamped, own)) out.push(name); };
+  if (board.kind === 'preset') {
+    check('dot spacing', geometry.dot_spacing_mm, board.geometry.pitch_mm);
+    if (board.geometry.kind === 'stepped') check('step height', geometry.step_height_mm, board.geometry.step_mm);
+  } else if (board.kind === 'custom_dot') {
+    check('dot spacing', geometry.dot_spacing_mm, board.pitch_mm);
+    check('dot diameter', geometry.dot_diameter_mm, board.dot_diameter_mm);
+    if (board.stepped) {
+      check('step height', geometry.step_height_mm, board.step_mm);
+      check('level offset', geometry.level_offset_mm, board.level_offset_mm);
+      check('plate thickness', geometry.board_thickness_mm, board.thickness_mm);
+    }
+  } else {
+    check('squares across', geometry.squares_h, board.squares_h);
+    check('squares down', geometry.squares_v, board.squares_v);
+    check('square size', geometry.square_size_m, board.square_size);
+    check('marker ratio', geometry.marker_ratio, board.marker_ratio);
+    check('ArUco dictionary', geometry.aruco_dict, board.aruco_dict);
+  }
+  return out;
+}
