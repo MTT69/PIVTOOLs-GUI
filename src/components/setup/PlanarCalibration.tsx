@@ -97,9 +97,15 @@ export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
                 <AlertTriangle className="h-4 w-4" />{core.loadError}
               </div>
             )}
-            {core.formReady
-              ? <PlanarForm planar={planar} config={config} updateConfig={updateConfig} />
-              : <p className="text-sm text-muted-foreground">Loading the calibration settings…</p>}
+            {core.formReady ? (
+              <PlanarForm planar={planar} config={config} updateConfig={updateConfig} />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {(core.calibrationSources[core.sourcePathIdx] ?? "").trim()
+                  ? "Loading the calibration settings…"
+                  : "Set the calibration images location: its settings load from there."}
+              </p>
+            )}
           </CardContent>
         </Card>
         {core.formReady && !planar.joint && <ModelResults planar={planar} />}
