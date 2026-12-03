@@ -271,15 +271,8 @@ export function useCalibrationCore({
   const nViews = positiveIntOrNull(numImages);
   const frameCount: number | null = nViews
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
-  const boardKey = JSON.stringify(board);
   // The flat detection routes serve a dot or ChArUco board; a stepped board has its own routes.
   const withDetections = board != null && boardBackend(board) !== 'stepped';
-
-  // Identity of everything a detection depends on; a response issued under another
-  // identity belongs to a different selection and is dropped.
-  const detectContext = `${sourcePathIdx}|${camerasKey}|${boardKey}|${imageFormat}|${imageType}|${zeroBasedIndexing}|${viewerRefreshKey}`;
-  const detectContextRef = useRef(detectContext);
-  detectContextRef.current = detectContext;
 
   // ---------- Settings payload (what the sidecar save writes) ----------
   // Only read once the form is hydrated (the save waits for it), so no field is null then.
@@ -900,33 +893,6 @@ export function useCalibrationCore({
     return () => clearTimeout(t);
   }, [configLoaded, withDetections, restoreDetections, viewerRefreshKey, sourceEpoch]);
 
-  /** Detect the board on one frame of one camera and merge it into the overlay. */
-  const detectFrame = useCallback(async (frame: number, cam: number) => {
-    const context = detectContextRef.current;
-    try {
-      const data = await postJson('/backend/calibration/detect_frame', {
-        method, camera: cam, source_path_idx: sourcePathIdx, frame, image_format: imageFormat, image_type: imageType,
-      });
-      if (detectContextRef.current !== context) return;
-      if (!data.success) {
-        setDetectError(data.error || `No board detected on camera ${cam}, view ${frame}`);
-        return;
-      }
-      const view = readViewState(data, cam, frame, 'detect_frame');
-      setClicksIgnored(readClicksIgnored(data.clicks_ignored, 'detect_frame'));
-      setDetections(prev => ({
-        ...prev,
-        [cam]: { ...(prev[cam] ?? {}), [frame]: { grid_points: data.image_points, grid_indices: data.grid_indices } },
-      }));
-      setViews(prev => [...prev.filter(v => v.camera !== cam || v.frame !== frame), view]
-        .sort((a, b) => a.camera - b.camera || a.frame - b.frame));
-      setDetectError(null);
-    } catch (e) {
-      if (detectContextRef.current !== context) return;
-      setDetectError(`Detection failed on camera ${cam}, view ${frame}: ${calibrationFailure(sourcePathIdx, e)}`);
-    }
-  }, [method, sourcePathIdx, imageFormat, imageType, calibrationFailure]);
-
   /** Detect every view of every camera in one round-trip; replaces the overlay. */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
@@ -1149,7 +1115,7 @@ export function useCalibrationCore({
     detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,
-    withDetections, restoreDetections, detectFrame, detectAllViews,
+    withDetections, restoreDetections, detectAllViews,
     // apply
     applyJobs, applyRunning: applyJobs.some(j => isApplyJobActive(j.status)),
     startApply, cancelApply,

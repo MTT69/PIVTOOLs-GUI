@@ -268,10 +268,10 @@ export function useSteppedPlanar({
     return answer;
   }, [sourcePathIdx, detectionStamp, restore]);
 
-  /** Fit the camera from its saved sequence and clicks (a background job). */
   /**
-   * Fit the model. `originMm` is the typed origin: [X, Y] mm, null to clear a stored one (the
-   * origin at world (0, 0)), or undefined to send none (camera 1's datum clicks name the origin).
+   * Fit the camera from its saved sequence and clicks (a background job). `originMm` is the
+   * typed origin: [X, Y] mm, null to clear a stored one (the origin at world (0, 0)), or
+   * undefined to send none (camera 1's datum clicks name the origin).
    */
   const generate = useCallback(async (originMm: Pixel | null | undefined) => {
     if (camera == null) return;
