@@ -1,0 +1,301 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
+import {
+  type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
+  readViewStatus,
+} from '@/lib/calibrationClicks';
+import type { ClickTarget } from './useViewClicks';
+import type { FrameDetection, ModelData } from './shared';
+
+/** Poll interval of a stepped detect or fit job. */
+const JOB_POLL_MS = 500;
+/** Debounce of the saved-sequence probe after an input change (as for the flat routes). */
+const RESTORE_DEBOUNCE_MS = 400;
+/** The stepped routes answer stale saved detections (another board, an older detector) with 409. */
+const STALE_DETECTIONS_STATUS = 409;
+/** Stepped poses are numbered from the first calibration image. */
+const FIRST_POSE = 1;
+
+/** A stepped job's status reply: `complete_job`'s fields at top level once completed. */
+type JobReply = { status: 'starting' | 'running' | 'completed' | 'failed'; error?: string } & Record<string, unknown>;
+
+/** One pose of a detected or restored sequence, as `_summarize_sequence` answers it. */
+interface PoseSummary {
+  frame_idx: number;
+  status: unknown;
+  reason: string;
+  n_points: number;
+}
+
+/** A pose's overlay payload (`_detection_payload`): dots only when the pose is labelled. */
+interface PosePayload {
+  status: string;
+  image_points?: [number, number][];
+  grid_indices?: [number, number][];
+}
+
+export interface SteppedPlanarOptions {
+  /** False while the board is not stepped: the hook then does nothing and holds nothing. */
+  enabled: boolean;
+  camera: number | null;
+  sourcePathIdx: number;
+  datumFrame: number | null;
+  /** The view count (null: every image from the first). */
+  nViews: number | null;
+  imageFormat: string;
+  imageType: string;
+  /** The tab's Δt text, numeric or null. */
+  dt: number | null;
+  /** Changes whenever the images or the saved board change: the saved sequence is read again. */
+  refreshKey: string;
+  /** Show a fit's answer at once and reload the saved model (the core's generate hand-off). */
+  beginGenerate: () => number;
+  isGenerateCurrent: (token: number) => boolean;
+  setGeneratedModel: (token: number, data: ModelData) => boolean;
+}
+
+/**
+ * One camera's stepped-board calibration through the stepped routes: detect the pose sequence
+ * (a background job), read a saved one back, show each pose's status, snap and save clicks
+ * against it, and fit the camera (a background job). Detections persist in the camera's
+ * stepped model folder, so a reload restores them without detecting again.
+ *
+ * The clicks belong to the detection set they were made on: a save echoes the set's
+ * `detection_stamp`, and a stale stamp or stale saved detections (made with another board)
+ * ask the user to detect again (`redetect`).
+ */
+export function useSteppedPlanar({
+  enabled, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
+  beginGenerate, isGenerateCurrent, setGeneratedModel,
+}: SteppedPlanarOptions) {
+  const calibrationFailure = useCalibrationFailure();
+  const [sequenceId, setSequenceId] = useState<string | null>(null);
+  const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
+  const [views, setViews] = useState<ViewState[]>([]);
+  const [overlay, setOverlay] = useState<Record<number, FrameDetection>>({});
+  const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
+  const [detecting, setDetecting] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** Why the saved detections cannot be used and must be made again; null when they can. */
+  const [redetect, setRedetect] = useState<string | null>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+  // Bumped on every input change: replies issued before it are dropped.
+  const gen = useRef(0);
+
+  const clear = useCallback(() => {
+    gen.current += 1;
+    setSequenceId(null);
+    setDetectionStamp(null);
+    setViews([]);
+    setOverlay({});
+    setStoredClicks({});
+    setRedetect(null);
+    setError(null);
+    setGenerateError(null);
+    setDetecting(false);
+    setGenerating(false);
+  }, []);
+
+  /** Poll a job until it completes or fails; resolves null when an input change superseded it. */
+  const pollJob = useCallback((statusUrl: string): Promise<JobReply | null> => {
+    const mine = gen.current;
+    return new Promise((resolve) => {
+      const tick = async () => {
+        if (gen.current !== mine) { resolve(null); return; }
+        let reply: JobReply;
+        try {
+          reply = await fetchJson<JobReply>(statusUrl);
+        } catch (e) {
+          resolve({ status: 'failed', error: errorMessage(e) });
+          return;
+        }
+        if (gen.current !== mine) { resolve(null); return; }
+        if (reply.status === 'completed' || reply.status === 'failed') resolve(reply);
+        else setTimeout(() => { void tick(); }, JOB_POLL_MS);
+      };
+      void tick();
+    });
+  }, []);
+
+  /** Take a detected or restored sequence: its id, stamp, pose statuses and the datum overlay. */
+  const takeSequence = useCallback((data: Record<string, unknown>, cam: number, where: string) => {
+    const poses = (data.poses as Record<string, PoseSummary[]> | undefined)?.[String(cam)];
+    if (!Array.isArray(poses)) throw new Error(`${where}: the reply has no poses for camera ${cam}`);
+    setSequenceId(String(data.sequence_id));
+    setDetectionStamp((data.detection_stamp as string | null) ?? null);
+    setViews(poses.map((p) => ({
+      camera: cam,
+      frame: p.frame_idx,
+      status: readViewStatus(p.status, `${where}: camera ${cam}, view ${p.frame_idx}`),
+      reason: p.reason,
+      nPoints: p.n_points,
+    })));
+    const datum = (data.datum_detection as Record<string, PosePayload> | undefined)?.[String(cam)];
+    const datumIdx = Number(data.datum_frame_idx);
+    setOverlay(datum?.image_points && datum.image_points.length > 0
+      ? { [datumIdx]: { grid_points: datum.image_points, grid_indices: datum.grid_indices } }
+      : {});
+  }, []);
+
+  /** Read the camera's saved sequence (detections and clicks), if any. */
+  const restore = useCallback(async () => {
+    if (!enabled || camera == null) return;
+    const mine = gen.current;
+    try {
+      const data = await fetchJson<Record<string, unknown>>(
+        `/backend/calibration/stepped/restore_sequence?source_path_idx=${sourcePathIdx}&camera=${camera}`,
+      );
+      if (gen.current !== mine) return;
+      if (!data.exists) {
+        setSequenceId(null);
+        setDetectionStamp(null);
+        setViews([]);
+        setOverlay({});
+        setStoredClicks({});
+        setRedetect(typeof data.stale_reason === 'string' ? data.stale_reason : null);
+        return;
+      }
+      takeSequence(data, camera, 'restore_sequence');
+      if (!data.clicks || typeof data.clicks !== 'object') throw new Error('restore_sequence: the reply carries no clicks');
+      setStoredClicks(data.clicks as StoredClicks);
+      setRedetect(null);
+      setError(null);
+    } catch (e) {
+      if (gen.current !== mine) return;
+      setError(`Could not read the saved detections: ${calibrationFailure(sourcePathIdx, e)}`);
+    }
+  }, [enabled, camera, sourcePathIdx, takeSequence, calibrationFailure]);
+
+  // A change of camera, source, images or board: drop what is shown and read the saved sequence.
+  useEffect(() => {
+    clear();
+    if (!enabled || camera == null) return;
+    const t = setTimeout(() => { void restore(); }, RESTORE_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+    // restore reads the same inputs; listing them here is what re-reads on a change.
+  }, [enabled, camera, sourcePathIdx, refreshKey, clear, restore]);
+
+  /** Detect every pose of the camera (a background job), replacing the saved sequence. */
+  const detect = useCallback(async () => {
+    if (camera == null || datumFrame == null) return;
+    setDetecting(true);
+    setError(null);
+    setRedetect(null);
+    const mine = gen.current;
+    try {
+      const start = await postJson('/backend/calibration/stepped/detect_sequence', {
+        camera, source_path_idx: sourcePathIdx, start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
+        image_format: imageFormat, image_type: imageType,
+        ...(nViews != null ? { num_frames: nViews } : {}),
+      });
+      const done = await pollJob(`/backend/calibration/stepped/detect_sequence/status/${start.job_id}`);
+      if (done == null || gen.current !== mine) return;
+      if (done.status === 'failed') {
+        setError(`Detection failed: ${done.error ?? 'the job gave no reason'}`);
+        return;
+      }
+      takeSequence(done, camera, 'detect_sequence');
+      setStoredClicks({});
+      if (!done.persisted) setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
+      // The saved clicks of the earlier set are read back where the stamp still matches.
+      void restore();
+    } catch (e) {
+      if (gen.current !== mine) return;
+      setError(`Detection failed: ${calibrationFailure(sourcePathIdx, e)}`);
+    } finally {
+      if (gen.current === mine) setDetecting(false);
+    }
+  }, [camera, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
+      calibrationFailure]);
+
+  /** Fetch one pose's dots for the overlay (the datum's come with the sequence). */
+  const loadPose = useCallback(async (frame: number) => {
+    if (camera == null || sequenceId == null || overlay[frame]) return;
+    const view = views.find((v) => v.frame === frame);
+    if (!view || view.status !== 'ok') return;
+    const mine = gen.current;
+    try {
+      const d = await fetchJson<PosePayload>(
+        `/backend/calibration/stepped/sequence_pose_detection?sequence_id=${sequenceId}&camera=${camera}&frame_idx=${frame}`,
+      );
+      if (gen.current !== mine || !d.image_points) return;
+      setOverlay((prev) => ({ ...prev, [frame]: { grid_points: d.image_points!, grid_indices: d.grid_indices } }));
+    } catch (e) {
+      if (gen.current !== mine) return;
+      setError(`Could not read view ${frame}'s dots: ${errorMessage(e)}`);
+    }
+  }, [camera, sequenceId, overlay, views]);
+
+  /** Snap a click on the datum pose to its dot; other poses keep the clicked pixel. */
+  const snap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
+    if (target.frame !== datumFrame) return null;
+    if (sequenceId == null) throw new Error('detect the board first');
+    return postJson('/backend/calibration/stepped/snap_fiducial', {
+      sequence_id: sequenceId, camera: target.camera, click_x: px, click_y: py,
+    });
+  }, [datumFrame, sequenceId]);
+
+  /** Save (or with null, remove) one pose's clicks; answers the pose's status. */
+  const saveClicks = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
+    const data = await postJson('/backend/calibration/stepped/inputs/save', {
+      camera: target.camera, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
+      clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
+    });
+    const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
+    if (!data.saved) {
+      if (data.stale) setRedetect(String(data.error));
+      if (answer && answer.status === 'refused') return answer;
+      throw new Error(String(data.error ?? 'the clicks were not saved'));
+    }
+    if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
+    void restore();
+    return answer;
+  }, [sourcePathIdx, detectionStamp, restore]);
+
+  /** Fit the camera from its saved sequence and clicks (a background job). */
+  /**
+   * Fit the model. `originMm` is the typed origin: [X, Y] mm, null to clear a stored one (the
+   * origin at world (0, 0)), or undefined to send none (camera 1's datum clicks name the origin).
+   */
+  const generate = useCallback(async (originMm: Pixel | null | undefined) => {
+    if (camera == null) return;
+    const token = beginGenerate();
+    const mine = gen.current;
+    setGenerating(true);
+    setGenerateError(null);
+    try {
+      const start = await postJson('/backend/calibration/stepped/generate_model', {
+        camera, stereo: false, source_path_idx: sourcePathIdx,
+        ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
+        ...(dt != null ? { dt } : {}),
+        ...(originMm !== undefined ? { origin_mm: originMm } : {}),
+      });
+      const done = await pollJob(`/backend/calibration/stepped/generate_model/status/${start.job_id}`);
+      if (done == null || gen.current !== mine || !isGenerateCurrent(token)) return;
+      if (done.status === 'failed') {
+        setGenerateError(done.error ?? 'the fit gave no reason');
+        return;
+      }
+      setGeneratedModel(token, done);
+    } catch (e) {
+      if (gen.current !== mine) return;
+      if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {
+        setRedetect(errorMessage(e));
+        return;
+      }
+      setGenerateError(calibrationFailure(sourcePathIdx, e));
+    } finally {
+      if (gen.current === mine) setGenerating(false);
+    }
+  }, [camera, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, pollJob,
+      calibrationFailure]);
+
+  return {
+    sequenceId, views, overlay, storedClicks, detecting, generating, error, redetect, generateError,
+    detect, loadPose, snap, saveClicks, generate,
+  };
+}
+
+export type SteppedPlanar = ReturnType<typeof useSteppedPlanar>;

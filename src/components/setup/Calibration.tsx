@@ -11,13 +11,8 @@ import { nextSourceRefusal, shownRefusal, type SourceRefusal } from '@/lib/setti
 import { refusalTextLines } from '@/lib/configRefusal';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useCalibration } from '@/hooks/useCalibration';
-import { DotboardCalibration } from './DotboardCalibration';
-import { ChArUcoCalibration } from './ChArUcoCalibration';
+import { PlanarCalibration } from './PlanarCalibration';
 import { StereoCalibration } from './StereoCalibration';
-import { StereoCharucoCalibration } from './StereoCharucoCalibration';
-// Mono (planar) stepped board was removed — nobody calibrates a planar stepped board.
-// The last version of SteppedCalibration.tsx / useSteppedCalibration.ts lives in git history.
-import { StereoSteppedCalibration } from './StereoSteppedCalibration';
 import { ScaleFactorCalibration } from './ScaleFactorCalibration';
 
 interface CalibrationProps {
@@ -26,17 +21,13 @@ interface CalibrationProps {
   refetchConfig: () => Promise<void>;
 }
 
-// Supported methods on the calibration backend. Scale-factor is the board-free
-// uniform pixel->mm map (pick origin/axes on the image). Stepped is the dual-level
-// dot board (both Z planes feed one pinhole fit).
+// One tab per calibration method; each id is the method's `calibration.active` value. The board
+// (dot, ChArUco or stepped) is a setting of the source, chosen inside the Planar and Stereo tabs.
+// Scale factor is the board-free uniform pixel->mm map.
 const TABS = [
-  { id: 'dotboard', label: 'Planar Dotboard' },
-  { id: 'charuco', label: 'Planar ChArUco' },
-  { id: 'stereo_dotboard', label: 'Stereo Dotboard' },
-  { id: 'stereo_charuco', label: 'Stereo ChArUco' },
-  // mono 'stepped' removed — see import note above
-  { id: 'stereo_stepped', label: 'Stereo Stepped' },
-  { id: 'scale_factor', label: 'Scale Factor' },
+  { id: 'planar', label: 'Planar' },
+  { id: 'stereo', label: 'Stereo' },
+  { id: 'scale_factor', label: 'Scale factor' },
 ];
 
 /**
@@ -110,8 +101,7 @@ export const Calibration: React.FC<CalibrationProps> = ({ config, updateConfig, 
 
   // Which tab is open is view state only. `calibration.active` (the method applied to
   // vectors) is written ONLY by a tab's "Set as Active" button — browsing or editing a tab
-  // never changes it. Open on the active method; fall back to the first tab if that method is
-  // no longer shown (e.g. the removed mono 'stepped').
+  // never changes it. Open on the active method, else on the first tab (no method active yet).
   const active: string | undefined = config?.calibration?.active;
   const [tab, setTab] = useState<string>(() =>
     active && TABS.some((t) => t.id === active) ? active : TABS[0].id);
@@ -182,7 +172,7 @@ export const Calibration: React.FC<CalibrationProps> = ({ config, updateConfig, 
           </CardHeader>
           <CardContent>
             <Tabs value={tab} onValueChange={setTab}>
-              <TabsList className="grid w-full grid-cols-2 md:grid-cols-6">
+              <TabsList className="grid w-full grid-cols-3">
                 {TABS.map((t) => (
                   <TabsTrigger key={t.id} value={t.id}>
                     {t.label}
@@ -195,20 +185,11 @@ export const Calibration: React.FC<CalibrationProps> = ({ config, updateConfig, 
                 ))}
               </TabsList>
 
-              <TabsContent value="dotboard" className="mt-6">
-                <DotboardCalibration {...common} />
+              <TabsContent value="planar" className="mt-6">
+                <PlanarCalibration {...common} />
               </TabsContent>
-              <TabsContent value="charuco" className="mt-6">
-                <ChArUcoCalibration {...common} />
-              </TabsContent>
-              <TabsContent value="stereo_dotboard" className="mt-6">
+              <TabsContent value="stereo" className="mt-6">
                 <StereoCalibration {...common} />
-              </TabsContent>
-              <TabsContent value="stereo_charuco" className="mt-6">
-                <StereoCharucoCalibration {...common} />
-              </TabsContent>
-              <TabsContent value="stereo_stepped" className="mt-6">
-                <StereoSteppedCalibration {...common} />
               </TabsContent>
               <TabsContent value="scale_factor" className="mt-6">
                 <ScaleFactorCalibration {...common} />

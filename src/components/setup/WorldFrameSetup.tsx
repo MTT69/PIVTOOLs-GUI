@@ -10,15 +10,10 @@
  * the backend falls back to the board's grid-corner default — so picking is an
  * optional refinement, not a required step.
  *
- * Shared by every tab (planar + stereo). Stereo ChArUco defines the frame on camera 1
- * only (corner ids match across cameras). Stereo dotboard runs one picker per camera:
- * dotboard grid indices are re-zeroed per view, so camera 2's origin/+X/+Y must mark the
- * same physical dots as camera 1's; camera 1's origin mm names the origin for both.
+ * Used by the joint multi-camera calibration (its grid spec and its viewer markers).
  */
 
 import { useState, useCallback, useEffect } from "react";
-import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
 import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import { postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
@@ -33,11 +28,11 @@ export interface WorldFrameClicks {
 }
 
 interface UseWorldFrameArgs {
-  board: string;
+  /** The tab's calibration method (planar or stereo); the board is the settings file's. */
+  method: string;
   camera: number;
   sourcePathIdx: number;
   datumFrame: number;
-  boardParams: () => Record<string, unknown>;
   imageFormat: string;
   imageType: string;
 }
@@ -57,7 +52,7 @@ const ROLE_STYLE: Record<WorldFrameRole, { label: string; color: string }> = {
 };
 
 export function useWorldFrame({
-  board, camera, sourcePathIdx, datumFrame, boardParams, imageFormat, imageType,
+  method, camera, sourcePathIdx, datumFrame, imageFormat, imageType,
 }: UseWorldFrameArgs) {
   const [mode, setMode] = useState<WorldFrameRole | "none">("none");
   const calibrationFailure = useCalibrationFailure();
@@ -75,8 +70,8 @@ export function useWorldFrame({
     setError(null);
     try {
       const data = await postJson("/backend/calibration/detect_datum", {
-        camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame, board,
-        board_params: boardParams(), image_format: imageFormat, image_type: imageType,
+        method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+        image_format: imageFormat, image_type: imageType,
       });
       if (!data.success) setError(data.error || "Board not detected on the datum frame");
       setReady(!!data.success);
@@ -87,7 +82,7 @@ export function useWorldFrame({
     } finally {
       setBusy(false);
     }
-  }, [camera, sourcePathIdx, datumFrame, board, boardParams, imageFormat, imageType, calibrationFailure]);
+  }, [method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, calibrationFailure]);
 
   const startPick = useCallback(async (role: WorldFrameRole) => {
     if (ready) { setMode(role); return; }
@@ -103,7 +98,7 @@ export function useWorldFrame({
       // The datum identity is sent so the backend can refuse a snap against another view's
       // cached detection.
       const data = await postJson("/backend/calibration/snap_fiducial", {
-        camera, click_x: px, click_y: py, source_path_idx: sourcePathIdx, board, datum_frame: datumFrame,
+        method, camera, click_x: px, click_y: py, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       });
       if (data.snapped_x !== undefined) {
         setClicks(prev => ({ ...prev, [role]: [data.snapped_x, data.snapped_y] }));
@@ -116,7 +111,7 @@ export function useWorldFrame({
     } catch (e) {
       setError(calibrationFailure(sourcePathIdx, e));
     }
-  }, [mode, camera, sourcePathIdx, board, datumFrame, calibrationFailure]);
+  }, [mode, method, camera, sourcePathIdx, datumFrame, calibrationFailure]);
 
   const clear = useCallback(() => {
     setClicks({});
@@ -188,80 +183,4 @@ export function getWorldFrameMarkers(wf: WorldFrameState): MarkerPoint[] {
     if (p) out.push({ x: p[0], y: p[1], color: ROLE_STYLE[role].color, label: ROLE_STYLE[role].label });
   });
   return out;
-}
-
-/** Inline controls for the viewer settings bar (and a standalone status line).
- *
- * Picking is disabled until the dots are detected (``wf.ready``). The user picks
- * the origin, which auto-advances to +X then +Y; the origin's world (X, Y) mm can
- * be typed once it is placed. ``getWorldFrameMarkers`` paints the picked points.
- */
-export function WorldFrameControls({ wf, label = "World frame:", showOriginMm = true }: {
-  wf: WorldFrameState;
-  /** Lead-in text, e.g. "Cam 2 frame:" when a tab runs one picker per camera. */
-  label?: string;
-  /** Off for a second camera, whose origin mm is camera 1's. */
-  showOriginMm?: boolean;
-}) {
-  const pickBtn = (role: WorldFrameRole) => {
-    const picked = !!wf.clicks[role];
-    const active = wf.mode === role;
-    return (
-      <Button
-        key={role}
-        type="button"
-        size="sm"
-        variant={active ? "default" : picked ? "secondary" : "outline"}
-        onClick={() => wf.startPick(role)}
-        disabled={wf.busy}
-        className="h-7 px-2 text-xs"
-        style={picked ? { borderColor: ROLE_STYLE[role].color } : undefined}
-      >
-        {wf.busy && active && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-        {picked ? "✓ " : "Set "}{ROLE_STYLE[role].label}
-      </Button>
-    );
-  };
-
-  const any = wf.clicks.origin || wf.clicks.x_axis || wf.clicks.y_axis;
-
-  return (
-    <div className="flex items-center gap-1 flex-wrap">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      {wf.busy && <span className="text-xs text-muted-foreground">detecting…</span>}
-      {!wf.busy && !wf.ready && (
-        <span className="text-xs text-muted-foreground">click Set Origin, then click the dot</span>
-      )}
-      {(Object.keys(ROLE_STYLE) as WorldFrameRole[]).map(pickBtn)}
-      {showOriginMm && wf.clicks.origin && (
-        <span className="flex items-center gap-1">
-          <span className="text-xs text-muted-foreground ml-1">X:</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={wf.originMmX}
-            onChange={e => wf.setOriginMmX(e.target.value)}
-            className="w-12 h-6 text-xs border rounded px-1"
-          />
-          <span className="text-xs text-muted-foreground">Y:</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={wf.originMmY}
-            onChange={e => wf.setOriginMmY(e.target.value)}
-            className="w-12 h-6 text-xs border rounded px-1"
-          />
-          <span className="text-xs text-muted-foreground">mm</span>
-        </span>
-      )}
-      {any && (
-        <Button type="button" size="sm" variant="ghost" onClick={wf.clear} className="h-7 px-2 text-xs">
-          Clear
-        </Button>
-      )}
-      {wf.complete && <span className="text-xs text-green-600">frame set</span>}
-      {showOriginMm && wf.originMmError && <span className="text-xs text-red-600">{wf.originMmError}</span>}
-      {wf.error && <span className="text-xs text-red-600">{wf.error}</span>}
-    </div>
-  );
 }

@@ -20,6 +20,8 @@ import { commitCalibrationPath } from './commitCalibrationPath';
 import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
+import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
+import { type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readViewStatus } from '@/lib/calibrationClicks';
 import {
   RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
   restoreFields, storedFlag, storedText, storedTextList,
@@ -30,7 +32,6 @@ import {
   DetectionsByCamera,
   FrameDetection,
   ModelData,
-  SavedWorldFrame,
   SidecarSettings,
   INTERPOLATORS,
   Interpolator,
@@ -52,46 +53,111 @@ const RESTORE_DEBOUNCE_MS = 400;
 
 export type CameraMode = 'mono' | 'pair';
 
-/**
- * What a board contributes to the shared core. Callbacks are read through a ref, so they may
- * be fresh closures every render; `methods` and `boardParams` are compared by value.
- */
+/** The calibration method a tab's requests name: the Planar tab is mono, the Stereo tab a pair. */
+export type CalibrationMethod = 'planar' | 'stereo';
+
 /** The settings the unmount flush names in its failure toast (the tab's error line is gone by then). */
 const SETTINGS_SETTING = 'Calibration settings';
 const SOURCES_SETTING = 'Calibration sources';
-/** The settings section a board's own fields live under (`BoardAdapter.methods`). */
-const BOARD_SECTION = 'methods';
+/** The settings section a tab's own fields live under (`MethodAdapter.methods`). */
+const METHODS_SECTION = 'methods';
+/** The board block, which a save replaces whole. */
+const BOARD_SECTION = 'board';
 
-export interface BoardAdapter {
-  /** Backend `board` key. */
-  board: 'dotboard' | 'charuco' | 'stepped';
+/**
+ * What a tab contributes to the shared core: its own fields under `methods`. Callbacks are read
+ * through a ref, so they may be fresh closures every render; `methods` is compared by value.
+ */
+export interface MethodAdapter {
   /**
-   * Hydrate the board's own state from a sidecar settings dict. Throws, before setting
-   * anything, when a stored number is not a number (the load then fails and shows why).
+   * Hydrate the tab's own state from a sidecar settings dict. Throws, before setting anything,
+   * when a stored value is not what the schema holds (the load then fails and shows why).
    */
   readSettings: (s: SidecarSettings) => void;
   /** The `methods` blocks this tab persists (backend deep-merges them into the sidecar). */
   methods: Record<string, unknown>;
-  /** Request-level board params: only fields the user set (empty fields are omitted). */
-  boardParams: Record<string, unknown>;
   /** Human names of form fields that differ from a model's stamped `geometry`. */
   geometryDiff: (geometry: Record<string, unknown>) => string[];
 }
 
 export interface CalibrationCoreOptions {
-  adapter: BoardAdapter;
+  adapter: MethodAdapter;
   mode: CameraMode;
   cameraOptions: number[];
-  /** Overlay detections via restore_detections / detect_views (false for stepped). */
-  detections: boolean;
   /** Re-read config.yaml into the page, so `cameraOptions` follows a camera-count write. */
   refetchConfig: () => Promise<void>;
 }
 
+/** A required settings value as the form holds it; the schema refuses a file without it. */
+function required<T>(value: T | undefined, key: string): T {
+  if (value === undefined) throw new Error(`settings.yaml ${key} is missing: the settings file holds no value for it`);
+  return value;
+}
+
+/** A required whole number of the settings file (a camera, a 1-based frame). */
+function wholeOf(value: unknown, key: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not a whole number`);
+  }
+  return value;
+}
+
+/** One view's detection payload (`status`, `reason`, `n_points`) as a status-list row. */
+function readViewState(payload: Record<string, unknown>, camera: number, frame: number, where: string): ViewState {
+  const nPoints = payload.n_points;
+  if (typeof nPoints !== 'number') throw new Error(`${where}: camera ${camera}, view ${frame} has no point count`);
+  return {
+    camera, frame,
+    status: readViewStatus(payload.status, `${where}: camera ${camera}, view ${frame}`),
+    reason: typeof payload.reason === 'string' ? payload.reason : '',
+    nPoints,
+  };
+}
+
+/** One camera's views of a detect or restore reply (`by_camera[cam].frames`): overlay points and statuses. */
+function readCameraViews(byCamera: unknown, camera: number, where: string): {
+  overlay: Record<number, FrameDetection>;
+  views: ViewState[];
+} {
+  const frames = (byCamera as Record<string, { frames?: Record<string, Record<string, unknown>> }> | null)?.[String(camera)]?.frames;
+  if (!frames) throw new Error(`${where}: the reply has no views for camera ${camera}`);
+  const overlay: Record<number, FrameDetection> = {};
+  const views: ViewState[] = [];
+  for (const [f, payload] of Object.entries(frames)) {
+    const frame = Number(f);
+    views.push(readViewState(payload, camera, frame, where));
+    // A view that is not ok carries no points.
+    const points = payload.image_points as [number, number][];
+    if (points.length > 0) {
+      overlay[frame] = { grid_points: points, grid_indices: payload.grid_indices as [number, number][] };
+    }
+  }
+  views.sort((a, b) => a.frame - b.frame);
+  return { overlay, views };
+}
+
+/** A required true/false of the settings file. */
+function flagOf(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not true or false`);
+  return value;
+}
+
+/** A required choice of the settings file. */
+function choiceOf<T extends string>(value: unknown, key: string, choices: readonly T[]): T {
+  const found = choices.find((c) => c === value);
+  if (found === undefined) throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not one of ${choices.join(', ')}`);
+  return found;
+}
+
 /**
- * The shared skeleton of every calibration tab (planar dotboard/ChArUco, stereo
- * dotboard/ChArUco/stepped). A mono tab is the one-camera case of a pair tab, so state that
- * is per camera (validation, detections) is keyed by camera number.
+ * The shared skeleton of the Planar (mono) and Stereo (pair) tabs. A mono tab is the one-camera
+ * case of a pair tab, so state that is per camera (validation, detections) is keyed by camera
+ * number. Every request names the tab's method (`planar` or `stereo`); the board is the
+ * settings file's `board` block, which the core holds and saves whole.
+ *
+ * The form holds no defaults: every field is blank (null) until the source's settings file
+ * loads (`formReady`), and the file holds every field (the backend's schema refuses one that
+ * does not), so hydration sets each one or fails naming it.
  *
  * Owns, for the selected calibration source:
  *   - hydration of the form from the per-source settings sidecar, and the debounced save
@@ -112,34 +178,45 @@ export interface CalibrationCoreOptions {
  * the UI can show (entered value, else what validation found).
  */
 export function useCalibrationCore({
-  adapter, mode, cameraOptions, detections: withDetections, refetchConfig,
+  adapter, mode, cameraOptions, refetchConfig,
 }: CalibrationCoreOptions) {
   const adapterRef = useRef(adapter);
   adapterRef.current = adapter;
+  const method: CalibrationMethod = mode === 'mono' ? 'planar' : 'stereo';
 
-  // ---------- Selection ----------
+  // ---------- Selection (null until the settings file loads) ----------
   const [sourcePathIdx, setSourcePathIdx] = useState(0);
-  const [camera, setCamera] = useState(1);
-  const [cam1, setCam1] = useState(1);
-  const [cam2, setCam2] = useState(2);
-  const [activeCam, setActiveCam] = useState(1);
-  const cameras = useMemo(() => (mode === 'mono' ? [camera] : [cam1, cam2]), [mode, camera, cam1, cam2]);
+  const [camera, setCamera] = useState<number | null>(null);
+  const [cam1, setCam1] = useState<number | null>(null);
+  const [cam2, setCam2] = useState<number | null>(null);
+  const [activeCam, setActiveCam] = useState<number | null>(null);
+  const cameras = useMemo((): number[] => {
+    if (mode === 'mono') return camera == null ? [] : [camera];
+    return cam1 == null || cam2 == null ? [] : [cam1, cam2];
+  }, [mode, camera, cam1, cam2]);
   const camerasKey = cameras.join(',');
 
-  // ---------- Form (hydrated from the sidecar; initial values are placeholders only) ----------
+  // ---------- Form (blank until hydrated from the sidecar) ----------
+  // '' = unset in the file (image format and type may be unset until the user picks them).
   const [imageFormat, setImageFormat] = useState('');
-  const [imageType, setImageType] = useState('standard');
+  const [imageType, setImageType] = useState('');
   // '' = unset: the backend resolves the count (settings, then auto-detect).
   const [numImages, setNumImages] = useState('');
   // Sidecar image.zero_based_indexing: the first FILE is numbered 0 (frames stay 1-based).
-  const [zeroBasedIndexing, setZeroBasedIndexing] = useState(false);
+  const [zeroBasedIndexing, setZeroBasedIndexing] = useState<boolean | null>(null);
   const [calibrationSources, setCalibrationSources] = useState<string[]>([]);
-  const [useCameraSubfolders, setUseCameraSubfolders] = useState(false);
+  const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean | null>(null);
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
   const [dt, setDt] = useState('');
-  const [datumFrame, setDatumFrame] = useState(1);
-  const [interpolator, setInterpolator] = useState<Interpolator>('lanczos');
-  const [pivType, setPivType] = useState<PivType>('instantaneous');
+  const [datumFrame, setDatumFrame] = useState<number | null>(null);
+  const [interpolator, setInterpolator] = useState<Interpolator | null>(null);
+  const [pivType, setPivType] = useState<PivType | null>(null);
+  // The source's board block (null: none chosen yet), shared by the Planar and Stereo tabs.
+  const [board, setBoard] = useState<BoardBlock | null>(null);
+  // fit.fix_k2: pin the r^4 radial term of a pinhole fit of fewer than FEW_VIEW_LIMIT views.
+  const [fixK2, setFixK2] = useState<boolean | null>(null);
+  // Model records a seeded (not yet saved) settings form could not read, one line each.
+  const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
 
   // ---------- Status ----------
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -152,12 +229,17 @@ export function useCalibrationCore({
   const [validating, setValidating] = useState(false);
   const [viewerRefreshKey, setViewerRefreshKey] = useState('');
   const [modelData, setModelData] = useState<ModelData | null>(null);
-  const [loadedWorldFrame, setLoadedWorldFrame] = useState<SavedWorldFrame | null>(null);
-  // Pair mode: the second camera's saved picks (stereo dotboard labels cam2 by them).
-  const [loadedWorldFrame2, setLoadedWorldFrame2] = useState<SavedWorldFrame | null>(null);
+  // The saved model's world frame (null without a model).
+  const [loadedWorldFrame, setLoadedWorldFrame] = useState<WorldFramePayload | null>(null);
+  // The click records stored in the model folder, by camera and view (kept after a model delete).
+  const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
+  // The world X, Y (mm) typed for the origin of a datum without clicks (inputs.mat), or null.
+  const [storedOriginMm, setStoredOriginMm] = useState<Pixel | null>(null);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelLoadError, setModelLoadError] = useState<string | null>(null);
   const [detections, setDetections] = useState<DetectionsByCamera>({});
+  // Each detected view's status (ok, needs clicks, refused) with its reason, by camera then view.
+  const [views, setViews] = useState<ViewState[]>([]);
   const [detectionsStale, setDetectionsStale] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -205,22 +287,25 @@ export function useCalibrationCore({
   const settingsSave = useDebouncedTask(SAVE_DEBOUNCE_MS);
   const sourcesSave = useDebouncedTask(SAVE_DEBOUNCE_MS);
 
-  const boardParamsKey = JSON.stringify(adapter.boardParams);
   const nViews = positiveIntOrNull(numImages);
   const frameCount: number | null = nViews
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
+  const boardKey = JSON.stringify(board);
+  // The flat detection routes serve a dot or ChArUco board; a stepped board has its own routes.
+  const withDetections = board != null && boardBackend(board) !== 'stepped';
 
   // Identity of everything a detection depends on; a response issued under another
   // identity belongs to a different selection and is dropped.
-  const detectContext = `${sourcePathIdx}|${camerasKey}|${boardParamsKey}|${imageFormat}|${imageType}|${zeroBasedIndexing}|${viewerRefreshKey}`;
+  const detectContext = `${sourcePathIdx}|${camerasKey}|${boardKey}|${imageFormat}|${imageType}|${zeroBasedIndexing}|${viewerRefreshKey}`;
   const detectContextRef = useRef(detectContext);
   detectContextRef.current = detectContext;
 
   // ---------- Settings payload (what the sidecar save writes) ----------
+  // Only read once the form is hydrated (the save waits for it), so no field is null then.
   const settingsPayload = useMemo(() => JSON.stringify({
     image: {
-      image_format: imageFormat,
-      image_type: imageType,
+      image_format: imageFormat === '' ? null : imageFormat,
+      image_type: imageType === '' ? null : imageType,
       n_views: nViews,
       zero_based_indexing: zeroBasedIndexing,
       use_camera_subfolders: useCameraSubfolders,
@@ -229,35 +314,56 @@ export function useCalibrationCore({
     rig: mode === 'mono'
       ? { camera, dt: numOrNull(dt), datum_frame: datumFrame, piv_type: pivType }
       : { camera_pair: [cam1, cam2], dt: numOrNull(dt), datum_frame: datumFrame, interpolator, piv_type: pivType },
+    fit: { fix_k2: fixK2 },
+    board,
     methods: adapter.methods,
   }), [imageFormat, imageType, nViews, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, mode, camera,
-      cam1, cam2, dt, datumFrame, interpolator, pivType, adapter.methods]);
+      cam1, cam2, dt, datumFrame, interpolator, pivType, fixK2, board, adapter.methods]);
 
   // ---------- Hydration ----------
   const applySettings = useCallback((s: SidecarSettings) => {
-    const img = s.image || {};
-    const rig = s.rig || {};
-    // Read first: a stored value that is not a number fails the load before any core field
-    // changes. The board hydrates first for the same reason (its reader throws before it sets).
+    // Read every field first: a stored value the form cannot hold fails the load before any
+    // field changes. The tab's own fields hydrate first for the same reason.
+    const img = required(s.image, 'image');
+    const rig = required(s.rig, 'rig');
+    const fit = required(s.fit, 'fit');
     const nViewsText = loadedNumberText(img.n_views, 'image.n_views');
     const dtText = loadedNumberText(rig.dt, 'rig.dt');
+    const format = required(img.image_format, 'image.image_format');
+    const type = required(img.image_type, 'image.image_type');
+    const zeroBased = flagOf(img.zero_based_indexing, 'image.zero_based_indexing');
+    const useSubfolders = flagOf(img.use_camera_subfolders, 'image.use_camera_subfolders');
+    const subfolders = required(img.camera_subfolders, 'image.camera_subfolders');
+    const datum = wholeOf(rig.datum_frame, 'rig.datum_frame');
+    const piv = choiceOf(rig.piv_type, 'rig.piv_type', PIV_TYPES);
+    const loadedBoard = readBoardBlock(required(s.board, 'board'));
+    const k2 = flagOf(fit.fix_k2, 'fit.fix_k2');
+    const mono = mode === 'mono' ? wholeOf(rig.camera, 'rig.camera') : null;
+    const pair = required(rig.camera_pair, 'rig.camera_pair');
+    const interp = mode === 'pair' ? choiceOf(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
+    if (mode === 'pair' && (!Array.isArray(pair) || pair.length !== 2)) {
+      throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(pair)}, not two camera numbers`);
+    }
     adapterRef.current.readSettings(s);
-    setImageFormat(img.image_format ?? '');
-    if (img.image_type) setImageType(img.image_type);
+    setImageFormat(format ?? '');
+    setImageType(type ?? '');
     setNumImages(nViewsText);
-    setZeroBasedIndexing(Boolean(img.zero_based_indexing));
-    setUseCameraSubfolders(Boolean(img.use_camera_subfolders));
-    setCameraSubfolders(Array.isArray(img.camera_subfolders) ? img.camera_subfolders : []);
+    setZeroBasedIndexing(zeroBased);
+    setUseCameraSubfolders(useSubfolders);
+    setCameraSubfolders(subfolders);
     setDt(dtText);
-    if (rig.datum_frame != null) setDatumFrame(Number(rig.datum_frame));
-    if (rig.piv_type === 'instantaneous' || rig.piv_type === 'ensemble') setPivType(rig.piv_type);
-    if (mode === 'pair') {
-      if (rig.interpolator === 'cubic' || rig.interpolator === 'lanczos') setInterpolator(rig.interpolator);
-      if (Array.isArray(rig.camera_pair) && rig.camera_pair.length >= 2) {
-        setCam1(Number(rig.camera_pair[0]));
-        setCam2(Number(rig.camera_pair[1]));
-        setActiveCam(Number(rig.camera_pair[0]));
-      }
+    setDatumFrame(datum);
+    setPivType(piv);
+    setBoard(loadedBoard);
+    setFixK2(k2);
+    if (mode === 'mono') {
+      setCamera(mono);
+    } else {
+      const first = wholeOf(pair[0], 'rig.camera_pair[0]');
+      setCam1(first);
+      setCam2(wholeOf(pair[1], 'rig.camera_pair[1]'));
+      setActiveCam(first);
+      setInterpolator(interp);
     }
   }, [mode]);
 
@@ -276,7 +382,13 @@ export function useCalibrationCore({
         setSettingsError(`Failed to load calibration settings: ${data.error ?? 'no settings in response'}`);
         return null;
       }
+      // A seeded form (no settings.yaml yet) names the model records it could not read.
+      const skipped: unknown = data.exists ? [] : data.skipped_records;
+      if (!Array.isArray(skipped) || !skipped.every((r) => typeof r === 'string')) {
+        throw new Error(`the settings reply's skipped_records is ${JSON.stringify(skipped)}, not a list of lines`);
+      }
       applySettings(data.settings);
+      setSkippedRecords(skipped);
       hydrationGenRef.current += 1;
       setHydrationTick(t => t + 1);
       setSettingsError(null);
@@ -297,16 +409,21 @@ export function useCalibrationCore({
     // Mount and path-edit call sites run before hydration commits, so the just-fetched
     // settings carry the effective source identity past this closure's stale state.
     const img = fromSettings?.image;
-    const effFormat = img?.image_format ?? imageFormat;
-    const effType = img?.image_type ?? imageType;
+    const effFormat = fromSettings ? (img?.image_format ?? '') : imageFormat;
+    const effType = fromSettings ? (img?.image_type ?? '') : imageType;
     const effZeroBased = img?.zero_based_indexing ?? zeroBasedIndexing;
     const effUseSubfolders = img?.use_camera_subfolders ?? useCameraSubfolders;
     const effSubfolders = img?.camera_subfolders ?? cameraSubfolders;
     const effNViews = fromSettings ? (img?.n_views ?? null) : nViews;
-    const pair = fromSettings?.rig?.camera_pair;
-    const cams = mode === 'pair' && Array.isArray(pair) && pair.length >= 2
-      ? [Number(pair[0]), Number(pair[1])]
-      : cameras;
+    const rig = fromSettings?.rig;
+    let cams = cameras;
+    if (rig && mode === 'pair' && Array.isArray(rig.camera_pair)) cams = [rig.camera_pair[0], rig.camera_pair[1]];
+    if (rig && mode === 'mono' && rig.camera != null) cams = [rig.camera];
+    // Nothing to validate until the settings have loaded (a failed load leaves the form blank).
+    if (cams.length === 0 || effZeroBased == null || effUseSubfolders == null) {
+      if (validateSeq.isCurrent(token)) setValidating(false);
+      return;
+    }
     try {
       const results = await Promise.all(cams.map(async cam => {
         try {
@@ -418,36 +535,42 @@ export function useCalibrationCore({
   }, [hydrationTick]);
 
   // ---------- After a refused save: put the sent controls back (`putBackRefusedSave`) ----------
-  // One restorer per field the save sends; the board's own fields go back through its loader.
-  const restoreSent = useCallback((fields: RefusedField[]) => {
-    const isBoardField = (f: RefusedField) => f.path.startsWith(`${BOARD_SECTION}.`);
-    restoreFields(fields.filter((f) => !isBoardField(f)), {
-      'image.image_format': (f) => putBack(setImageFormat, f.sent as string, storedText(f)),
-      // A file holding no image type leaves the choice, as loading it does.
-      'image.image_type': (f) => { if (f.stored != null) putBack(setImageType, f.sent as string, storedText(f)); },
+  // One restorer per field the save sends; the tab's own fields go back through its loader, and
+  // the board block, which a save replaces whole, goes back whole.
+  const restoreSent = useCallback((fields: RefusedField[], stored: Record<string, unknown>, sent: Record<string, unknown>) => {
+    const inSection = (section: string) => (f: RefusedField) => f.path === section || f.path.startsWith(`${section}.`);
+    const isMethodsField = inSection(METHODS_SECTION);
+    const isBoardField = inSection(BOARD_SECTION);
+    restoreFields(fields.filter((f) => !isMethodsField(f) && !isBoardField(f)), {
+      'image.image_format': (f) => putBack(setImageFormat, (f.sent as string | null) ?? '', storedText(f)),
+      'image.image_type': (f) => putBack(setImageType, (f.sent as string | null) ?? '', storedText(f)),
       'image.n_views': (f) => putBackNumberText(setNumImages, f),
-      'image.zero_based_indexing': (f) => putBack(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
-      'image.use_camera_subfolders': (f) => putBack(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
+      'image.zero_based_indexing': (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
+      'image.use_camera_subfolders': (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       'image.camera_subfolders': (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
       'rig.camera': (f) => putBackNumber(setCamera, f),
       'rig.camera_pair': (f) => {
-        const stored = f.stored;
-        if (stored == null) return;
-        if (!Array.isArray(stored) || stored.length !== 2 || !stored.every((c) => typeof c === 'number')) {
-          throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(stored)}, not two camera numbers`);
+        const held = f.stored;
+        if (held == null) return;
+        if (!Array.isArray(held) || held.length !== 2 || !held.every((c) => typeof c === 'number')) {
+          throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(held)}, not two camera numbers`);
         }
         const sent = f.sent as [number, number];
-        putBack(setCam1, sent[0], stored[0]);
-        putBack(setCam2, sent[1], stored[1]);
+        putBack<number | null>(setCam1, sent[0], held[0]);
+        putBack<number | null>(setCam2, sent[1], held[1]);
         // The shown camera follows its slot of the pair.
-        setActiveCam((shown) => (shown === sent[0] ? stored[0] : shown === sent[1] ? stored[1] : shown));
+        setActiveCam((shown) => (shown === sent[0] ? held[0] : shown === sent[1] ? held[1] : shown));
       },
       'rig.dt': (f) => putBackNumberText(setDt, f),
       'rig.datum_frame': (f) => putBackNumber(setDatumFrame, f),
       'rig.interpolator': (f) => putBackChoice(setInterpolator, f, INTERPOLATORS),
       'rig.piv_type': (f) => putBackChoice(setPivType, f, PIV_TYPES),
+      'fit.fix_k2': (f) => putBack<boolean | null>(setFixK2, f.sent as boolean, storedFlag(f)),
     });
-    putBackThroughLoader(fields.filter(isBoardField), BOARD_SECTION, adapterRef.current.methods,
+    if (fields.some(isBoardField)) {
+      putBack(setBoard, readBoardBlock(sent[BOARD_SECTION]), readBoardBlock(stored[BOARD_SECTION]));
+    }
+    putBackThroughLoader(fields.filter(isMethodsField), METHODS_SECTION, adapterRef.current.methods,
       (methods) => adapterRef.current.readSettings({ methods: methods as SidecarSettings['methods'] }));
   }, []);
 
@@ -461,6 +584,11 @@ export function useCalibrationCore({
     const idx = sourcePathIdx;
     const payload = settingsPayload;
     const gen = hydrationGenRef.current;
+    // The board and method settings the file held before this save: the routes read them from the
+    // file (which board detects, which model type loads), so a saved change of either reloads the
+    // model and the detections.
+    const routeSettings = (s: { board?: unknown; methods?: unknown }) => JSON.stringify([s.board, s.methods]);
+    const routeBefore = savedPayloadRef.current === null ? null : routeSettings(JSON.parse(savedPayloadRef.current));
     settingsSave.schedule(async (followUp) => {
       const sent = JSON.parse(payload);
       try {
@@ -481,6 +609,7 @@ export function useCalibrationCore({
           if (adopted !== payload) setCameraSubfolders(prev => (JSON.stringify(prev) === sentSubfolders ? stored : prev));
         }
         clearSaveError(SETTINGS_SETTING);
+        if (gen === hydrationGenRef.current && routeSettings(sent) !== routeBefore) setSourceEpoch(e => e + 1);
         if (followUp) setSettingsError(null);
       } catch (e) {
         // Flushed on unmount the tab is gone, so its error line cannot show: a toast does.
@@ -490,7 +619,8 @@ export function useCalibrationCore({
         }
         // A refused change wrote nothing: the controls it sent go back to what the file holds.
         const putBackProblem = await putBackRefusedSave(e, {
-          sourcePathIdx: idx, sent, isCurrent: () => gen === hydrationGenRef.current, restore: restoreSent,
+          sourcePathIdx: idx, sent, isCurrent: () => gen === hydrationGenRef.current,
+          restore: (fields, stored) => restoreSent(fields, stored, sent),
         });
         // A file refused on disk goes to the panel (a still-refused file repeats the same refusal,
         // which leaves it as it is); this line points there instead of repeating its problems.
@@ -626,22 +756,48 @@ export function useCalibrationCore({
       cameraSubfolders]);
 
   // ---------- Saved model ----------
-  const modelUrl = mode === 'mono'
-    ? `/backend/calibration/model?stereo=0&board=${adapter.board}&camera=${camera}&source_path_idx=${sourcePathIdx}`
-    : `/backend/calibration/model?stereo=1&board=${adapter.board}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`;
+  // No model to ask for until the settings name the cameras and a board is chosen (the route
+  // reads the board from the settings file and refuses a source with none).
+  const modelUrl = cameras.length === 0 || board == null
+    ? null
+    : mode === 'mono'
+      ? `/backend/calibration/model?method=${method}&stereo=0&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
+      : `/backend/calibration/model?method=${method}&stereo=1&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
   const loadModel = useCallback(async (): Promise<ModelData | null> => {
     const idx = sourcePathIdx;
     const token = modelSeq.next();
-    setModelLoading(true);
     setModelLoadError(null);
+    if (modelUrl == null) {
+      setModelData(null);
+      setLoadedWorldFrame(null);
+      setStoredClicks({});
+      setStoredOriginMm(null);
+      setModelLoading(false);
+      return null;
+    }
+    setModelLoading(true);
     try {
       const data = await fetchJson(modelUrl);
       if (!modelSeq.isCurrent(token)) return null;
-      // No model yet is the normal first-use state. The sidecar may still hold world-frame
-      // picks (inputs.mat) so a deleted model can be re-solved without re-clicking.
+      // A model that is there but refused (made by an older PIVTOOLs, unreadable) answers its
+      // reason: shown, never read as "no model yet".
+      if (typeof data.error === 'string') {
+        setModelData(null);
+        setLoadedWorldFrame(null);
+        setStoredClicks({});
+        setStoredOriginMm(null);
+        setModelLoadError(`The saved model cannot be used: ${data.error}`);
+        return null;
+      }
+      // No model yet is the normal first-use state. The model folder may still hold the
+      // clicks (inputs.mat), so a deleted model can be re-solved without clicking again.
+      if (!data.clicks || typeof data.clicks !== 'object') {
+        throw new Error('the model reply carries no clicks');
+      }
+      setStoredClicks(data.clicks as StoredClicks);
+      setStoredOriginMm((data.origin_mm ?? null) as Pixel | null);
       setModelData(data.exists ? data : null);
-      setLoadedWorldFrame(data?.world_frame ?? null);
-      setLoadedWorldFrame2(mode === 'pair' ? (data?.world_frame2 ?? null) : null);
+      setLoadedWorldFrame(data.exists ? (data.world_frame as WorldFramePayload) : null);
       return data.exists ? data : null;
     } catch (e) {
       if (!modelSeq.isCurrent(token)) return null;
@@ -651,7 +807,7 @@ export function useCalibrationCore({
     } finally {
       if (modelSeq.isCurrent(token)) setModelLoading(false);
     }
-  }, [modelSeq, modelUrl, mode, sourcePathIdx, calibrationFailure]);
+  }, [modelSeq, modelUrl, sourcePathIdx, calibrationFailure]);
 
   // Read at response time, so a generate that resolves after a selection change reloads the
   // model of the CURRENT selection, never the URL captured when the generate started.
@@ -682,6 +838,7 @@ export function useCalibrationCore({
     if (!configLoaded) return;
     setModelData(null);
     setDetections({});
+    setViews([]);
     setDetectionsStale(null);
     setBackendViewCount(null);
     detectionsSeq.invalidate();
@@ -692,26 +849,32 @@ export function useCalibrationCore({
 
   // ---------- Stored detections ----------
   const detectionBody = useCallback(() => ({
-    ...(mode === 'mono' ? { camera } : { stereo: true, camera_pair: [cam1, cam2] }),
-    source_path_idx: sourcePathIdx, board: adapterRef.current.board,
-    board_params: JSON.parse(boardParamsKey), image_format: imageFormat, image_type: imageType,
+    method,
+    ...(mode === 'mono' ? { camera: cameras[0] } : { stereo: true, camera_pair: cameras }),
+    source_path_idx: sourcePathIdx, image_format: imageFormat, image_type: imageType,
     frame_total: nViews,
-  }), [mode, camera, cam1, cam2, sourcePathIdx, boardParamsKey, imageFormat, imageType, nViews]);
+  }), [method, mode, cameras, sourcePathIdx, imageFormat, imageType, nViews]);
 
-  const framesFrom = (byCamera: any, cam: number): Record<number, FrameDetection> => {
-    const out: Record<number, FrameDetection> = {};
-    for (const [f, v] of Object.entries((byCamera?.[String(cam)]?.frames ?? {}) as Record<string, any>)) {
-      out[Number(f)] = { grid_points: v.image_points, grid_indices: v.grid_indices };
+  /** Put one detect or restore reply's views of every camera into the overlay and the status list. */
+  const takeViews = useCallback((byCamera: unknown, where: string) => {
+    const overlay: DetectionsByCamera = {};
+    const statuses: ViewState[] = [];
+    for (const cam of cameras) {
+      const read = readCameraViews(byCamera, cam, where);
+      overlay[cam] = read.overlay;
+      statuses.push(...read.views);
     }
-    return out;
-  };
+    setDetections(overlay);
+    setViews(statuses);
+  }, [cameras]);
 
   /**
    * Read the detections already stored in inputs.mat. The backend returns them only while
-   * their det_key matches the current geometry, format and view count; stale points are never
+   * their det_key matches the current board, format and view count; stale points are never
    * drawn because Generate would refuse to reuse them.
    */
   const restoreDetections = useCallback(async () => {
+    if (cameras.length === 0 || board == null) return;
     const token = detectionsSeq.next();
     const body = detectionBody();
     try {
@@ -719,15 +882,14 @@ export function useCalibrationCore({
       if (!detectionsSeq.isCurrent(token)) return;
       if (data.exists) setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
       if (data.exists && data.fresh) {
-        const next: DetectionsByCamera = {};
-        for (const cam of cameras) next[cam] = framesFrom(data.by_camera, cam);
-        setDetections(next);
+        takeViews(data.by_camera, 'restore_detections');
         setDetectionsStale(null);
         return;
       }
       setDetections({});
+      setViews([]);
       setDetectionsStale(data.exists && !data.fresh
-        ? `Saved detections were made with different settings${data.stored?.n_views ? ` (${data.stored.n_views} views)` : ''}. Detect again to refresh them.`
+        ? `Saved detections were made with different settings (${data.stale_reason}). Detect again to refresh them.`
         : null);
       // Nothing to restore because the view count could not be resolved (e.g. unequal
       // per-camera counts): say why rather than show a silently blank overlay.
@@ -736,51 +898,57 @@ export function useCalibrationCore({
       if (!detectionsSeq.isCurrent(token)) return;
       // A non-2xx here is a real fault (e.g. an unreadable inputs.mat), not "nothing saved".
       setDetections({});
+      setViews([]);
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [detectionsSeq, detectionBody, cameras, calibrationFailure]);
+  }, [cameras, board, detectionsSeq, detectionBody, takeViews, calibrationFailure]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the
-  // debounced save, since the backend resolves the source by index.
+  // debounced save, since the backend resolves the source by index. sourceEpoch re-reads after
+  // a board change has been saved.
   useEffect(() => {
     if (!configLoaded || !withDetections) return;
     setDetections({});
+    setViews([]);
     setDetectError(null);
     const t = setTimeout(() => { void restoreDetections(); }, RESTORE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [configLoaded, withDetections, restoreDetections, viewerRefreshKey]);
+  }, [configLoaded, withDetections, restoreDetections, viewerRefreshKey, sourceEpoch]);
 
   /** Detect the board on one frame of one camera and merge it into the overlay. */
   const detectFrame = useCallback(async (frame: number, cam: number) => {
     const context = detectContextRef.current;
     try {
       const data = await postJson('/backend/calibration/detect_frame', {
-        camera: cam, source_path_idx: sourcePathIdx, frame, board: adapterRef.current.board,
-        board_params: JSON.parse(boardParamsKey), image_format: imageFormat, image_type: imageType,
+        method, camera: cam, source_path_idx: sourcePathIdx, frame, image_format: imageFormat, image_type: imageType,
       });
       if (detectContextRef.current !== context) return;
-      if (data.success) {
-        setDetections(prev => ({
-          ...prev,
-          [cam]: { ...(prev[cam] ?? {}), [frame]: { grid_points: data.image_points, grid_indices: data.grid_indices } },
-        }));
-        setDetectError(null);
-      } else {
-        setDetectError(data.error || `No board detected on Cam${cam} frame ${frame}`);
+      if (!data.success) {
+        setDetectError(data.error || `No board detected on camera ${cam}, view ${frame}`);
+        return;
       }
+      const view = readViewState(data, cam, frame, 'detect_frame');
+      setDetections(prev => ({
+        ...prev,
+        [cam]: { ...(prev[cam] ?? {}), [frame]: { grid_points: data.image_points, grid_indices: data.grid_indices } },
+      }));
+      setViews(prev => [...prev.filter(v => v.camera !== cam || v.frame !== frame), view]
+        .sort((a, b) => a.camera - b.camera || a.frame - b.frame));
+      setDetectError(null);
     } catch (e) {
       if (detectContextRef.current !== context) return;
-      setDetectError(`Detection failed on Cam${cam} frame ${frame}: ${calibrationFailure(sourcePathIdx, e)}`);
+      setDetectError(`Detection failed on camera ${cam}, view ${frame}: ${calibrationFailure(sourcePathIdx, e)}`);
     }
-  }, [sourcePathIdx, boardParamsKey, imageFormat, imageType, calibrationFailure]);
+  }, [method, sourcePathIdx, imageFormat, imageType, calibrationFailure]);
 
   /** Detect every view of every camera in one round-trip; replaces the overlay. */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
     setDetecting(true);
     setDetections({});
+    setViews([]);
     const body = detectionBody();
     try {
       const data = await postJson('/backend/calibration/detect_views', body);
@@ -790,14 +958,12 @@ export function useCalibrationCore({
         return;
       }
       setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
-      const next: DetectionsByCamera = {};
+      takeViews(data.by_camera, 'detect_views');
+      setDetectionsStale(null);
       const errs: string[] = [];
       for (const cam of cameras) {
-        next[cam] = framesFrom(data.by_camera, cam);
-        if (data.by_camera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on Cam${cam}`);
+        if (data.by_camera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
       }
-      setDetections(next);
-      setDetectionsStale(null);
       // The backend persists these for Generate; say so when it could not.
       if (!data.persisted) errs.push(`Detected, but not saved for Generate: ${data.persist_skipped}`);
       setDetectError(errs.length ? errs.join('; ') : null);
@@ -807,7 +973,7 @@ export function useCalibrationCore({
     } finally {
       if (detectionsSeq.isCurrent(token)) setDetecting(false);
     }
-  }, [detectionsSeq, detectionBody, cameras, calibrationFailure]);
+  }, [detectionsSeq, detectionBody, takeViews, cameras, calibrationFailure]);
 
   /** Record the view count a generate response resolved (`frame_total` + its source). */
   const noteViewCount = useCallback((data: { frame_total: number; frame_total_source: string }) => {
@@ -841,11 +1007,11 @@ export function useCalibrationCore({
   // ---------- Camera selection invariants ----------
   useEffect(() => {
     if (mode !== 'mono') return;
-    if (cameraOptions.length > 0 && !cameraOptions.includes(camera)) setCamera(cameraOptions[0]);
+    if (camera != null && cameraOptions.length > 0 && !cameraOptions.includes(camera)) setCamera(cameraOptions[0]);
   }, [mode, cameraOptions, camera]);
 
   useEffect(() => {
-    if (mode !== 'pair' || cameraOptions.length < 2) return;
+    if (mode !== 'pair' || cameraOptions.length < 2 || cam1 == null || cam2 == null) return;
     if (!cameraOptions.includes(cam1)) setCam1(cameraOptions[0]);
     if (!cameraOptions.includes(cam2)) setCam2(cameraOptions[1]);
     if (cam1 === cam2) {
@@ -855,7 +1021,7 @@ export function useCalibrationCore({
   }, [mode, cameraOptions, cam1, cam2]);
 
   useEffect(() => {
-    if (mode === 'pair' && activeCam !== cam1 && activeCam !== cam2) setActiveCam(cam1);
+    if (mode === 'pair' && cam1 != null && activeCam !== cam1 && activeCam !== cam2) setActiveCam(cam1);
   }, [mode, activeCam, cam1, cam2]);
 
   // ---------- Source path box: the selected source's entry of calibration_sources ----------
@@ -937,20 +1103,20 @@ export function useCalibrationCore({
   const changedSinceGenerate = useMemo((): string[] => {
     const geo = modelData?.geometry;
     if (!geo || typeof geo !== 'object') return [];
-    const diff = adapterRef.current.geometryDiff(geo);
+    const diff = [...boardGeometryDiff(board, geo), ...adapterRef.current.geometryDiff(geo)];
     if (geo.datum_frame != null && Number(geo.datum_frame) !== datumFrame) diff.push('datum frame');
     if (modelData?.n_views != null && nViews != null && Number(modelData.n_views) !== nViews) diff.push('number of images');
     return diff;
-    // adapter.methods carries the board fields geometryDiff reads.
-  }, [modelData, datumFrame, nViews, adapter.methods]);
+    // adapter.methods carries the tab fields geometryDiff reads.
+  }, [modelData, board, datumFrame, nViews, adapter.methods]);
 
   // ---------- Apply (persistent job) ----------
   const jobs = useCalibrationJobs();
   const applyFamily: CalibrationJobFamily = useMemo(() => ({
-    board: mode === 'mono' ? adapter.board : `stereo_${adapter.board}`,
+    method,
     sourcePathIdx,
-    cameras: mode === 'mono' ? [] : [cam1, cam2],
-  }), [mode, adapter.board, sourcePathIdx, cam1, cam2]);
+    cameras: mode === 'mono' ? [] : cameras,
+  }), [method, mode, sourcePathIdx, cameras]);
   const applyJobs = jobs.jobsFor(applyFamily);
 
   /**
@@ -961,38 +1127,41 @@ export function useCalibrationCore({
     const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      stereo: mode === 'pair', board: adapter.board, source_path_idx: sourcePathIdx,
-      ...(mode === 'pair' ? { camera_pair: [cam1, cam2], interpolator } : {}),
+      method, stereo: mode === 'pair', source_path_idx: sourcePathIdx,
+      ...(mode === 'pair' ? { camera_pair: cameras, interpolator } : {}),
       type_name: typeName,
       // Empty dt is omitted: apply falls back to the model-stamped dt.
       ...(dtVal != null ? { dt: dtVal } : {}),
       active_paths: sorted,
     });
-  }, [jobs, applyFamily, mode, adapter.board, sourcePathIdx, cam1, cam2, interpolator, dt]);
+  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt]);
 
   const cancelApply = useCallback(
     (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
 
   return {
     // selection
-    sourcePathIdx, setSourcePathIdx, camera, setCamera, cam1, setCam1, cam2, setCam2,
+    method, sourcePathIdx, setSourcePathIdx, camera, setCamera, cam1, setCam1, cam2, setCam2,
     activeCam, setActiveCam, cameras, cameraOptions,
-    // form
+    // form (blank until formReady)
+    formReady: hydrationTick > 0,
     imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
     zeroBasedIndexing, setZeroBasedIndexing,
     calibrationSources, setSourcePath, pickSourcePath, leaveSourcePath, sourceLine, applyDetectedCameras,
     useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
     dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
-    nViews, frameCount, autoViewCountText: autoViewCountText(autoViewCount), noteViewCount,
+    board, setBoard, fixK2, setFixK2, skippedRecords,
+    nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteViewCount,
     // status
     configLoaded, sourceEpoch,
     loadError: sourcesError ?? settingsError ?? modelLoadError,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
-    modelData, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, loadedWorldFrame2, modelLoading, loadModel, changedSinceGenerate,
-    detections, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
-    restoreDetections, detectFrame, detectAllViews,
+    modelData, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
+    modelLoading, loadModel, changedSinceGenerate,
+    detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    withDetections, restoreDetections, detectFrame, detectAllViews,
     // apply
     applyJobs, applyRunning: applyJobs.some(j => isApplyJobActive(j.status)),
     startApply, cancelApply,

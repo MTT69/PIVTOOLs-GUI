@@ -20,8 +20,8 @@ function qs(o: Record<string, unknown>): string {
  * renders each one. Shared by every calibration tab so a fit is always verified by its
  * figure, not just a reported RMS.
  *
- * `query` is the model locator (mono: {board, camera, source_path_idx}; stereo adds
- * {stereo:1, camera_pair}). `trigger` should be the model object itself — a new reference
+ * `query` is the model locator (planar: {method, camera, source_path_idx}; stereo:
+ * {method, stereo:1, camera_pair, source_path_idx}). `trigger` should be the model object itself — a new reference
  * (on generate or restore) re-fetches the list and busts the image cache, so a fresh
  * calibration's overwritten figures are shown rather than the browser's stale copies.
  */

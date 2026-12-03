@@ -87,15 +87,15 @@ export function putBackNumberText(set: Dispatch<SetStateAction<string>>, field: 
  * {@link putBack} for a choice. A file holding no value for it leaves the control as it is (as
  * loading the file does); a value outside `choices` throws.
  */
-export function putBackChoice<T extends string>(
-  set: Dispatch<SetStateAction<T>>, field: RefusedField, choices: readonly T[],
+export function putBackChoice<T extends string, S extends T | null = T>(
+  set: Dispatch<SetStateAction<S>>, field: RefusedField, choices: readonly T[],
 ): void {
   if (field.stored == null) return;
   const stored = choices.find((c) => c === field.stored);
   if (stored === undefined) {
     throw new Error(`settings.yaml ${field.path} is ${JSON.stringify(field.stored)}, not one of ${choices.join(', ')}`);
   }
-  putBack(set, field.sent as T, stored);
+  putBack<S>(set, field.sent as S, stored as S);
 }
 
 /** A text setting the file holds: blank when it holds none. Throws on any other type. */
@@ -111,12 +111,12 @@ export function storedText(field: Pick<RefusedField, 'path' | 'stored'>): string
  * {@link putBack} for a whole number (a camera, a frame). A file holding no value for it leaves the
  * control as it is; a value that is not a number throws.
  */
-export function putBackNumber(set: Dispatch<SetStateAction<number>>, field: RefusedField): void {
+export function putBackNumber<S extends number | null = number>(set: Dispatch<SetStateAction<S>>, field: RefusedField): void {
   if (field.stored == null) return;
   if (typeof field.stored !== 'number') {
     throw new Error(`settings.yaml ${field.path} is ${JSON.stringify(field.stored)}, not a number`);
   }
-  putBack(set, field.sent as number, field.stored);
+  putBack<S>(set, field.sent as S, field.stored as S);
 }
 
 /** A list of texts the file holds (camera subfolders): empty when it holds none. Throws on any other shape. */

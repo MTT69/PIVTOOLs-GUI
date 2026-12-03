@@ -5,6 +5,9 @@ import { useWorldFrame, WorldFrameState } from "@/components/setup/WorldFrameSet
 import { fetchJson, postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 
+/** The joint solve is the Planar tab's multi-camera route; every joint request names that method. */
+const PLANAR_METHOD = "planar";
+
 /**
  * Dotboard global-grid spec builder for the joint multi-camera flow (S2·C2).
  *
@@ -189,9 +192,9 @@ function parseCameraExtends(raw: unknown): Record<number, [number, number]> {
 }
 
 interface UseJointGridSpecArgs {
+  /** The rig's cameras; the first holds the datum (the world frame is clicked there). */
   cameras: number[];
   sourcePathIdx: number;
-  dotSpacingMm: number | null;
   imageFormat: string;
   imageType: string;
   /** Client-side snap of a click to the nearest detected dot in (camera, view); null if none. */
@@ -201,9 +204,9 @@ interface UseJointGridSpecArgs {
 }
 
 export interface JointGridSpecState {
+  /** The rig's first camera: the joint solve's datum is always there. */
   datumCamera: number;
   datumView: number;
-  setDatumCamera: (cam: number) => void;
   setDatumView: (view: number) => void;
   wf: WorldFrameState;
   anchors: Anchor[];
@@ -251,7 +254,6 @@ export interface JointGridSpecState {
 export function useJointGridSpec({
   cameras,
   sourcePathIdx,
-  dotSpacingMm,
   imageFormat,
   imageType,
   snapTo,
@@ -264,7 +266,7 @@ export function useJointGridSpec({
   const ggRef = useRef<Record<string, unknown> | null>(null);
   // State starts at defaults and adopts any persisted spec via the restore effects below, so the
   // flow is correct whether the sidecar is empty or its load resolves async.
-  const [datumCamera, setDatumCameraRaw] = useState<number>(cameras[0] ?? 1);
+  const datumCamera = cameras[0];
   const [datumView, setDatumViewRaw] = useState<number>(0);
   const [anchors, setAnchors] = useState<Anchor[]>([]);
   // Per-camera extend hints {camera: [dx, dy]} — set only when a thin-overlap bridge is mirror-
@@ -281,23 +283,11 @@ export function useJointGridSpec({
   const guideRef = useRef<{ actions: GuideAction[]; index: number } | null>(null);
   useEffect(() => { guideRef.current = guide; }, [guide]);
 
-  // Keep the datum camera valid as the configured set changes.
-  useEffect(() => {
-    if (cameras.length > 0 && !cameras.includes(datumCamera)) setDatumCameraRaw(cameras[0]);
-  }, [cameras, datumCamera]);
-
-  // null (a blank spacing box) or 0 is unset: omit it so the backend falls to the
-  // sidecar value or raises the actionable geometry error.
-  const boardParams = useCallback(
-    () => (dotSpacingMm ? { dot_spacing_mm: dotSpacingMm } : {}),
-    [dotSpacingMm],
-  );
   const wf = useWorldFrame({
-    board: "dotboard",
+    method: PLANAR_METHOD,
     camera: datumCamera,
     sourcePathIdx,
     datumFrame: datumView + 1, // useWorldFrame + detect_datum are 1-based; spec datum_view is 0-based
-    boardParams,
     imageFormat,
     imageType,
   });
@@ -314,7 +304,7 @@ export function useJointGridSpec({
     (async () => {
       try {
         const json = await fetchJson(
-          `/backend/calibration/joint/inputs?board=dotboard&source_path_idx=${sourcePathIdx}`,
+          `/backend/calibration/joint/inputs?method=${PLANAR_METHOD}&source_path_idx=${sourcePathIdx}`,
         );
         const coords = (json?.coords as Record<string, unknown>) ?? null;
         if (!cancelled) {
@@ -341,7 +331,7 @@ export function useJointGridSpec({
       ggRef.current = merged;
       try {
         await postJson("/backend/calibration/joint/inputs/save", {
-          board: "dotboard",
+          method: PLANAR_METHOD,
           source_path_idx: sourcePathIdx,
           global_grid: merged,
         });
@@ -365,12 +355,21 @@ export function useJointGridSpec({
     const dc = gg.datum_clicks as Partial<DatumClicks> | undefined;
     const hasAnchors = Array.isArray(gg.anchors) && gg.anchors.length > 0;
     if (!dc?.origin && !hasAnchors) return; // nothing persisted yet
-    if (typeof gg.datum_camera === "number") setDatumCameraRaw(gg.datum_camera);
+    if (typeof gg.datum_camera === "number" && gg.datum_camera !== datumCamera) {
+      // The datum is always the rig's first camera; a spec clicked on another cannot be reused.
+      setInputsError(
+        `The saved global coordinates have their datum on camera ${gg.datum_camera}, not camera ${datumCamera}, `
+        + "the rig's first: set the global coordinates again.",
+      );
+      specRestoredRef.current = true;
+      clicksRestoredRef.current = true;
+      return;
+    }
     if (typeof gg.datum_view === "number") setDatumViewRaw(gg.datum_view);
     setAnchors(parseAnchors(gg.anchors));
     setCameraExtends(parseCameraExtends(gg.camera_extends));
     specRestoredRef.current = true;
-  }, [gg]);
+  }, [gg, datumCamera]);
 
   // Phase 2: restore the datum clicks, but only once datumCamera/datumView match the persisted
   // datum — by then useWorldFrame has already reset for that frame and will not reset again.
@@ -420,13 +419,6 @@ export function useJointGridSpec({
       onSpecChange();
     },
     [wf, persist, onSpecChange],
-  );
-  const setDatumCamera = useCallback(
-    (cam: number) => {
-      setDatumCameraRaw(cam);
-      resetSpec({ datum_camera: cam });
-    },
-    [resetSpec],
   );
   const setDatumView = useCallback(
     (view: number) => {
@@ -796,7 +788,6 @@ export function useJointGridSpec({
   return {
     datumCamera,
     datumView,
-    setDatumCamera,
     setDatumView,
     wf,
     anchors,

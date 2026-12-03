@@ -7,8 +7,8 @@
  * tab switch while the backend job kept running. This provider sits above the tabs (beside
  * `PivJobProvider` in `app/page.tsx`) and owns every calibration apply job:
  *
- *   - one job per *slot* (board + calibration source + cameras + target datasets), keyed by
- *     {@link slotKey}. Slots sharing board, source and cameras form a *family* (one tab's apply
+ *   - one job per *slot* (method + calibration source + cameras + target datasets), keyed by
+ *     {@link slotKey}. Slots sharing method, source and cameras form a *family* (one tab's apply
  *     action): applying to dataset b while dataset a runs is a different slot, so both run;
  *   - polled here, so progress continues while the tab is hidden;
  *   - persisted to localStorage, so a page reload resumes polling (same pattern and 24 h
@@ -35,11 +35,11 @@ import {
 const STALE_JOB_HOURS = 24;
 const STORAGE_KEY = "pivtools_calibration_jobs";
 
-/** Which model a job applies: the board's model for one calibration source and camera set. */
+/** Which model a job applies: one calibration method's model (planar, stereo, scale_factor) for one source and camera set. */
 export interface CalibrationJobFamily {
-  board: string;
+  method: string;
   sourcePathIdx: number;
-  /** Stereo pair, or empty for a mono apply (the backend applies every camera of the board). */
+  /** Stereo pair, or empty for a mono apply (the backend applies every camera of the method). */
   cameras?: number[];
 }
 
@@ -84,9 +84,9 @@ interface CalibrationJobContextType {
 
 const CalibrationJobContext = createContext<CalibrationJobContextType | null>(null);
 
-/** Stable identity of a family: board, source index and the (ordered as given) cameras. */
+/** Stable identity of a family: method, source index and the (ordered as given) cameras. */
 function familyKey(family: CalibrationJobFamily): string {
-  return `${family.board}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
+  return `${family.method}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
 }
 
 /** Stable identity of a slot: its family key, then the target datasets. */

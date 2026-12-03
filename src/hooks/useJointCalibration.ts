@@ -152,6 +152,8 @@ export interface JointCameraParams {
 
 export interface JointModel {
   exists: boolean;
+  /** With `exists: false`: a saved model is there but refused (older PIVTOOLs, unreadable), and why. */
+  error?: string;
   model_type?: "pinhole" | "polynomial";
   board?: string;
   cameras?: number[];
@@ -326,4 +328,67 @@ export function useJointCalibration() {
     loadModel,
     clearResolve,
   };
+}
+
+/** The joint solve is the Planar tab's multi-camera route; its requests name that method. */
+const JOINT_METHOD = "planar";
+
+/**
+ * The world X, Y (mm) of a joint ChArUco solve's origin, ChArUco corner 0, stored with the joint
+ * inputs: read from `GET /calibration/joint/inputs` (`origin_mm`, [X, Y] or null for (0, 0)) and
+ * written by `POST /calibration/joint/inputs/save`. A dot board's origin is the datum clicks'
+ * origin_mm instead (useJointGridSpec).
+ */
+export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
+  const calibrationFailure = useCalibrationFailure();
+  const [stored, setStored] = useState<[number, number] | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    setLoaded(false);
+    (async () => {
+      try {
+        const data = await fetchJson<{ origin_mm?: unknown }>(
+          `${BASE}/joint/inputs?method=${JOINT_METHOD}&source_path_idx=${sourcePathIdx}`,
+        );
+        if (!live) return;
+        const o = data.origin_mm;
+        if (o === undefined) throw new Error("the joint inputs reply carries no origin_mm");
+        if (o !== null && !(Array.isArray(o) && o.length === 2 && o.every((v) => typeof v === "number"))) {
+          throw new Error(`the joint inputs reply's origin_mm is ${JSON.stringify(o)}, not [X, Y] or null`);
+        }
+        setStored(o as [number, number] | null);
+        setLoaded(true);
+        setError(null);
+      } catch (e) {
+        if (live) setError(`The ChArUco origin could not be read: ${calibrationFailure(sourcePathIdx, e)}`);
+      }
+    })();
+    return () => { live = false; };
+  }, [enabled, sourcePathIdx, calibrationFailure]);
+
+  /** Store `originMm` ([X, Y] mm, or null for (0, 0)); resolves whether it was stored. */
+  const save = useCallback(async (originMm: [number, number] | null): Promise<boolean> => {
+    setSaving(true);
+    setError(null);
+    try {
+      const data = await postJson(`${BASE}/joint/inputs/save`, {
+        method: JOINT_METHOD, source_path_idx: sourcePathIdx, origin_mm: originMm,
+      });
+      if (!data.success) throw new Error(data.error || "the joint inputs save gave no reason");
+      setStored(originMm);
+      return true;
+    } catch (e) {
+      setError(`The ChArUco origin was not saved: ${calibrationFailure(sourcePathIdx, e)}`);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [sourcePathIdx, calibrationFailure]);
+
+  return { stored, loaded, error, saving, save };
 }

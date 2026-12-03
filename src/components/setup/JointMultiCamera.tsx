@@ -17,14 +17,21 @@ import {
   JointPoseDiversity,
   OrientationCandidate,
   type JointRequest,
+  useJointCharucoOrigin,
 } from "@/hooks/useJointCalibration";
+import { Input } from "@/components/ui/input";
+import { ANY_NUMBER, parseNumberPair } from "@/lib/numberField";
 import { useJointGridSpec, GuideAction, GuideStatus, MIN_LINK_PAIRS } from "@/hooks/useJointGridSpec";
 import { getWorldFrameMarkers } from "@/components/setup/WorldFrameSetup";
 import { ApplyDatasetButtons, ApplyJobsStatus } from "@/components/setup/ApplyToDatasets";
 import { CalibrationFamilyJob } from "@/contexts/CalibrationJobContext";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
 
+/** The joint solve is the Planar tab's multi-camera route; every joint request names that method. */
+const PLANAR_METHOD = "planar";
+
 interface JointMultiCameraProps {
+  /** The detector of the settings file's board: which flow (clicked grid or corner ids) to show. */
   board: "charuco" | "dotboard";
   cameraOptions: number[];
   sourcePathIdx: number;
@@ -32,7 +39,11 @@ interface JointMultiCameraProps {
   numImages: number | null;
   imageFormat: string;
   imageType: string;
-  modelType: "pinhole" | "polynomial";
+  /**
+   * Changes when a saved settings change alters what the routes read (the board, the model type):
+   * the saved joint model and the resolved grid are re-read.
+   */
+  settingsEpoch: number;
   validationValid: boolean;
   // The parent tab's frame-cache key namespace. This component used to build its
   // own ad-hoc `joint-...` string, so it never hit an entry the parent's warmup
@@ -44,9 +55,6 @@ interface JointMultiCameraProps {
   // Inter-frame dt (seconds) from the page's Δt field. Generate stamps it into the model
   // record; null (unset) is omitted so the backend falls to the saved rig.dt or fails loudly.
   dt?: number | null;
-  // Dotboard-only: the global grid needs a clicked datum + per-view anchors, persisted to the
-  // sidecar inputs.mat by useJointGridSpec. ChArUco needs none of this (corner ids give the grid).
-  dotSpacingMm?: number | null;
   // Apply-to-vectors, threaded down from the parent tab's calibration hook (shared with the
   // single-camera button). Applies each camera's joint 2D model to its PIV vectors — planar, not
   // 3C. Optional so the component is inert if a parent does not wire it.
@@ -145,12 +153,11 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   numImages,
   imageFormat,
   imageType,
-  modelType,
+  settingsEpoch,
   validationValid,
   viewerRefreshKey,
   datumFrame,
   dt = null,
-  dotSpacingMm = null,
   calibrateVectors,
   applyJobs = [],
   isVectorCalibrating,
@@ -225,7 +232,6 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   const grid = useJointGridSpec({
     cameras,
     sourcePathIdx,
-    dotSpacingMm,
     imageFormat,
     imageType,
     snapTo,
@@ -259,46 +265,44 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
     // viewerRefreshKey: rebuilt by every validate with the source PATH folded in, so an
     // in-place path edit at the same index (which changes nothing else here) drops the
     // previous folder's grid instead of drawing it over the new folder's images.
-  }, [board, sourcePathIdx, numImages, imageFormat, imageType, dotSpacingMm, camerasKey, viewerRefreshKey, clearResolve]);
+  }, [board, sourcePathIdx, numImages, imageFormat, imageType, settingsEpoch, camerasKey, viewerRefreshKey, clearResolve]);
 
-  // Load any saved joint model for display (and refresh after a generate completes).
+  // Load any saved joint model for display (and refresh after a generate completes). The backend
+  // reads the board and the model type from the settings file; settingsEpoch re-reads after a
+  // saved change of either.
   const modelQuery = useMemo(
-    () => ({ board, source_path_idx: sourcePathIdx, model_type: modelType, cameras: camerasKey }),
-    [board, sourcePathIdx, modelType, camerasKey],
+    () => ({ method: PLANAR_METHOD, source_path_idx: sourcePathIdx, cameras: camerasKey }),
+    [sourcePathIdx, camerasKey],
   );
   useEffect(() => {
     loadModel(modelQuery);
-  }, [loadModel, modelQuery]);
+  }, [loadModel, modelQuery, settingsEpoch]);
 
   const requestBody = useCallback((): JointRequest => {
     const base: JointRequest = {
-      board,
+      method: PLANAR_METHOD,
       source_path_idx: sourcePathIdx,
       cameras,
       n_views: numImages,
       image_format: imageFormat,
       image_type: imageType,
-      model_type: modelType,
       // Generate stamps dt into the model record; unset is omitted so the
       // backend falls to the saved rig.dt or fails loudly (never a default).
       ...(dt != null ? { dt } : {}),
-      // Live geometry wins over the debounce-lagged sidecar save (0 = unset, omit — the
-      // backend then reads the sidecar or raises the actionable geometry error).
-      ...(isDotboard && dotSpacingMm ? { board_params: { dot_spacing_mm: dotSpacingMm } } : {}),
     };
     if (isDotboard) {
       base.global_grid = grid.specBlock;
       base.datum_camera = grid.datumCamera;
       base.datum_view = grid.datumView;
     } else {
-      // ChArUco: corner ids build the grid (no spec), but the solve still anchors on a datum view.
-      // Honour the page's "Datum Frame" field as that view (it was otherwise silently ignored).
+      // ChArUco: corner ids build the grid (no spec), but the solve still anchors on a datum view:
+      // the page's "Datum Frame" on the rig's first camera.
       base.datum_camera = cameras[0];
       base.datum_view = charucoDatumView;
     }
     return base;
-  }, [board, sourcePathIdx, cameras, numImages, imageFormat, imageType, modelType, dt, isDotboard,
-      dotSpacingMm, charucoDatumView, grid.specBlock, grid.datumCamera, grid.datumView]);
+  }, [sourcePathIdx, cameras, numImages, imageFormat, imageType, dt, isDotboard,
+      charucoDatumView, grid.specBlock, grid.datumCamera, grid.datumView]);
 
   // Automatic viewer probe — cache reads only, never a fresh detect. Detected-before sources
   // load their dots/grid into the viewer on open (memory or inputs.mat sidecar hit); a source
@@ -723,6 +727,12 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               {error}
             </div>
           )}
+          {model && !model.exists && model.error && (
+            <div role="alert" className="text-sm text-red-600 flex items-center gap-1">
+              <AlertTriangle className="h-4 w-4" />
+              The saved joint model cannot be used: {model.error}
+            </div>
+          )}
           {isDotboard && grid.inputsError && (
             <div className="text-sm text-red-600 flex items-center gap-1">
               <AlertTriangle className="h-4 w-4" />
@@ -795,6 +805,8 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               </AlertDescription>
             </Alert>
           )}
+
+          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} />}
 
           {/* ChArUco datum guard — the anchor view must have detected, else the solve has nothing
               to anchor on. Clear message instead of a bare run_joint ValueError. */}
@@ -949,9 +961,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
                   )
                 ) : (
                   <div className="flex items-center gap-3 flex-wrap">
-                    {/* Same detect+resolve as Preview — the recovery path when the viewer was
-                        opened before the board geometry was typed in (the resolve clears any
-                        stale geometry error on entry). */}
+                    {/* Same detect+resolve as Preview. */}
                     <Button
                       variant="outline"
                       size="sm"
@@ -962,11 +972,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
                       {isDotboard ? "Detect Dots" : "Detect Markers"}
                     </Button>
                     {/* Detection never auto-runs — these hints walk the two prerequisites. */}
-                    {isDotboard && !dotSpacingMm ? (
-                      <span className="text-xs text-amber-700 font-medium">
-                        Enter the dot spacing (mm) above to detect the board
-                      </span>
-                    ) : isDotboard && !resolveData ? (
+                    {isDotboard && !resolveData ? (
                       <span className="text-xs text-muted-foreground">
                         Press <strong>Detect Dots</strong> to detect the board
                       </span>
@@ -1061,7 +1067,6 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
         <JointModelResults
           model={model}
           cameraOptions={cameraOptions}
-          board={board}
           sourcePathIdx={sourcePathIdx}
         />
       )}
@@ -1321,9 +1326,8 @@ function isPinholeParams(
 const JointModelResults: React.FC<{
   model: JointModel;
   cameraOptions: number[];
-  board: "charuco" | "dotboard";
   sourcePathIdx: number;
-}> = ({ model, cameraOptions, board, sourcePathIdx }) => {
+}> = ({ model, cameraOptions, sourcePathIdx }) => {
   const cams = (model.cameras && model.cameras.length ? model.cameras : cameraOptions)
     .slice()
     .sort((a, b) => a - b);
@@ -1522,11 +1526,59 @@ const JointModelResults: React.FC<{
             reprojection, the cameras-relative-to-board scene, and the dewarp agreement).
             Returns null when none exist (e.g. polynomial joint, which writes no figures). */}
         <CalibrationFigureGallery
-          query={{ joint: 1, board, source_path_idx: sourcePathIdx }}
+          query={{ joint: 1, method: PLANAR_METHOD, source_path_idx: sourcePathIdx }}
           trigger={model}
         />
       </CardContent>
     </Card>
+  );
+};
+
+/**
+ * The world X, Y (mm) of a joint ChArUco solve's origin (corner 0), stored with the joint inputs
+ * and read by the next solve. Both boxes blank store (0, 0).
+ */
+const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx }) => {
+  const origin = useJointCharucoOrigin(sourcePathIdx, true);
+  const [x, setX] = useState("");
+  const [y, setY] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    setX(origin.stored ? String(origin.stored[0]) : "");
+    setY(origin.stored ? String(origin.stored[1]) : "");
+  }, [origin.stored]);
+
+  const save = () => {
+    if (x.trim() === "" && y.trim() === "") {
+      setProblem(null);
+      void origin.save(null);
+      return;
+    }
+    const pair = parseNumberPair(x, y, ANY_NUMBER);
+    if (!pair.ok) {
+      setProblem([pair.errors.x && `Origin X: ${pair.errors.x}`, pair.errors.y && `Origin Y: ${pair.errors.y}`].filter(Boolean).join("; "));
+      return;
+    }
+    setProblem(null);
+    void origin.save(pair.value);
+  };
+
+  return (
+    <div className="space-y-1">
+      <div className="text-sm font-medium">Origin (mm), at ChArUco corner 0</div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <Input className="w-28" aria-label="Origin X (mm)" placeholder="X" value={x} disabled={!origin.loaded}
+          onChange={(e) => setX(e.target.value)} />
+        <Input className="w-28" aria-label="Origin Y (mm)" placeholder="Y" value={y} disabled={!origin.loaded}
+          onChange={(e) => setY(e.target.value)} />
+        <Button size="sm" variant="outline" disabled={!origin.loaded || origin.saving} onClick={save}>
+          {origin.saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}Save origin
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">Blank is (0, 0). The next joint solve uses the saved origin.</p>
+      {problem && <p role="alert" className="text-xs text-red-700">{problem}</p>}
+      {origin.error && <p role="alert" className="text-xs text-red-700">{origin.error}</p>}
+    </div>
   );
 };
 
