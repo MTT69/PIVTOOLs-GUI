@@ -203,8 +203,6 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
             {core.loadedWorldFrame ? (
               <FramePanel
                 frame={core.loadedWorldFrame}
-                camera={camera}
-                datumFrame={datumFrame}
                 sourcePathIdx={core.sourcePathIdx}
                 refreshKey={core.viewerRefreshKey}
               />

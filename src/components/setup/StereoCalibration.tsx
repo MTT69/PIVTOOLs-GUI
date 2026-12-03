@@ -435,7 +435,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
               <section className="space-y-2 border-t pt-4">
                 <h3 className="text-sm font-semibold">Frame</h3>
                 {core.loadedWorldFrame ? (
-                  <FramePanel frame={core.loadedWorldFrame} camera={cam1} datumFrame={datumFrame}
+                  <FramePanel frame={core.loadedWorldFrame}
                     sourcePathIdx={sourcePathIdx} refreshKey={core.viewerRefreshKey} />
                 ) : (
                   <p className="text-sm">

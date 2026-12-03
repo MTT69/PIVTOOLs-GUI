@@ -156,6 +156,10 @@ export interface WorldFramePayload {
   arrows_note: string;
   /** World X, Y (mm) of the origin. */
   origin_mm: Pixel;
+  /** The view (1-based) the frame was set on, as the record stamped it. */
+  datum_frame: number;
+  /** The camera whose datum view holds the frame, as the record stamped it. */
+  datum_camera: number;
 }
 
 /** Whether `v` is an [X, Y] pair of finite numbers. */
@@ -179,6 +183,12 @@ export function readWorldFrame(value: unknown, where: string): WorldFramePayload
     throw new Error(`${where}.arrows_note is ${JSON.stringify(w.arrows_note)}, not a sentence`);
   }
   if (!isPixel(w.origin_mm)) throw new Error(`${where}.origin_mm is ${JSON.stringify(w.origin_mm)}, not [X, Y]`);
+  for (const key of ['datum_frame', 'datum_camera'] as const) {
+    const v = w[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
+      throw new Error(`${where}.${key} is ${JSON.stringify(v)}, not a 1-based number: the record does not say where its frame was set`);
+    }
+  }
   return {
     mode: w.mode,
     origin: readPixelOrNull(w.origin, `${where}.origin`),
@@ -186,6 +196,8 @@ export function readWorldFrame(value: unknown, where: string): WorldFramePayload
     y_axis: readPixelOrNull(w.y_axis, `${where}.y_axis`),
     arrows_note: w.arrows_note,
     origin_mm: w.origin_mm,
+    datum_frame: w.datum_frame as number,
+    datum_camera: w.datum_camera as number,
   };
 }
 
