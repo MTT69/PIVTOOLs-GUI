@@ -22,7 +22,8 @@ import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
-  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored, readViewStatus,
+  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored, readPixelOrNull,
+  readViewStatus, readWorldFrame,
 } from '@/lib/calibrationClicks';
 import {
   RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
@@ -106,13 +107,23 @@ function readViewState(payload: Record<string, unknown>, camera: number, frame: 
   };
 }
 
-/** One camera's views of a detect or restore reply (`by_camera[cam].frames`): overlay points and statuses. */
+/**
+ * One camera's views of a detect or restore reply (`by_camera[cam]`): overlay points, statuses,
+ * and `n_fit_views`, the views a generate from these detections fits (the few-view k2 rule's count).
+ */
 function readCameraViews(byCamera: unknown, camera: number, where: string): {
   overlay: Record<number, FrameDetection>;
   views: ViewState[];
+  nFitViews: number;
 } {
-  const frames = (byCamera as Record<string, { frames?: Record<string, Record<string, unknown>> }> | null)?.[String(camera)]?.frames;
+  const entry = (byCamera as Record<string, { frames?: Record<string, Record<string, unknown>>; n_fit_views?: unknown }> | null)
+    ?.[String(camera)];
+  const frames = entry?.frames;
   if (!frames) throw new Error(`${where}: the reply has no views for camera ${camera}`);
+  const nFitViews = entry.n_fit_views;
+  if (typeof nFitViews !== 'number' || !Number.isInteger(nFitViews)) {
+    throw new Error(`${where}: camera ${camera}'s n_fit_views is ${JSON.stringify(nFitViews)}, not a count`);
+  }
   const overlay: Record<number, FrameDetection> = {};
   const views: ViewState[] = [];
   for (const [f, payload] of Object.entries(frames)) {
@@ -125,7 +136,24 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
     }
   }
   views.sort((a, b) => a.frame - b.frame);
-  return { overlay, views };
+  return { overlay, views, nFitViews };
+}
+
+/** A reply's `detection_stamp`: the stamp of the stored detection set, or null when none is stored. */
+function readDetectionStamp(value: unknown, where: string): string | null {
+  if (value === null || typeof value === 'string') return value;
+  throw new Error(`${where}: detection_stamp is ${JSON.stringify(value)}, not a stamp or null`);
+}
+
+/** A reply's resolved view count (`frame_total`, `frame_total_source`). */
+function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount {
+  if (typeof data.frame_total !== 'number' || !Number.isInteger(data.frame_total)) {
+    throw new Error(`${where}: frame_total is ${JSON.stringify(data.frame_total)}, not a view count`);
+  }
+  if (typeof data.frame_total_source !== 'string') {
+    throw new Error(`${where}: frame_total_source is ${JSON.stringify(data.frame_total_source)}, not a source`);
+  }
+  return { n: data.frame_total, source: data.frame_total_source };
 }
 
 /**
@@ -199,6 +227,9 @@ export function useCalibrationCore({
 
   // ---------- Status ----------
   const [configLoaded, setConfigLoaded] = useState(false);
+  // True while the form holds the selected source's settings: false before the first load and
+  // after a load that failed, so the form (another source's values) is not shown or validated.
+  const [formReady, setFormReady] = useState(false);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
@@ -220,6 +251,15 @@ export function useCalibrationCore({
   // Each detected view's status (ok, needs clicks, refused) with its reason, by camera then view.
   const [views, setViews] = useState<ViewState[]>([]);
   const [detectionsStale, setDetectionsStale] = useState<string | null>(null);
+  // The stamp of the detection set the stored clicks belong to (detect_views, restore_detections,
+  // generate_model and clicks/save answer it); null while none is stored. A click save echoes it.
+  const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
+  // Per camera, the views a generate from the stored detections fits (`n_fit_views`); null until
+  // a detect or restore reports them.
+  const [fitViewCounts, setFitViewCounts] = useState<Record<number, number> | null>(null);
+  // Why the stored detections are not the ones the clicks were made on, so a detect is the remedy
+  // (a click save answered `stale`); null otherwise.
+  const [redetect, setRedetect] = useState<string | null>(null);
   // Why the last detection did not use the stored clicks (`clicks_ignored`), or null.
   const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -353,6 +393,8 @@ export function useCalibrationCore({
       const data = await fetchJson(`/backend/calibration/settings?source_path_idx=${idx}`);
       if (!settingsSeq.isCurrent(token)) return null;
       if (!data.settings) {
+        setFormReady(false);
+        setValidation(null);
         setSettingsError(`Failed to load calibration settings: ${data.error ?? 'no settings in response'}`);
         return null;
       }
@@ -368,9 +410,12 @@ export function useCalibrationCore({
       setSettingsError(null);
       noteSettingsAnswer(idx, null);
       settingsReadyRef.current = true;
+      setFormReady(true);
       return data.settings as SidecarSettings;
     } catch (e) {
       if (!settingsSeq.isCurrent(token)) return null;
+      setFormReady(false);
+      setValidation(null);
       setSettingsError(`Failed to load calibration settings: ${calibrationFailure(idx, e)}`);
       return null;
     }
@@ -459,6 +504,14 @@ export function useCalibrationCore({
       mode, cameras, sourcePathIdx, calibrationSources, cameraOptions, calibrationFailure]);
   const validateRef = useRef(validateImages);
   validateRef.current = validateImages;
+  /**
+   * Validate against settings just loaded. A load that failed (or was superseded) gives null and
+   * validates nothing: the form then holds another source's values, which must not be validated
+   * as this source's.
+   */
+  const validateLoaded = useCallback((s: SidecarSettings | null) => {
+    if (s) void validateRef.current(s);
+  }, []);
 
   // ---------- Mount: source list, first source's settings, validation ----------
   useEffect(() => {
@@ -477,7 +530,7 @@ export function useCalibrationCore({
       loadedSourcePathRef.current = sources[0] ?? '';
       configLoadedRef.current = true;
       setConfigLoaded(true);
-      void validateRef.current(s);
+      validateLoaded(s);
     };
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -489,8 +542,7 @@ export function useCalibrationCore({
     settingsSave.flush();
     loadedSourcePathRef.current = calibrationSources[sourcePathIdx] ?? '';
     void (async () => {
-      const s = await loadSettings(sourcePathIdx);
-      void validateRef.current(s);
+      validateLoaded(await loadSettings(sourcePathIdx));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourcePathIdx]);
@@ -625,10 +677,9 @@ export function useCalibrationCore({
   const retrySettings = useCallback(() => {
     const idx = sourcePathIdx;
     void retrySource(settingsSave.flush, async () => {
-      const s = await rehydrateSource(idx, calibrationSources[idx] ?? '');
-      void validateRef.current(s);
+      validateLoaded(await rehydrateSource(idx, calibrationSources[idx] ?? ''));
     });
-  }, [sourcePathIdx, calibrationSources, settingsSave, rehydrateSource]);
+  }, [sourcePathIdx, calibrationSources, settingsSave, rehydrateSource, validateLoaded]);
   useShowSettingsRefusal(sourcePathIdx, retrySettings);
 
   /**
@@ -666,9 +717,9 @@ export function useCalibrationCore({
       clearSaveError(SOURCES_SETTING);
       if (!followUp) return;
       setSourcesError(null);
-      if (loadedSourcePathRef.current !== loadedBefore) void validateRef.current(s);
+      if (loadedSourcePathRef.current !== loadedBefore) validateLoaded(s);
     });
-  }, [calibrationSources, sourcePathIdx, sourcesSave, saveSources, applySettled]);
+  }, [calibrationSources, sourcePathIdx, sourcesSave, saveSources, applySettled, validateLoaded]);
 
   // ---------- Applied suggestion: rehydrate from the server, then re-validate ----------
   const reloadSource = useCallback(async (sources: string[]) => {
@@ -683,8 +734,8 @@ export function useCalibrationCore({
   // refetchConfig would use the old `cameras` closure.
   useEffect(() => {
     if (revalidateTick === 0) return;
-    void validateRef.current(revalidateSettingsRef.current);
-  }, [revalidateTick]);
+    validateLoaded(revalidateSettingsRef.current);
+  }, [revalidateTick, validateLoaded]);
 
   // `applyingRef` closes before the flush: the flush runs the pending saves directly (not through
   // the effects), so they still land, while any change the flush or the apply causes cannot
@@ -735,8 +786,8 @@ export function useCalibrationCore({
   const modelUrl = cameras.length === 0 || board == null
     ? null
     : mode === 'mono'
-      ? `/backend/calibration/model?method=${method}&stereo=0&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
-      : `/backend/calibration/model?method=${method}&stereo=1&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
+      ? `/backend/calibration/model?method=${method}&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
+      : `/backend/calibration/model?method=${method}&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
   const loadModel = useCallback(async (): Promise<ModelData | null> => {
     const idx = sourcePathIdx;
     const token = modelSeq.next();
@@ -765,17 +816,24 @@ export function useCalibrationCore({
       }
       // No model yet is the normal first-use state. The model folder may still hold the
       // clicks (inputs.mat), so a deleted model can be re-solved without clicking again.
+      if (typeof data.exists !== 'boolean') {
+        throw new Error(`the model reply's exists is ${JSON.stringify(data.exists)}, not true or false`);
+      }
       if (!data.clicks || typeof data.clicks !== 'object') {
         throw new Error('the model reply carries no clicks');
       }
+      if (!('origin_mm' in data)) throw new Error('the model reply carries no origin_mm');
+      const originMm = readPixelOrNull(data.origin_mm, "the model reply's origin_mm");
+      const worldFrame = data.exists ? readWorldFrame(data.world_frame, "the model reply's world_frame") : null;
       setStoredClicks(data.clicks as StoredClicks);
-      setStoredOriginMm((data.origin_mm ?? null) as Pixel | null);
+      setStoredOriginMm(originMm);
       setModelData(data.exists ? data : null);
-      setLoadedWorldFrame(data.exists ? (data.world_frame as WorldFramePayload) : null);
+      setLoadedWorldFrame(worldFrame);
       return data.exists ? data : null;
     } catch (e) {
       if (!modelSeq.isCurrent(token)) return null;
       setModelData(null);
+      setLoadedWorldFrame(null);
       setModelLoadError(`Failed to load model: ${calibrationFailure(idx, e)}`);
       return null;
     } finally {
@@ -814,6 +872,9 @@ export function useCalibrationCore({
     setDetections({});
     setViews([]);
     setDetectionsStale(null);
+    setDetectionStamp(null);
+    setFitViewCounts(null);
+    setRedetect(null);
     setClicksIgnored(null);
     setBackendViewCount(null);
     detectionsSeq.invalidate();
@@ -823,25 +884,49 @@ export function useCalibrationCore({
   }, [configLoaded, sourceEpoch]);
 
   // ---------- Stored detections ----------
+  /**
+   * The cameras a flat route acts on, as its body names them: the camera (mono) or the pair. The
+   * method says which (the backend derives stereo from it and refuses a stereo flag beside it).
+   */
+  const cameraBody = useMemo(
+    (): { camera: number } | { camera_pair: number[] } => (mode === 'mono' ? { camera: cameras[0] } : { camera_pair: cameras }),
+    [mode, cameras]);
+
   const detectionBody = useCallback(() => ({
-    method,
-    ...(mode === 'mono' ? { camera: cameras[0] } : { stereo: true, camera_pair: cameras }),
+    method, ...cameraBody,
     source_path_idx: sourcePathIdx, image_format: imageFormat, image_type: imageType,
     frame_total: nViews,
-  }), [method, mode, cameras, sourcePathIdx, imageFormat, imageType, nViews]);
+  }), [method, cameraBody, sourcePathIdx, imageFormat, imageType, nViews]);
 
-  /** Put one detect or restore reply's views of every camera into the overlay and the status list. */
-  const takeViews = useCallback((byCamera: unknown, where: string) => {
+  /**
+   * Put one detect or restore reply into the overlay, the status list, the fitted-view counts and
+   * the detection stamp. Everything is read before anything is set, so a broken reply sets nothing.
+   */
+  const takeViews = useCallback((data: Record<string, unknown>, where: string) => {
     const overlay: DetectionsByCamera = {};
     const statuses: ViewState[] = [];
+    const counts: Record<number, number> = {};
     for (const cam of cameras) {
-      const read = readCameraViews(byCamera, cam, where);
+      const read = readCameraViews(data.by_camera, cam, where);
       overlay[cam] = read.overlay;
       statuses.push(...read.views);
+      counts[cam] = read.nFitViews;
     }
+    const stamp = readDetectionStamp(data.detection_stamp, where);
     setDetections(overlay);
     setViews(statuses);
+    setFitViewCounts(counts);
+    setDetectionStamp(stamp);
+    setRedetect(null);
   }, [cameras]);
+
+  /** Drop the shown detections and what belongs to them (stamp, counts). */
+  const clearDetections = useCallback(() => {
+    setDetections({});
+    setViews([]);
+    setFitViewCounts(null);
+    setDetectionStamp(null);
+  }, []);
 
   /**
    * Read the detections already stored in inputs.mat. The backend returns them only while
@@ -855,14 +940,13 @@ export function useCalibrationCore({
     try {
       const data = await postJson('/backend/calibration/restore_detections', body);
       if (!detectionsSeq.isCurrent(token)) return;
-      if (data.exists) setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
+      if (data.exists) setBackendViewCount(readFrameTotal(data, 'restore_detections'));
       if (data.exists && data.fresh) {
-        takeViews(data.by_camera, 'restore_detections');
+        takeViews(data, 'restore_detections');
         setDetectionsStale(null);
         return;
       }
-      setDetections({});
-      setViews([]);
+      clearDetections();
       setDetectionsStale(data.exists && !data.fresh
         ? `Saved detections were made with different settings (${data.stale_reason}). Detect again to refresh them.`
         : null);
@@ -872,12 +956,11 @@ export function useCalibrationCore({
     } catch (e) {
       if (!detectionsSeq.isCurrent(token)) return;
       // A non-2xx here is a real fault (e.g. an unreadable inputs.mat), not "nothing saved".
-      setDetections({});
-      setViews([]);
+      clearDetections();
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [cameras, board, detectionsSeq, detectionBody, takeViews, calibrationFailure]);
+  }, [cameras, board, detectionsSeq, detectionBody, takeViews, clearDetections, calibrationFailure]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the
@@ -885,39 +968,55 @@ export function useCalibrationCore({
   // a board change has been saved.
   useEffect(() => {
     if (!configLoaded || !withDetections) return;
-    setDetections({});
-    setViews([]);
+    clearDetections();
     setClicksIgnored(null);
     setDetectError(null);
     const t = setTimeout(() => { void restoreDetections(); }, RESTORE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [configLoaded, withDetections, restoreDetections, viewerRefreshKey, sourceEpoch]);
+  }, [configLoaded, withDetections, restoreDetections, clearDetections, viewerRefreshKey, sourceEpoch]);
 
   /** Detect every view of every camera in one round-trip; replaces the overlay. */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
     setDetecting(true);
-    setDetections({});
-    setViews([]);
+    clearDetections();
+    setRedetect(null);
     setClicksIgnored(null);
     const body = detectionBody();
     try {
       const data = await postJson('/backend/calibration/detect_views', body);
       if (!detectionsSeq.isCurrent(token)) return;
+      if (typeof data.success !== 'boolean') {
+        throw new Error(`the detect reply's success is ${JSON.stringify(data.success)}, not true or false`);
+      }
       if (!data.success) {
-        setDetectError(data.error || 'Detection failed');
+        if (typeof data.error !== 'string') {
+          throw new Error(`the detect reply failed with error ${JSON.stringify(data.error)}, not a reason`);
+        }
+        setDetectError(`Detection failed: ${data.error}`);
         return;
       }
-      setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
-      takeViews(data.by_camera, 'detect_views');
-      setClicksIgnored(readClicksIgnored(data.clicks_ignored, 'detect_views'));
+      if (typeof data.persisted !== 'boolean') {
+        throw new Error(`the detect reply's persisted is ${JSON.stringify(data.persisted)}, not true or false`);
+      }
+      const viewCount = readFrameTotal(data, 'detect_views');
+      const ignored = readClicksIgnored(data.clicks_ignored, 'detect_views');
+      takeViews(data, 'detect_views');
+      setBackendViewCount(viewCount);
+      setClicksIgnored(ignored);
       setDetectionsStale(null);
       const errs: string[] = [];
       for (const cam of cameras) {
         if (data.by_camera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
       }
-      // The backend persists these for Generate; say so when it could not.
-      if (!data.persisted) errs.push(`Detected, but not saved for Generate: ${data.persist_skipped}`);
+      // The backend persists these for Generate; say so when it could not. Clicks cannot be
+      // saved over them either (they carry no stamp): the stored set is another one.
+      if (!data.persisted) {
+        if (typeof data.persist_skipped !== 'string') {
+          throw new Error(`the detect reply was not persisted and says ${JSON.stringify(data.persist_skipped)}, not why`);
+        }
+        errs.push(`Detected, but not saved for Generate or clicks: ${data.persist_skipped}`);
+      }
       setDetectError(errs.length ? errs.join('; ') : null);
     } catch (e) {
       if (!detectionsSeq.isCurrent(token)) return;
@@ -925,11 +1024,27 @@ export function useCalibrationCore({
     } finally {
       if (detectionsSeq.isCurrent(token)) setDetecting(false);
     }
-  }, [detectionsSeq, detectionBody, takeViews, cameras, calibrationFailure]);
+  }, [detectionsSeq, detectionBody, takeViews, clearDetections, cameras, calibrationFailure]);
 
-  /** Record the view count a generate response resolved (`frame_total` + its source). */
-  const noteViewCount = useCallback((data: { frame_total: number; frame_total_source: string }) => {
-    setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
+  /**
+   * Record what a generate reply resolved: the view count (`frame_total` + its source) and the
+   * stamp of the detections it stored, which the next click save echoes.
+   */
+  const noteGenerateReply = useCallback((data: Record<string, unknown>) => {
+    const viewCount = readFrameTotal(data, 'generate_model');
+    const stamp = readDetectionStamp(data.detection_stamp, 'generate_model');
+    setBackendViewCount(viewCount);
+    setDetectionStamp(stamp);
+    // The generate detected and stored a new set: clicks are made on it from here.
+    setRedetect(null);
+  }, []);
+
+  /**
+   * Take the stamp a click save answered, only over the stamp the save was sent with: a detect
+   * or restore that answered meanwhile holds the newer set.
+   */
+  const noteSavedStamp = useCallback((sent: string | null, answered: string | null) => {
+    setDetectionStamp((held) => (held === sent ? answered : held));
   }, []);
 
   /**
@@ -1079,7 +1194,7 @@ export function useCalibrationCore({
     const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      method, stereo: mode === 'pair', source_path_idx: sourcePathIdx,
+      method, source_path_idx: sourcePathIdx,
       ...(mode === 'pair' ? { camera_pair: cameras, interpolator } : {}),
       type_name: typeName,
       // Empty dt is omitted: apply falls back to the model-stamped dt.
@@ -1094,9 +1209,9 @@ export function useCalibrationCore({
   return {
     // selection
     method, sourcePathIdx, setSourcePathIdx, camera, setCamera, cam1, setCam1, cam2, setCam2,
-    activeCam, setActiveCam, cameras, cameraOptions,
+    activeCam, setActiveCam, cameras, cameraOptions, cameraBody,
     // form (blank until formReady)
-    formReady: hydrationTick > 0,
+    formReady,
     imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
     zeroBasedIndexing, setZeroBasedIndexing,
     calibrationSources, setSourcePath, pickSourcePath, leaveSourcePath, sourceLine, applyDetectedCameras,
@@ -1104,15 +1219,17 @@ export function useCalibrationCore({
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
     dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
     board, setBoard, fixK2, setFixK2, skippedRecords,
-    nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteViewCount,
+    nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteGenerateReply,
     // status
     configLoaded, sourceEpoch,
-    loadError: sourcesError ?? settingsError ?? modelLoadError,
+    // Every load that failed, each its own sentence: one never hides another.
+    loadError: [sourcesError, settingsError, modelLoadError].filter(Boolean).join(' ') || null,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
     modelData, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
     modelLoading, loadModel, changedSinceGenerate,
     detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,
     withDetections, restoreDetections, detectAllViews,

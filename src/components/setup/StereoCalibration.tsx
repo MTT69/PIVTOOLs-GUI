@@ -465,12 +465,14 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <Switch id="stereo-fix-k2" checked={core.fixK2} onCheckedChange={core.setFixK2} />
-                      <Label htmlFor="stereo-fix-k2" className="text-sm">Fix radial k2 = 0 (fewer than 3 views)</Label>
+                      <Label htmlFor="stereo-fix-k2" className="text-sm">
+                        Fix radial k2 = 0 (a camera fits fewer than {s.fewViewLimit} views)
+                      </Label>
                     </div>
                     <p className="text-xs text-muted-foreground ml-10">
                       {core.fixK2
-                        ? "k2 is held at 0: one or two views of a plane cannot constrain the r⁴ radial term, and a free k2 corrupts the focal length and the stereo angle."
-                        : "k2 is fitted: do this only if you trust one or two views to pin the r⁴ radial term."}
+                        ? `k2 is held at 0 in a camera fitting fewer than ${s.fewViewLimit} views: so few views of a plane cannot constrain the r⁴ radial term, and a free k2 corrupts the focal length and the stereo angle.`
+                        : `k2 is fitted: do this only if you trust fewer than ${s.fewViewLimit} views to pin the r⁴ radial term.`}
                     </p>
                   </div>
                 )}
@@ -556,7 +558,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
       </Card>
 
       {model && cam1 != null && cam2 != null && (
-        <StereoModelCard model={model} query={{ method: STEREO_METHOD, stereo: 1, camera_pair: `${cam1},${cam2}`, source_path_idx: sourcePathIdx }} />
+        <StereoModelCard model={model} query={{ method: STEREO_METHOD, camera_pair: `${cam1},${cam2}`, source_path_idx: sourcePathIdx }} />
       )}
 
       {cam1 != null && cam2 != null && (

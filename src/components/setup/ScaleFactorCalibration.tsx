@@ -824,7 +824,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      method: SCALE_FACTOR_METHOD, stereo: false, source_path_idx: sourcePathIdx,
+      method: SCALE_FACTOR_METHOD, source_path_idx: sourcePathIdx,
       type_name: vectorTypeName,
       // Empty dt is omitted: apply falls back to the model-stamped dt.
       ...(dtVal !== null ? { dt: dtVal } : {}),

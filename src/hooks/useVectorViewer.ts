@@ -1594,13 +1594,11 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       fetchCoordAt(botRight.xPercent, botRight.yPercent),
     ]);
     if (!cTop || !cBot) return;
-    // x always increases left->right: xlim = [min, max].
+    // The window chooses what is shown, never which way an axis runs: the backend's plot sets
+    // each window in the data's own order (plot_maker `_in_data_order`), so either order of
+    // the two limits draws the same picture. x is stored low-high, y by the box's screen edge.
     setXlimMin(fmtLimit(Math.min(cTop.x, cBot.x)));
     setXlimMax(fmtLimit(Math.max(cTop.x, cBot.x)));
-    // y: assign by SCREEN edge to preserve the axis orientation. The backend applies
-    // set_ylim((ylim_min, ylim_max)) => (bottom, top), so the top-of-box data-y goes to
-    // ylim_max and the bottom-of-box data-y to ylim_min. For y-up (calibrated) this is a
-    // normal min<max range; for an inverted (pixel) axis it yields max<min, keeping it flipped.
     // Fetched coords are raw mm; the Y inputs live in y+ space when wall units are active.
     const toDispY = wallUnitsActive ? yPlusFromMm : (v: number) => v;
     setYlimMax(fmtLimit(toDispY(cTop.y)));

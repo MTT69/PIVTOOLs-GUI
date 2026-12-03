@@ -157,3 +157,51 @@ export interface WorldFramePayload {
   /** World X, Y (mm) of the origin. */
   origin_mm: Pixel;
 }
+
+/** Whether `v` is an [X, Y] pair of finite numbers. */
+function isPixel(v: unknown): v is Pixel {
+  return Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
+}
+
+/** A reply's [X, Y] pair or null; anything else is a broken reply and throws naming `where`. */
+export function readPixelOrNull(value: unknown, where: string): Pixel | null {
+  if (value === null) return null;
+  if (isPixel(value)) return value;
+  throw new Error(`${where} is ${JSON.stringify(value)}, not [X, Y] or null`);
+}
+
+/** A model reply's `world_frame`, checked field by field; anything else throws naming the field. */
+export function readWorldFrame(value: unknown, where: string): WorldFramePayload {
+  const w = value as Record<string, unknown> | null;
+  if (!w || typeof w !== 'object') throw new Error(`${where} is ${JSON.stringify(value)}, not a world frame`);
+  if (typeof w.mode !== 'string') throw new Error(`${where}.mode is ${JSON.stringify(w.mode)}, not a frame source`);
+  if (typeof w.arrows_note !== 'string') {
+    throw new Error(`${where}.arrows_note is ${JSON.stringify(w.arrows_note)}, not a sentence`);
+  }
+  if (!isPixel(w.origin_mm)) throw new Error(`${where}.origin_mm is ${JSON.stringify(w.origin_mm)}, not [X, Y]`);
+  return {
+    mode: w.mode,
+    origin: readPixelOrNull(w.origin, `${where}.origin`),
+    x_axis: readPixelOrNull(w.x_axis, `${where}.x_axis`),
+    y_axis: readPixelOrNull(w.y_axis, `${where}.y_axis`),
+    arrows_note: w.arrows_note,
+    origin_mm: w.origin_mm,
+  };
+}
+
+/**
+ * A stepped reply's `n_fit_views` (`{"<camera>": count}`): per camera, the poses a fit of the
+ * sequence fits, the count the few-view k2 rule reads. Every camera must have one.
+ */
+export function readFitViewCounts(value: unknown, cameras: readonly number[], where: string): Record<number, number> {
+  const raw = value as Record<string, unknown> | null | undefined;
+  const out: Record<number, number> = {};
+  for (const cam of cameras) {
+    const n = raw?.[String(cam)];
+    if (typeof n !== 'number' || !Number.isInteger(n)) {
+      throw new Error(`${where}: camera ${cam}'s n_fit_views is ${JSON.stringify(n)}, not a count`);
+    }
+    out[cam] = n;
+  }
+  return out;
+}
