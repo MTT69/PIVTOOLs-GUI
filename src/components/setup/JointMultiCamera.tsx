@@ -17,7 +17,10 @@ import {
   JointPoseDiversity,
   OrientationCandidate,
   type JointRequest,
+  useJointCharucoOrigin,
 } from "@/hooks/useJointCalibration";
+import { Input } from "@/components/ui/input";
+import { ANY_NUMBER, parseNumberPair } from "@/lib/numberField";
 import { useJointGridSpec, GuideAction, GuideStatus, MIN_LINK_PAIRS } from "@/hooks/useJointGridSpec";
 import { getWorldFrameMarkers } from "@/components/setup/WorldFrameSetup";
 import { ApplyDatasetButtons, ApplyJobsStatus } from "@/components/setup/ApplyToDatasets";
@@ -803,6 +806,8 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
             </Alert>
           )}
 
+          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} />}
+
           {/* ChArUco datum guard — the anchor view must have detected, else the solve has nothing
               to anchor on. Clear message instead of a bare run_joint ValueError. */}
           {!isDotboard && resolveData && !charucoDatumOk && (
@@ -1526,6 +1531,54 @@ const JointModelResults: React.FC<{
         />
       </CardContent>
     </Card>
+  );
+};
+
+/**
+ * The world X, Y (mm) of a joint ChArUco solve's origin (corner 0), stored with the joint inputs
+ * and read by the next solve. Both boxes blank store (0, 0).
+ */
+const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx }) => {
+  const origin = useJointCharucoOrigin(sourcePathIdx, true);
+  const [x, setX] = useState("");
+  const [y, setY] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    setX(origin.stored ? String(origin.stored[0]) : "");
+    setY(origin.stored ? String(origin.stored[1]) : "");
+  }, [origin.stored]);
+
+  const save = () => {
+    if (x.trim() === "" && y.trim() === "") {
+      setProblem(null);
+      void origin.save(null);
+      return;
+    }
+    const pair = parseNumberPair(x, y, ANY_NUMBER);
+    if (!pair.ok) {
+      setProblem([pair.errors.x && `Origin X: ${pair.errors.x}`, pair.errors.y && `Origin Y: ${pair.errors.y}`].filter(Boolean).join("; "));
+      return;
+    }
+    setProblem(null);
+    void origin.save(pair.value);
+  };
+
+  return (
+    <div className="space-y-1">
+      <div className="text-sm font-medium">Origin (mm), at ChArUco corner 0</div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <Input className="w-28" aria-label="Origin X (mm)" placeholder="X" value={x} disabled={!origin.loaded}
+          onChange={(e) => setX(e.target.value)} />
+        <Input className="w-28" aria-label="Origin Y (mm)" placeholder="Y" value={y} disabled={!origin.loaded}
+          onChange={(e) => setY(e.target.value)} />
+        <Button size="sm" variant="outline" disabled={!origin.loaded || origin.saving} onClick={save}>
+          {origin.saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}Save origin
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">Blank is (0, 0). The next joint solve uses the saved origin.</p>
+      {problem && <p role="alert" className="text-xs text-red-700">{problem}</p>}
+      {origin.error && <p role="alert" className="text-xs text-red-700">{origin.error}</p>}
+    </div>
   );
 };
 
