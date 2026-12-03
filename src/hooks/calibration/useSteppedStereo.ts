@@ -239,7 +239,7 @@ export function useSteppedStereo({
     const mine = gen.current;
     try {
       const data = await fetchJson<Record<string, unknown>>(
-        `/backend/calibration/stepped/restore_sequence?source_path_idx=${sourcePathIdx}&camera_pair=${pair.join(',')}`,
+        `/backend/calibration/stepped/restore_sequence?method=stereo&source_path_idx=${sourcePathIdx}&camera_pair=${pair.join(',')}`,
       );
       if (gen.current !== mine) return;
       if (!data.exists) {
@@ -359,7 +359,7 @@ export function useSteppedStereo({
     if (pair == null) throw new Error('the camera pair is not loaded');
     const mine = gen.current;
     const data = await postJson('/backend/calibration/stepped/inputs/save', {
-      camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
+      method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
     });
     const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
