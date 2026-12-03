@@ -330,11 +330,13 @@ export function useJointGridSpec({
       const merged = { ...(ggRef.current || {}), ...block } as Record<string, unknown>;
       ggRef.current = merged;
       try {
-        await postJson("/backend/calibration/joint/inputs/save", {
+        const data = await postJson("/backend/calibration/joint/inputs/save", {
           method: PLANAR_METHOD,
           source_path_idx: sourcePathIdx,
           global_grid: merged,
         });
+        // A refusal the backend answers at 200 (board, clicks, a typed origin beside them) wrote nothing.
+        if (!data.success) throw new Error(data.error || "the joint inputs save gave no reason");
         setInputsError(null);
       } catch (e) {
         setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
