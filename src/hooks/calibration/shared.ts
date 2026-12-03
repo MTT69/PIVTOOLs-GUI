@@ -80,14 +80,6 @@ export const positiveIntOrNull = (s: string): number | null => {
   return read.value;
 };
 
-/** World-frame clicks (image-down pixels) defining origin/+X/+Y plus the origin's world mm. */
-export interface WorldFrameClicks {
-  origin: [number, number];
-  x_axis: [number, number];
-  y_axis: [number, number];
-  origin_mm: [number, number];
-}
-
 /** One camera's `/calibration/validate` result (`validate_images_generic` shape plus its diagnosis). */
 export interface CameraValidationResult extends Diagnosis {
   valid: boolean;
