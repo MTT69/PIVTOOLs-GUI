@@ -14,9 +14,8 @@ import { useSelfCalibration } from "@/hooks/useSelfCalibration";
 interface SelfCalibrationSectionProps {
   cam1: number;
   cam2: number;
-  board: string;          // "dotboard" | "charuco"
   hasModel: boolean;
-  sourcePathIdx?: number;
+  sourcePathIdx: number;
 }
 
 /**
@@ -27,9 +26,9 @@ interface SelfCalibrationSectionProps {
  * on the true sheet. To undo, regenerate the stereo model and re-run.
  */
 export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
-  cam1, cam2, board, hasModel, sourcePathIdx = 0,
+  cam1, cam2, hasModel, sourcePathIdx,
 }) => {
-  const sc = useSelfCalibration(cam1, cam2, board, sourcePathIdx);
+  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx);
   const [nImagesInput, setNImagesInput] = useState(String(sc.nImages));
 
   React.useEffect(() => { setNImagesInput(String(sc.nImages)); }, [sc.nImages]);

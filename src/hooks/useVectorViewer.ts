@@ -275,10 +275,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   );
 
   // Stereo detection: check if active calibration method is stereo
-  const isStereo = useMemo(() => {
-    const activeCalib = config?.calibration?.active;
-    return activeCalib === "stereo_dotboard" || activeCalib === "stereo_charuco" || activeCalib === "stereo_stepped";
-  }, [config?.calibration?.active]);
+  const isStereo = useMemo(() => config?.calibration?.active === "stereo", [config?.calibration?.active]);
 
   // Feature availability based on data source
   // Transforms act on calibrated per-camera and Merged trees only: the operations

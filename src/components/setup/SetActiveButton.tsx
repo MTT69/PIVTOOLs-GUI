@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { postJson, saveErrorText } from "@/lib/api";
 
 interface SetActiveButtonProps {
-  /** `calibration.active` value this tab sets, e.g. "dotboard" or "stereo_stepped". */
+  /** `calibration.active` value this tab sets, e.g. "planar" or "stereo". */
   method: string;
   /** The full config; `calibration.active` says whether this method is already active. */
   config: any;

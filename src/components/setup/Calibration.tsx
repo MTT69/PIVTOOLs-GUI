@@ -14,10 +14,6 @@ import { useCalibration } from '@/hooks/useCalibration';
 import { DotboardCalibration } from './DotboardCalibration';
 import { ChArUcoCalibration } from './ChArUcoCalibration';
 import { StereoCalibration } from './StereoCalibration';
-import { StereoCharucoCalibration } from './StereoCharucoCalibration';
-// Mono (planar) stepped board was removed — nobody calibrates a planar stepped board.
-// The last version of SteppedCalibration.tsx / useSteppedCalibration.ts lives in git history.
-import { StereoSteppedCalibration } from './StereoSteppedCalibration';
 import { ScaleFactorCalibration } from './ScaleFactorCalibration';
 
 interface CalibrationProps {
@@ -32,10 +28,7 @@ interface CalibrationProps {
 const TABS = [
   { id: 'dotboard', label: 'Planar Dotboard' },
   { id: 'charuco', label: 'Planar ChArUco' },
-  { id: 'stereo_dotboard', label: 'Stereo Dotboard' },
-  { id: 'stereo_charuco', label: 'Stereo ChArUco' },
-  // mono 'stepped' removed — see import note above
-  { id: 'stereo_stepped', label: 'Stereo Stepped' },
+  { id: 'stereo', label: 'Stereo' },
   { id: 'scale_factor', label: 'Scale Factor' },
 ];
 
@@ -201,14 +194,8 @@ export const Calibration: React.FC<CalibrationProps> = ({ config, updateConfig, 
               <TabsContent value="charuco" className="mt-6">
                 <ChArUcoCalibration {...common} />
               </TabsContent>
-              <TabsContent value="stereo_dotboard" className="mt-6">
+              <TabsContent value="stereo" className="mt-6">
                 <StereoCalibration {...common} />
-              </TabsContent>
-              <TabsContent value="stereo_charuco" className="mt-6">
-                <StereoCharucoCalibration {...common} />
-              </TabsContent>
-              <TabsContent value="stereo_stepped" className="mt-6">
-                <StereoSteppedCalibration {...common} />
               </TabsContent>
               <TabsContent value="scale_factor" className="mt-6">
                 <ScaleFactorCalibration {...common} />

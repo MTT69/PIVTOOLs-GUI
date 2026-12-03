@@ -4,6 +4,12 @@ import { fetchBasePaths } from '@/lib/configBody';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart, parseWarnings } from '@/lib/applyJob';
 
+/**
+ * The calibration method the self-calibration routes act on: they read the board from the
+ * source's settings file for it and find the stereo model of the pair.
+ */
+const SELF_CAL_METHOD = 'stereo';
+
 /** One iteration of the self-calibration convergence history. */
 export interface SC2IterationRecord {
   iteration: number;
@@ -62,8 +68,7 @@ export interface SC2Status {
 export function useSelfCalibration(
   cam1: number,
   cam2: number,
-  board: string,
-  sourcePathIdx: number = 0,
+  sourcePathIdx: number,
 ) {
   // Run parameters
   const [nImages, setNImages] = useState(20);
@@ -94,16 +99,16 @@ export function useSelfCalibration(
   const calibrationFailure = useCalibrationFailure();
 
   const locator = useCallback(
-    () => ({ board, camera_pair: [cam1, cam2], source_path_idx: sourcePathIdx }),
-    [board, cam1, cam2, sourcePathIdx],
+    () => ({ method: SELF_CAL_METHOD, camera_pair: [cam1, cam2], source_path_idx: sourcePathIdx }),
+    [cam1, cam2, sourcePathIdx],
   );
 
   // A served self-cal figure URL (cache-busted on result change via the figure list).
   const figureUrl = useCallback(
     (name: string) =>
       `/backend/calibration/self_cal/figure?name=${encodeURIComponent(name)}` +
-      `&board=${board}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`,
-    [board, cam1, cam2, sourcePathIdx],
+      `&method=${SELF_CAL_METHOD}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`,
+    [cam1, cam2, sourcePathIdx],
   );
 
   // Load the PIV datasets (config paths.base_paths) once so the user can pick the source
@@ -123,7 +128,7 @@ export function useSelfCalibration(
   const checkStatus = useCallback(async () => {
     setError(null);
     try {
-      const q = `stereo=1&board=${board}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`;
+      const q = `method=${SELF_CAL_METHOD}&camera_pair=${cam1},${cam2}&source_path_idx=${sourcePathIdx}`;
       const data = await fetchJson(`/backend/calibration/self_cal/result?${q}`);
       if (data.success === false) {
         // A stored block that cannot be read (e.g. stale) exists: show why, never "absent".
@@ -144,7 +149,7 @@ export function useSelfCalibration(
     } catch (e) {
       setError(`Failed to read saved self-calibration: ${calibrationFailure(sourcePathIdx, e)}`);
     }
-  }, [board, cam1, cam2, sourcePathIdx, calibrationFailure]);
+  }, [cam1, cam2, sourcePathIdx, calibrationFailure]);
 
   useEffect(() => {
     checkStatus();
