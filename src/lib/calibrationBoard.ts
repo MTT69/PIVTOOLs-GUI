@@ -25,10 +25,14 @@ export interface PresetBoard {
 export interface CustomDotBoard {
   kind: 'custom_dot';
   pitch_mm: number | null;
+  /** Required on every custom dot board; null only until the user types it (the backend refuses null). */
   dot_diameter_mm: number | null;
   stepped: boolean;
   step_mm: number | null;
-  /** In-plane shift of the second lattice; null is half the pitch. */
+  /**
+   * In-plane shift of the second lattice. Required on a stepped board; null only until the user
+   * types it (the backend refuses null, and makes no half-pitch guess).
+   */
   level_offset_mm: number | null;
   /** Plate thickness, for a camera behind the board. */
   thickness_mm: number | null;
@@ -54,11 +58,51 @@ export interface BoardPreset {
   board: PresetBoard;
 }
 
-/** `GET /calibration/defaults`: the settings template, the custom board templates, the presets. */
+/** An image direction of a scale factor's world axis. */
+export type ImageDirection = 'right' | 'left' | 'up' | 'down';
+
+/** A right-handed scale-factor axis pair: the image directions of world +X and +Y. */
+export interface AxisPair {
+  x_dir: ImageDirection;
+  y_dir: ImageDirection;
+}
+
+/**
+ * `GET /calibration/defaults`: the settings template, the custom board templates, the presets,
+ * and the constants the tabs' controls need: `few_view_limit` (a pinhole fit of fewer views
+ * pins k2 when `fit.fix_k2` is set), `aruco_dicts` (the ChArUco dictionaries offered) and
+ * `scale_factor_axis_pairs` (the right-handed pairs a scale factor accepts).
+ */
 export interface CalibrationDefaults {
   settings: Record<string, unknown>;
   board_templates: { custom_dot: CustomDotBoard; charuco: CharucoBoard };
   presets: BoardPreset[];
+  few_view_limit: number;
+  aruco_dicts: string[];
+  scale_factor_axis_pairs: AxisPair[];
+}
+
+const IMAGE_DIRECTIONS: readonly ImageDirection[] = ['right', 'left', 'up', 'down'];
+
+/** The defaults reply, checked field by field. Throws naming the first field that is not as stated. */
+export function readCalibrationDefaults(d: unknown): CalibrationDefaults {
+  const r = d as Partial<Record<keyof CalibrationDefaults, unknown>> | null;
+  if (!r || typeof r !== 'object' || !r.settings || !r.board_templates || !Array.isArray(r.presets)) {
+    throw new Error('the calibration defaults reply has no settings, board templates or presets');
+  }
+  if (typeof r.few_view_limit !== 'number' || !Number.isInteger(r.few_view_limit)) {
+    throw new Error(`the calibration defaults reply's few_view_limit is ${JSON.stringify(r.few_view_limit)}, not a whole number`);
+  }
+  if (!Array.isArray(r.aruco_dicts) || r.aruco_dicts.length === 0 || !r.aruco_dicts.every((x) => typeof x === 'string')) {
+    throw new Error(`the calibration defaults reply's aruco_dicts is ${JSON.stringify(r.aruco_dicts)}, not a list of names`);
+  }
+  const pairs = r.scale_factor_axis_pairs;
+  if (!Array.isArray(pairs) || pairs.length === 0 || !pairs.every((p) => (
+    IMAGE_DIRECTIONS.includes(p?.x_dir) && IMAGE_DIRECTIONS.includes(p?.y_dir)
+  ))) {
+    throw new Error(`the calibration defaults reply's scale_factor_axis_pairs is ${JSON.stringify(pairs)}, not a list of x_dir/y_dir pairs`);
+  }
+  return r as CalibrationDefaults;
 }
 
 /** The detection backend a board picks; it also names the model folders on disk. */

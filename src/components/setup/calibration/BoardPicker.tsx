@@ -1,34 +1,29 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { NumberField } from "@/components/shared/NumberField";
-import type { NumberFieldRule } from "@/lib/numberField";
+import { ANY_NUMBER, type NumberFieldRule } from "@/lib/numberField";
+import { errorMessage } from "@/lib/api";
 import { CHARUCO_SQUARES, MARKER_RATIO } from "@/hooks/calibration/shared";
 import { useCalibrationDefaults } from "@/hooks/calibration/useCalibrationDefaults";
 import type { BoardBlock, CharucoBoard, CustomDotBoard } from "@/lib/calibrationBoard";
 
 /** A length on a custom board: a number above zero, or blank while the user has not set it. */
 const POSITIVE_OR_BLANK = { kind: "decimal", blank: "null", greaterThan: 0 } as const satisfies NumberFieldRule;
-/** The level offset of a stepped board: any number, blank for half the pitch. */
-const OFFSET_OR_BLANK = { kind: "decimal", blank: "null" } as const satisfies NumberFieldRule;
+/**
+ * The dot diameter of a custom dot board: required, a number above zero. The template holds it
+ * blank (null) until the user types one; blank is then refused, and the backend refuses a
+ * board without it.
+ */
+const POSITIVE_REQUIRED = { kind: "decimal", greaterThan: 0 } as const satisfies NumberFieldRule;
 
 /** The choice keys of the board select besides the presets (whose keys are their ids). */
 const CUSTOM_DOT = "custom:custom_dot";
 const CUSTOM_CHARUCO = "custom:charuco";
-
-/**
- * ArUco dictionaries offered for a custom ChArUco board (OpenCV names). The backend accepts every
- * predefined dictionary; a stored one outside this list is still shown and kept.
- */
-const ARUCO_DICTS = [
-  "DICT_4X4_50", "DICT_4X4_100", "DICT_4X4_250", "DICT_4X4_1000",
-  "DICT_5X5_50", "DICT_5X5_100", "DICT_5X5_250", "DICT_5X5_1000",
-  "DICT_6X6_50", "DICT_6X6_100", "DICT_6X6_250", "DICT_6X6_1000",
-];
 
 /** The select key of a stored board: its preset id, or its custom kind. */
 function choiceOf(board: BoardBlock): string {
@@ -56,6 +51,8 @@ export interface BoardPickerProps {
  */
 export function BoardPicker({ board, loaded, onChange, disabled, idPrefix }: BoardPickerProps) {
   const { defaults, error, retry } = useCalibrationDefaults();
+  // A pick the handler could not make (a preset the defaults do not list), shown under the select.
+  const [pickError, setPickError] = useState<string | null>(null);
 
   if (error) {
     return (
@@ -69,7 +66,7 @@ export function BoardPicker({ board, loaded, onChange, disabled, idPrefix }: Boa
     return <p className="text-sm text-muted-foreground">Loading the board settings…</p>;
   }
 
-  const pick = (key: string) => {
+  const choose = (key: string) => {
     if (key === CUSTOM_DOT) {
       if (board?.kind !== "custom_dot") onChange({ ...defaults.board_templates.custom_dot });
       return;
@@ -81,6 +78,14 @@ export function BoardPicker({ board, loaded, onChange, disabled, idPrefix }: Boa
     const preset = defaults.presets.find((p) => p.id === key);
     if (!preset) throw new Error(`board preset ${key} is not one the backend lists`);
     onChange(preset.board);
+  };
+  const pick = (key: string) => {
+    try {
+      choose(key);
+      setPickError(null);
+    } catch (e) {
+      setPickError(`The board was not changed: ${errorMessage(e)}`);
+    }
   };
 
   return (
@@ -105,12 +110,13 @@ export function BoardPicker({ board, loaded, onChange, disabled, idPrefix }: Boa
           {board?.kind === "custom_dot" && "A custom dot board has no fiducial marks: each view needs 3 clicks (origin, +X, +Y)."}
           {board?.kind === "charuco" && "Labelled by its marker ids."}
         </p>
+        {pickError && <p role="alert" className="text-xs text-red-700 mt-1">{pickError}</p>}
       </div>
       {board?.kind === "custom_dot" && (
         <CustomDotFields board={board} onChange={onChange} disabled={disabled} idPrefix={idPrefix} />
       )}
       {board?.kind === "charuco" && (
-        <CharucoFields board={board} onChange={onChange} disabled={disabled} />
+        <CharucoFields board={board} arucoDicts={defaults.aruco_dicts} onChange={onChange} disabled={disabled} />
       )}
     </div>
   );
@@ -133,7 +139,7 @@ function CustomDotFields({ board, onChange, disabled, idPrefix }: {
         </div>
         <div>
           <label className="text-sm font-medium">Dot diameter (mm)</label>
-          <NumberField value={board.dot_diameter_mm} rule={POSITIVE_OR_BLANK} disabled={disabled}
+          <NumberField value={board.dot_diameter_mm} rule={POSITIVE_REQUIRED} disabled={disabled}
             onCommit={(v) => set({ dot_diameter_mm: v })} />
         </div>
         <div className="flex items-center gap-2 pt-6">
@@ -152,9 +158,9 @@ function CustomDotFields({ board, onChange, disabled, idPrefix }: {
           </div>
           <div>
             <label className="text-sm font-medium">Level offset (mm)</label>
-            <NumberField value={board.level_offset_mm} rule={OFFSET_OR_BLANK} placeholder="half the spacing"
-              disabled={disabled} onCommit={(v) => set({ level_offset_mm: v })} />
-            <p className="text-xs text-muted-foreground mt-1">In-plane shift of the second level&apos;s dots. Blank: half the spacing.</p>
+            <NumberField value={board.level_offset_mm} rule={ANY_NUMBER} disabled={disabled}
+              onCommit={(v) => set({ level_offset_mm: v })} />
+            <p className="text-xs text-muted-foreground mt-1">In-plane shift of the second level&apos;s dots, from the board drawing.</p>
           </div>
           <div>
             <label className="text-sm font-medium">Plate thickness (mm)</label>
@@ -168,13 +174,16 @@ function CustomDotFields({ board, onChange, disabled, idPrefix }: {
   );
 }
 
-function CharucoFields({ board, onChange, disabled }: {
+function CharucoFields({ board, arucoDicts, onChange, disabled }: {
   board: CharucoBoard;
+  /** The ChArUco dictionaries the backend offers (`aruco_dicts` of the defaults). */
+  arucoDicts: string[];
   onChange: (b: BoardBlock) => void;
   disabled?: boolean;
 }) {
   const set = (patch: Partial<CharucoBoard>) => { onChange({ ...board, ...patch }); return true; };
-  const dicts = ARUCO_DICTS.includes(board.aruco_dict) ? ARUCO_DICTS : [board.aruco_dict, ...ARUCO_DICTS];
+  // A stored dictionary outside the offered list is still shown and kept.
+  const dicts = arucoDicts.includes(board.aruco_dict) ? arucoDicts : [board.aruco_dict, ...arucoDicts];
   return (
     <div className="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
       <div>
