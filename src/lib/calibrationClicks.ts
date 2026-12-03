@@ -71,6 +71,26 @@ export interface ViewClickAnswer {
   n_dots: number;
 }
 
+/**
+ * The last click save of one view this session: the route's answer, and whether the save
+ * removed the view's clicks (a removal the route refuses, e.g. its image could not be read,
+ * leaves the stored clicks in place).
+ */
+export interface ViewSave {
+  answer: ViewClickAnswer;
+  removal: boolean;
+}
+
+/**
+ * A detection reply's `clicks_ignored`: the sentence saying why the stored clicks were not
+ * used (the model folder's inputs.mat was made by an older PIVTOOLs or is damaged, and the
+ * detection replaces it), or null when they were. Anything else is a broken reply and throws.
+ */
+export function readClicksIgnored(value: unknown, where: string): string | null {
+  if (value === null || typeof value === 'string') return value;
+  throw new Error(`${where}: clicks_ignored is ${JSON.stringify(value)}, not a sentence or null`);
+}
+
 /** A snap of a click to the datum view's nearest labelled dot (`snapped` false on a view that needs clicks). */
 export interface SnapAnswer {
   snapped: boolean;

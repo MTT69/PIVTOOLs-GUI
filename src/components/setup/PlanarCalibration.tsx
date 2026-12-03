@@ -23,6 +23,7 @@ import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/compo
 import { JointMultiCamera } from "@/components/setup/JointMultiCamera";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
+import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
 import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
@@ -31,7 +32,7 @@ import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { storedRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
 import {
-  FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, numOrNull, positiveIntOrNull,
+  FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
 import {
   PLANAR_MODEL_TYPES, type PlanarCalibration as PlanarState, type PlanarModelType, modelRms, usePlanarCalibration,
@@ -61,12 +62,6 @@ interface PlanarCalibrationProps {
   cameraOptions: number[];
   sourcePaths: string[];
   refetchConfig: () => Promise<void>;
-}
-
-/** A value the settings reply always sets: null after `formReady` is a broken hydration. */
-function loaded<T>(value: T | null, name: string): T {
-  if (value === null) throw new Error(`The calibration settings loaded without ${name}`);
-  return value;
 }
 
 /**
@@ -371,13 +366,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
       <p className="text-xs text-muted-foreground">
         The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face).
       </p>
-      {planar.redetect && (
-        <div role="alert" className="text-sm text-amber-800 bg-amber-50 border border-amber-300 rounded p-2 flex items-center gap-2 flex-wrap">
-          <AlertTriangle className="h-4 w-4" />
-          <span className="flex-1">{planar.redetect}</span>
-          <Button size="sm" variant="outline" disabled={planar.detecting} onClick={() => void planar.detect()}>Detect again</Button>
-        </div>
-      )}
+      <RedetectNotice reason={planar.redetect} detecting={planar.detecting} onDetect={() => void planar.detect()} />
       {planar.detectError && (
         <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
       )}
@@ -400,6 +389,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
           detectionLoading={core.modelLoading}
         />
       )}
+      <ClicksIgnoredNote sentence={planar.clicksIgnored} />
       <ViewStatusList
         views={planar.views}
         stored={planar.storedClicks}

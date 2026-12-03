@@ -26,6 +26,7 @@ import { SelfCalibrationSection } from "@/components/setup/SelfCalibrationSectio
 import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
+import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
 import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
@@ -359,9 +360,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                   </p>
                 )}
                 {core.detectionsStale && !isStepped && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
-                {s.redetect && (
-                  <p role="alert" className="text-sm text-amber-700">Detect again: {s.redetect}</p>
-                )}
+                <RedetectNotice reason={s.redetect} detecting={s.detecting} onDetect={() => void s.detect()} />
+                <ClicksIgnoredNote sentence={s.clicksIgnored} />
                 {[cam1, cam2].map((cam) => {
                   const camViews = s.views.filter((v) => v.camera === cam);
                   const levels = s.datumLevels.find((d) => d.camera === cam);

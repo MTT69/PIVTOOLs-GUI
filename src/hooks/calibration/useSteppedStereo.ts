@@ -3,7 +3,7 @@ import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
-  readViewStatus,
+  readClicksIgnored, readViewStatus,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
@@ -119,7 +119,8 @@ export interface SteppedStereoOptions {
  * without detecting again.
  *
  * The clicks belong to the detection set they were made on: a save echoes the set's
- * `detection_stamp`, and a stale stamp or stale saved detections (made with another board)
+ * `detection_stamp` and takes the stamp it answers (removing a pose's clicks re-detects that
+ * pose, a new set), and a stale stamp or stale saved detections (made with another board)
  * ask the user to detect again (`redetect`). The stereo configuration and the model come from
  * the source's settings file, never from a request.
  */
@@ -141,6 +142,8 @@ export function useSteppedStereo({
   const [error, setError] = useState<string | null>(null);
   /** Why the saved detections cannot be used and must be made again; null when they can. */
   const [redetect, setRedetect] = useState<string | null>(null);
+  /** Why the last detection did not use the stored clicks (`clicks_ignored`); null when it did. */
+  const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<string | null>(null);
   /** How each camera's datum was labelled in the last fit of this session. */
   const [datumAnchor, setDatumAnchor] = useState<Record<number, DatumAnchor> | null>(null);
@@ -156,6 +159,7 @@ export function useSteppedStereo({
     setOverlay({});
     setStoredClicks({});
     setRedetect(null);
+    setClicksIgnored(null);
     setError(null);
     setGenerateError(null);
     setDatumAnchor(null);
@@ -265,6 +269,7 @@ export function useSteppedStereo({
     setProgress(0);
     setError(null);
     setRedetect(null);
+    setClicksIgnored(null);
     const mine = gen.current;
     try {
       const start = await postJson('/backend/calibration/stepped/detect_sequence', {
@@ -280,6 +285,7 @@ export function useSteppedStereo({
         return;
       }
       takeSequence(done, pair, 'detect_sequence');
+      setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
       if (!done.persisted) setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
       // The saved clicks of the earlier set are read back where the stamp still matches.
@@ -326,9 +332,13 @@ export function useSteppedStereo({
     });
   }, [datumFrame, sequenceId]);
 
-  /** Save (or with null, remove) one pose's clicks; answers the pose's status. */
+  /**
+   * Save (or with null, remove) one pose's clicks; answers the pose's status. A save answers the
+   * stamp of the set it leaves saved, which the next save echoes.
+   */
   const saveClicks = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
     if (pair == null) throw new Error('the camera pair is not loaded');
+    const mine = gen.current;
     const data = await postJson('/backend/calibration/stepped/inputs/save', {
       camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
@@ -339,6 +349,10 @@ export function useSteppedStereo({
       if (answer && answer.status === 'refused') return answer;
       throw new Error(String(data.error ?? 'the clicks were not saved'));
     }
+    if (typeof data.detection_stamp !== 'string') {
+      throw new Error(`the save answered detection_stamp ${JSON.stringify(data.detection_stamp)}, not a stamp`);
+    }
+    if (gen.current === mine) setDetectionStamp(data.detection_stamp);
     if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
     void restore();
     return answer;
@@ -371,7 +385,6 @@ export function useSteppedStereo({
       setDatumAnchor(readAnchors(done.datum_anchor, pair));
       // The fit is in the pair's order and names its angle relative_angle_deg.
       setGeneratedModel(token, { ...done, stereo_angle_deg: done.relative_angle_deg, cam1: pair[0], cam2: pair[1] });
-      if (done.persisted === false) setError(`Model saved, but its inputs were not: ${String(done.persist_skipped)}`);
     } catch (e) {
       if (gen.current !== mine) return;
       if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {
@@ -387,7 +400,7 @@ export function useSteppedStereo({
 
   return {
     sequenceId, views, datumLevels, overlay, storedClicks, detecting, progress, generating, error, redetect,
-    generateError, datumAnchor,
+    clicksIgnored, generateError, datumAnchor,
     detect, loadPose, snap, saveClicks, generate,
   };
 }

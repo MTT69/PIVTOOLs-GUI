@@ -21,7 +21,9 @@ import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
-import { type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readViewStatus } from '@/lib/calibrationClicks';
+import {
+  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored, readViewStatus,
+} from '@/lib/calibrationClicks';
 import {
   RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
   restoreFields, storedFlag, storedText, storedTextList,
@@ -41,7 +43,11 @@ import {
   autoViewCountText,
   calibrationIdentities,
   emptyValidation,
+  loadedChoice,
+  loadedFlag,
   loadedNumberText,
+  loadedRequired,
+  loadedWhole,
   numOrNull,
   positiveIntOrNull,
 } from './shared';
@@ -88,20 +94,6 @@ export interface CalibrationCoreOptions {
   refetchConfig: () => Promise<void>;
 }
 
-/** A required settings value as the form holds it; the schema refuses a file without it. */
-function required<T>(value: T | undefined, key: string): T {
-  if (value === undefined) throw new Error(`settings.yaml ${key} is missing: the settings file holds no value for it`);
-  return value;
-}
-
-/** A required whole number of the settings file (a camera, a 1-based frame). */
-function wholeOf(value: unknown, key: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not a whole number`);
-  }
-  return value;
-}
-
 /** One view's detection payload (`status`, `reason`, `n_points`) as a status-list row. */
 function readViewState(payload: Record<string, unknown>, camera: number, frame: number, where: string): ViewState {
   const nPoints = payload.n_points;
@@ -134,19 +126,6 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
   }
   views.sort((a, b) => a.frame - b.frame);
   return { overlay, views };
-}
-
-/** A required true/false of the settings file. */
-function flagOf(value: unknown, key: string): boolean {
-  if (typeof value !== 'boolean') throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not true or false`);
-  return value;
-}
-
-/** A required choice of the settings file. */
-function choiceOf<T extends string>(value: unknown, key: string, choices: readonly T[]): T {
-  const found = choices.find((c) => c === value);
-  if (found === undefined) throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not one of ${choices.join(', ')}`);
-  return found;
 }
 
 /**
@@ -241,6 +220,8 @@ export function useCalibrationCore({
   // Each detected view's status (ok, needs clicks, refused) with its reason, by camera then view.
   const [views, setViews] = useState<ViewState[]>([]);
   const [detectionsStale, setDetectionsStale] = useState<string | null>(null);
+  // Why the last detection did not use the stored clicks (`clicks_ignored`), or null.
+  const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   // The view count the backend last resolved (detect_views / restore_detections / generate)
@@ -324,23 +305,23 @@ export function useCalibrationCore({
   const applySettings = useCallback((s: SidecarSettings) => {
     // Read every field first: a stored value the form cannot hold fails the load before any
     // field changes. The tab's own fields hydrate first for the same reason.
-    const img = required(s.image, 'image');
-    const rig = required(s.rig, 'rig');
-    const fit = required(s.fit, 'fit');
+    const img = loadedRequired(s.image, 'image');
+    const rig = loadedRequired(s.rig, 'rig');
+    const fit = loadedRequired(s.fit, 'fit');
     const nViewsText = loadedNumberText(img.n_views, 'image.n_views');
     const dtText = loadedNumberText(rig.dt, 'rig.dt');
-    const format = required(img.image_format, 'image.image_format');
-    const type = required(img.image_type, 'image.image_type');
-    const zeroBased = flagOf(img.zero_based_indexing, 'image.zero_based_indexing');
-    const useSubfolders = flagOf(img.use_camera_subfolders, 'image.use_camera_subfolders');
-    const subfolders = required(img.camera_subfolders, 'image.camera_subfolders');
-    const datum = wholeOf(rig.datum_frame, 'rig.datum_frame');
-    const piv = choiceOf(rig.piv_type, 'rig.piv_type', PIV_TYPES);
-    const loadedBoard = readBoardBlock(required(s.board, 'board'));
-    const k2 = flagOf(fit.fix_k2, 'fit.fix_k2');
-    const mono = mode === 'mono' ? wholeOf(rig.camera, 'rig.camera') : null;
-    const pair = required(rig.camera_pair, 'rig.camera_pair');
-    const interp = mode === 'pair' ? choiceOf(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
+    const format = loadedRequired(img.image_format, 'image.image_format');
+    const type = loadedRequired(img.image_type, 'image.image_type');
+    const zeroBased = loadedFlag(img.zero_based_indexing, 'image.zero_based_indexing');
+    const useSubfolders = loadedFlag(img.use_camera_subfolders, 'image.use_camera_subfolders');
+    const subfolders = loadedRequired(img.camera_subfolders, 'image.camera_subfolders');
+    const datum = loadedWhole(rig.datum_frame, 'rig.datum_frame');
+    const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
+    const loadedBoard = readBoardBlock(loadedRequired(s.board, 'board'));
+    const k2 = loadedFlag(fit.fix_k2, 'fit.fix_k2');
+    const mono = mode === 'mono' ? loadedWhole(rig.camera, 'rig.camera') : null;
+    const pair = loadedRequired(rig.camera_pair, 'rig.camera_pair');
+    const interp = mode === 'pair' ? loadedChoice(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
     if (mode === 'pair' && (!Array.isArray(pair) || pair.length !== 2)) {
       throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(pair)}, not two camera numbers`);
     }
@@ -359,9 +340,9 @@ export function useCalibrationCore({
     if (mode === 'mono') {
       setCamera(mono);
     } else {
-      const first = wholeOf(pair[0], 'rig.camera_pair[0]');
+      const first = loadedWhole(pair[0], 'rig.camera_pair[0]');
       setCam1(first);
-      setCam2(wholeOf(pair[1], 'rig.camera_pair[1]'));
+      setCam2(loadedWhole(pair[1], 'rig.camera_pair[1]'));
       setActiveCam(first);
       setInterpolator(interp);
     }
@@ -840,6 +821,7 @@ export function useCalibrationCore({
     setDetections({});
     setViews([]);
     setDetectionsStale(null);
+    setClicksIgnored(null);
     setBackendViewCount(null);
     detectionsSeq.invalidate();
     generateSeq.invalidate();
@@ -912,6 +894,7 @@ export function useCalibrationCore({
     if (!configLoaded || !withDetections) return;
     setDetections({});
     setViews([]);
+    setClicksIgnored(null);
     setDetectError(null);
     const t = setTimeout(() => { void restoreDetections(); }, RESTORE_DEBOUNCE_MS);
     return () => clearTimeout(t);
@@ -930,6 +913,7 @@ export function useCalibrationCore({
         return;
       }
       const view = readViewState(data, cam, frame, 'detect_frame');
+      setClicksIgnored(readClicksIgnored(data.clicks_ignored, 'detect_frame'));
       setDetections(prev => ({
         ...prev,
         [cam]: { ...(prev[cam] ?? {}), [frame]: { grid_points: data.image_points, grid_indices: data.grid_indices } },
@@ -949,6 +933,7 @@ export function useCalibrationCore({
     setDetecting(true);
     setDetections({});
     setViews([]);
+    setClicksIgnored(null);
     const body = detectionBody();
     try {
       const data = await postJson('/backend/calibration/detect_views', body);
@@ -959,6 +944,7 @@ export function useCalibrationCore({
       }
       setBackendViewCount({ n: data.frame_total, source: data.frame_total_source });
       takeViews(data.by_camera, 'detect_views');
+      setClicksIgnored(readClicksIgnored(data.clicks_ignored, 'detect_views'));
       setDetectionsStale(null);
       const errs: string[] = [];
       for (const cam of cameras) {
@@ -1161,6 +1147,8 @@ export function useCalibrationCore({
     modelData, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
     modelLoading, loadModel, changedSinceGenerate,
     detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
+    clicksIgnored, noteClicksIgnored: setClicksIgnored,
     withDetections, restoreDetections, detectFrame, detectAllViews,
     // apply
     applyJobs, applyRunning: applyJobs.some(j => isApplyJobActive(j.status)),

@@ -26,7 +26,10 @@ import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { isApplyJobActive } from "@/lib/applyJob";
 import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from "@/lib/sourceDiagnosis";
-import { CameraValidationResult, PIV_TYPES, PivType, calibrationIdentities, emptyValidation, loadedNumberText, numOrNull } from "@/hooks/calibration/shared";
+import {
+  CameraValidationResult, PIV_TYPES, PivType, SidecarSettings, calibrationIdentities, emptyValidation, loaded, loadedChoice,
+  loadedFlag, loadedNumberText, loadedRequired, numOrNull,
+} from "@/hooks/calibration/shared";
 import {
   RefusedField, putBack, putBackChoice, putBackNumberText, putBackRefusedSave, restoreFields, storedFlag, storedText, storedTextList,
 } from "@/hooks/calibration/refusedSave";
@@ -109,13 +112,16 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // --- Source + image selection -------------------------------------------------
   // The source LIST is the config pointer, fetched from the backend on mount (the
   // `config` prop is not kept in sync by the other calibration tabs); everything
-  // else hydrates from the per-source settings sidecar (GET /calibration/settings).
+  // else hydrates from the per-source settings sidecar (GET /calibration/settings, which seeds a
+  // source with no file from the backend's defaults). The form holds no defaults of its own:
+  // every setting is blank ('' or null) until that read sets it.
   const [sourcePathIdx, setSourcePathIdx] = useState(0);
   const [camera, setCamera] = useState(cameraOptions[0] || 1);
+  // '' = unset in the file (image format and type may be unset until the user picks them).
   const [imageFormat, setImageFormat] = useState<string>('');
-  const [imageType, setImageType] = useState<string>('standard');
+  const [imageType, setImageType] = useState<string>('');
   // Sidecar image.zero_based_indexing: the first FILE is numbered 0 (frames stay 1-based).
-  const [zeroBasedIndexing, setZeroBasedIndexing] = useState(false);
+  const [zeroBasedIndexing, setZeroBasedIndexing] = useState<boolean | null>(null);
   const [calibrationSources, setCalibrationSources] = useState<string[]>([]);
   // The path box writes the selected source's entry. Functional update: a pick writes
   // the text and then the path in one event.
@@ -133,7 +139,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // A refused settings.yaml goes to the panel above the tabs, until its source reads cleanly.
   const noteSettingsAnswer = useNoteSettingsAnswer();
   const calibrationFailure = useCalibrationFailure();
-  const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean>(false);
+  const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean | null>(null);
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
   // Addressed by camera number (the backend reads subfolders[camera - 1]), never by list position.
   const setSubfolderFor = useCallback((cam: number, value: string) => {
@@ -148,8 +154,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // Image-less mode: the uniform pixel->mm map needs no image, so a model can be
   // typed in, generated and re-edited with no calibration images on disk (explicit
   // use_image flag; the proof figure is skipped). Persisted per source as the sidecar's
-  // methods.scale_factor.use_images; the initial value is a placeholder until hydration.
-  const [useImages, setUseImages] = useState(true);
+  // methods.scale_factor.use_images; null until the source's settings load.
+  const [useImages, setUseImages] = useState<boolean | null>(null);
 
   // --- Scale-factor params (persist to the sidecar; NO frontend defaults) --------
   const [pxPerMm, setPxPerMm] = useState<string>('');
@@ -192,22 +198,21 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [result, setResult] = useState<any>(null);
 
   // --- Vector calibration type (rig.piv_type in the settings sidecar) ------------
-  const [vectorTypeName, setVectorTypeName] = useState<PivType>("instantaneous");
+  const [vectorTypeName, setVectorTypeName] = useState<PivType | null>(null);
 
   // --- After a refused settings save: put the sent controls back (`putBackRefusedSave`) ---
   // One restorer per field either settings save below sends.
   const restoreSent = useCallback((fields: RefusedField[]) => {
     restoreFields(fields, {
-      "image.image_format": (f) => putBack(setImageFormat, f.sent as string, storedText(f)),
-      // A file holding no image type leaves the choice, as loading it does.
-      "image.image_type": (f) => { if (f.stored != null) putBack(setImageType, f.sent as string, storedText(f)); },
-      "image.zero_based_indexing": (f) => putBack(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
-      "image.use_camera_subfolders": (f) => putBack(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
+      "image.image_format": (f) => putBack(setImageFormat, (f.sent as string | null) ?? '', storedText(f)),
+      "image.image_type": (f) => putBack(setImageType, (f.sent as string | null) ?? '', storedText(f)),
+      "image.zero_based_indexing": (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
+      "image.use_camera_subfolders": (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       "image.camera_subfolders": (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
       "rig.dt": (f) => putBackNumberText(setDt, f),
       "rig.piv_type": (f) => putBackChoice(setVectorTypeName, f, PIV_TYPES),
       "methods.scale_factor.px_per_mm": (f) => putBackNumberText(setPxPerMm, f),
-      "methods.scale_factor.use_images": (f) => putBack(setUseImages, f.sent as boolean, storedFlag(f)),
+      "methods.scale_factor.use_images": (f) => putBack<boolean | null>(setUseImages, f.sent as boolean, storedFlag(f)),
     });
   }, []);
 
@@ -308,21 +313,31 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           setValidation(emptyValidation(`Failed to load calibration settings: ${data.error ?? "no settings in response"}`));
           return;
         }
-        const img = data.settings.image || {};
-        const rig = data.settings.rig || {};
-        const sf = data.settings.methods?.scale_factor || {};
-        // Read first: a stored value that is not a number fails the load before any field changes.
+        // Read every field first: the file holds each one (the backend's schema refuses one that
+        // does not), so a missing or mistyped value fails the load, naming it, before any field
+        // changes.
+        const settings = data.settings as SidecarSettings;
+        const img = loadedRequired(settings.image, 'image');
+        const rig = loadedRequired(settings.rig, 'rig');
+        const sf = loadedRequired(loadedRequired(settings.methods, 'methods').scale_factor, 'methods.scale_factor');
+        const format = loadedRequired(img.image_format, 'image.image_format');
+        const type = loadedRequired(img.image_type, 'image.image_type');
+        const zeroBased = loadedFlag(img.zero_based_indexing, 'image.zero_based_indexing');
+        const useSubfolders = loadedFlag(img.use_camera_subfolders, 'image.use_camera_subfolders');
+        const subfolders = loadedRequired(img.camera_subfolders, 'image.camera_subfolders');
         const dtText = loadedNumberText(rig.dt, 'rig.dt');
+        const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
         const pxPerMmText = loadedNumberText(sf.px_per_mm, 'methods.scale_factor.px_per_mm');
-        setImageFormat(img.image_format ?? '');
-        if (img.image_type) setImageType(img.image_type);
-        setZeroBasedIndexing(Boolean(img.zero_based_indexing));
-        setUseCameraSubfolders(Boolean(img.use_camera_subfolders));
-        if (Array.isArray(img.camera_subfolders)) setCameraSubfolders(img.camera_subfolders);
+        const images = loadedFlag(sf.use_images, 'methods.scale_factor.use_images');
+        setImageFormat(format ?? '');
+        setImageType(type ?? '');
+        setZeroBasedIndexing(zeroBased);
+        setUseCameraSubfolders(useSubfolders);
+        setCameraSubfolders(subfolders);
         setDt(dtText);
-        if (rig.piv_type === 'instantaneous' || rig.piv_type === 'ensemble') setVectorTypeName(rig.piv_type);
+        setVectorTypeName(piv);
         setPxPerMm(pxPerMmText);
-        setUseImages(Boolean(sf.use_images));
+        setUseImages(images);
         loadedSourcePathRef.current = calibrationSources[sourcePathIdx] ?? '';
         settingsReadyRef.current = true;
         setHydratedIdx(sourcePathIdx);
@@ -362,10 +377,11 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     const currentPath = calibrationSources[sourcePathIdx] ?? '';
     const pathEdited = currentPath !== loadedSourcePathRef.current;
     if (!pathEdited && settingsReadyRef.current) {
+      // Only once hydrated (`settingsReadyRef`), so every setting below holds the file's value.
       const sent = {
         image: {
-          image_format: imageFormat,
-          image_type: imageType,
+          image_format: imageFormat === '' ? null : imageFormat,
+          image_type: imageType === '' ? null : imageType,
           zero_based_indexing: zeroBasedIndexing,
           use_camera_subfolders: useCameraSubfolders,
           camera_subfolders: cameraSubfolders,
@@ -441,6 +457,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
   // --- Validate the camera's source path/pattern (same route the other tabs use) ----
   const validate = useCallback(async () => {
+    // Nothing to validate until the source's settings load.
+    if (zeroBasedIndexing === null || useCameraSubfolders === null) return;
     setValidating(true);
     try {
       const raw = await postJson(`${BASE}/validate`, {
@@ -483,7 +501,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // clearing the result also drops the alert.
   useEffect(() => {
     if (!configLoaded) return;
-    if (!useImages || !(calibrationSources[sourcePathIdx] ?? '').trim()) {
+    // Images off, or not yet known (the settings have not loaded), validates nothing.
+    if (useImages !== true || !(calibrationSources[sourcePathIdx] ?? '').trim()) {
       setValidation(null);
       setValidating(false);
       return;
@@ -498,7 +517,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // the PERSISTED config (by index, not the request), so without this the error from a PREVIOUS
   // source / format / subfolder lingers on screen through the persist + re-validate window.
   useEffect(() => {
-    if (!settingsReadyRef.current || !useImages) return;
+    if (!settingsReadyRef.current || useImages !== true) return;
     setValidating(true);
     clearCalibrationFrameCache();
     setValidation(v => (v ? { ...v, valid: false, error: undefined } : v));
@@ -508,7 +527,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
   // Image-driven interactions cannot survive the viewer unmounting.
   useEffect(() => {
-    if (!useImages) {
+    if (useImages !== true) {
       setPickMode("none");
       setMeasureP1(null);
       setMeasureP2(null);
@@ -627,7 +646,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const commitSourcePath = useCallback(async (kind: CommitKind, raw: string, detectPath: string) => {
     const path = sanitizePath(raw);
     setSourcePath(path);
-    if (!useImages) return;
+    // A source the settings say is image-less has nothing to detect. A path committed before its
+    // settings load (the first path of a source) is filled, as a source of images.
+    if (useImages === false) return;
     // An unloaded list must never be saved over the server's.
     const serverSources = (): string[] => {
       if (savedSourcesRef.current === null) throw new Error('the calibration sources did not load; reload the page');
@@ -728,6 +749,10 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // --- Generate -----------------------------------------------------------------
   const sourcePathSet = Boolean((calibrationSources[sourcePathIdx] ?? '').trim());
   const generate = useCallback(async () => {
+    if (useImages === null) {
+      c2.setError("The calibration settings have not loaded: set the calibration folder, or retry the settings above.");
+      return;
+    }
     if (!sourcePathSet) {
       c2.setError(useImages
         ? "Set the calibration images location first."
@@ -782,6 +807,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const applyJobs = jobs.jobsFor(applyFamily);
   const applyRunning = applyJobs.some(j => isApplyJobActive(j.status));
   const runApply = useCallback(async (datasets: number[]) => {
+    // The apply buttons wait for the settings; a press before them is a bug, not a choice.
+    if (vectorTypeName === null) throw new Error("the PIV type has not loaded from the calibration settings");
     const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
@@ -797,6 +824,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // --- Set as active ------------------------------------------------------------
 
   const clickActive = pickMode !== "none" || gcIsSelecting;
+  /** The loaded settings say this source has no images (false while they have not loaded). */
+  const imageLess = useImages === false;
   const handleFrameChange = useCallback((idx: number) => setFrameIdx(idx), []);
 
   return (
@@ -814,13 +843,16 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           {/* Use-images toggle: off = image-less mode, model is edited numerically */}
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Switch id="sf-use-images" checked={useImages} onCheckedChange={setUseImages} />
+              <Switch id="sf-use-images" checked={useImages === true} disabled={useImages === null}
+                onCheckedChange={setUseImages} />
               <Label htmlFor="sf-use-images" className="text-sm">Use calibration images</Label>
             </div>
             <p className="text-xs text-muted-foreground ml-10">
-              {useImages
-                ? "Pick the origin and measure scale on calibration images."
-                : "No images required. Type the origin, scale and Δt."}
+              {useImages === null
+                ? "Stored in the calibration source's settings: it loads once the calibration folder is set."
+                : useImages
+                  ? "Pick the origin and measure scale on calibration images."
+                  : "No images required. Type the origin, scale and Δt."}
             </p>
           </div>
 
@@ -836,30 +868,33 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           {saveError && <p className="text-xs text-red-600">{saveError}</p>}
 
           {/* Section 1: Calibration Source Path (primary input). Shown in both modes:
-              the model is saved under this folder, images or not. */}
+              the model is saved under this folder, images or not. Until the source's settings
+              load, the box takes a source of images (the picker's own mode), so the first path
+              of a source can be picked and filled; only a source the settings say is image-less
+              narrows it to a folder. */}
           <div className="space-y-2">
             <Label className="text-sm font-medium">
-              {useImages ? "Calibration Images Location" : "Calibration Folder"}
+              {imageLess ? "Calibration Folder" : "Calibration Images Location"}
             </Label>
             <PathPicker
               value={calibrationSources[sourcePathIdx] || ""}
               onChange={setSourcePath}
               onPick={pickSourcePath}
               onBlurPath={leaveSourcePath}
-              mode={useImages ? "source" : "folder"}
-              placeholder={useImages ? "/path/to/calibration/images" : "/path/to/calibration/folder"}
-              aria-label={useImages ? "Calibration images location" : "Calibration folder"}
-              dialogTitle={useImages ? "Choose the calibration images" : "Choose the calibration folder"}
+              mode={imageLess ? "folder" : "source"}
+              placeholder={imageLess ? "/path/to/calibration/folder" : "/path/to/calibration/images"}
+              aria-label={imageLess ? "Calibration folder" : "Calibration images location"}
+              dialogTitle={imageLess ? "Choose the calibration folder" : "Choose the calibration images"}
             />
             <CalibrationSourceLine
-              line={useImages ? fillLines.view(sourcePathIdx, calibrationSources[sourcePathIdx] ?? "") : null}
+              line={imageLess ? null : fillLines.view(sourcePathIdx, calibrationSources[sourcePathIdx] ?? "")}
               onPickRecording={pickSourcePath}
               onApplyCameras={applyDetectedCameras}
             />
             <p className="text-xs text-muted-foreground">
-              {useImages
-                ? "Full path to directory containing calibration images. Camera subfolders (if enabled) are relative to this path. The model is saved in this folder."
-                : "The model is saved in this folder. No images are required."}
+              {imageLess
+                ? "The model is saved in this folder. No images are required."
+                : "Full path to directory containing calibration images. Camera subfolders (if enabled) are relative to this path. The model is saved in this folder."}
             </p>
           </div>
 
@@ -891,13 +926,13 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             </div>
           </div>
 
-          {/* Section 3: Image configuration */}
-          {useImages && (<>
+          {/* Section 3: Image configuration (shown once the settings say the source has images) */}
+          {useImages === true && (<>
           <div className="grid md:grid-cols-2 gap-4">
             <div>
               <Label className="text-sm font-medium">Image Type</Label>
               <Select value={imageType} onValueChange={setImageType}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="Choose the image type" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="standard">Standard (TIFF/PNG/JPG)</SelectItem>
                   <SelectItem value="cine">Phantom CINE</SelectItem>
@@ -913,18 +948,20 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             </div>
           </div>
 
-          <FirstFrameNumber imageType={imageType} zeroBased={zeroBasedIndexing} onChange={setZeroBasedIndexing} />
+          <FirstFrameNumber imageType={imageType}
+            zeroBased={loaded(zeroBasedIndexing, "image.zero_based_indexing")} onChange={setZeroBasedIndexing} />
 
           <Im7SubfolderToggle
             id="sf-use-camera-subfolders"
             imageType={imageType}
             cameraCount={config?.paths?.camera_count}
-            checked={useCameraSubfolders}
+            checked={loaded(useCameraSubfolders, "image.use_camera_subfolders")}
             onCheckedChange={setUseCameraSubfolders}
           />
 
           {/* Camera subfolder names — only when using camera subfolders */}
-          {usesCameraFolders(imageType, config?.paths?.camera_count, useCameraSubfolders) && cameraOptions.length > 1 && (
+          {usesCameraFolders(imageType, config?.paths?.camera_count, loaded(useCameraSubfolders, "image.use_camera_subfolders"))
+            && cameraOptions.length > 1 && (
             <CameraSubfolderInputs
               cameras={cameraOptions}
               cameraSubfolders={cameraSubfolders}
@@ -1103,36 +1140,43 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
           {/* Actions */}
           <div className="border-t pt-4 flex gap-2 items-center flex-wrap">
-            <Button onClick={generate} disabled={c2.busy || !originPx || !sourcePathSet}
+            <Button onClick={generate} disabled={c2.busy || !originPx || !sourcePathSet || useImages === null}
                     className="bg-blue-600 hover:bg-blue-700 text-white"
                     title={!sourcePathSet
-                      ? (useImages ? "Set the calibration images location first" : "Set the calibration folder first")
-                      : !originPx
-                        ? (useImages ? "Pick the origin first" : "Enter the origin pixel coordinates first")
-                        : undefined}>
+                      ? (imageLess ? "Set the calibration folder first" : "Set the calibration images location first")
+                      : useImages === null
+                        ? "Wait for the calibration settings to load"
+                        : !originPx
+                          ? (useImages ? "Pick the origin first" : "Enter the origin pixel coordinates first")
+                          : undefined}>
               {c2.busy ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Generating…</> : "Generate Model"}
             </Button>
 
-            {/* Calibrate Vectors: PIV type + target datasets (same control as the other tabs) */}
+            {/* Calibrate Vectors: PIV type + target datasets (same control as the other tabs). The
+                type is the settings file's, so both wait for it to load. */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-medium">Calibrate vectors:</span>
-              <Select value={vectorTypeName} onValueChange={handleVectorTypeChange}
-                      disabled={applyRunning}>
-                <SelectTrigger className="w-[130px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="instantaneous">Instantaneous</SelectItem>
-                  <SelectItem value="ensemble">Ensemble</SelectItem>
-                </SelectContent>
-              </Select>
+              {vectorTypeName !== null && (
+                <Select value={vectorTypeName} onValueChange={handleVectorTypeChange}
+                        disabled={applyRunning}>
+                  <SelectTrigger className="w-[130px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="instantaneous">Instantaneous</SelectItem>
+                    <SelectItem value="ensemble">Ensemble</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
               <ApplyDatasetButtons
                 basePaths={basePaths}
                 defaultIdx={defaultDatasetIdx(config)}
                 jobs={applyJobs}
                 onApply={runApply}
-                disabled={!result}
-                title={!result ? "Generate the model first" : "Calibrate vectors"}
+                disabled={!result || vectorTypeName === null}
+                title={!result
+                  ? "Generate the model first"
+                  : vectorTypeName === null ? "Wait for the calibration settings to load" : "Calibrate vectors"}
                 buttonClassName="bg-green-600 hover:bg-green-700 text-white"
                 cameraCount={cameraOptions.length}
               />
