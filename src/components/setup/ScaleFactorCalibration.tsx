@@ -564,7 +564,16 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     if (restoredFor.current === key) return;
     restoredFor.current = key;
     (async () => {
+      // The previous camera or source's error does not describe this one.
+      c2.setError(null);
       const m = await c2.loadModel(locator());
+      // A model that is there but refused (made by an older PIVTOOLs, unreadable) answers its
+      // reason: shown, never read as "no model yet".
+      if (m && typeof m.error === "string") {
+        setResult(null);
+        c2.setError(`The saved model cannot be used: ${m.error}`);
+        return;
+      }
       if (m?.exists && m.model_type === "scale_factor" && Array.isArray(m.origin_px)) {
         setResult(m);
         setOriginPx([Number(m.origin_px[0]), Number(m.origin_px[1])]);
