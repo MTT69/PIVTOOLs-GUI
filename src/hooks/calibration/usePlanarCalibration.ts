@@ -141,7 +141,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
 
   // ---------- Click session, answers and skips ----------
   const [answers, setAnswers] = useState<Record<string, ViewClickAnswer>>({});
-  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
 
   const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
     const answer = await (isStepped ? steppedSave : flatSave)(target, request);
@@ -157,18 +157,25 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     ? stepped.overlay
     : (camera != null ? core.detections[camera] ?? {} : {});
 
-  // A new detection set starts with no skips and no answers.
-  const viewsSig = views.map((v) => `${viewKey(v.camera, v.frame)}=${v.status}`).join(',');
+  // Another set of views (another camera, source or view count) starts with no skips and no
+  // answers; a status change within the set (a view clicked) keeps the others'.
+  const viewSetKey = views.map((v) => viewKey(v.camera, v.frame)).join(',');
   useEffect(() => {
-    setSkipped(new Set());
+    setSkipRequests(new Set());
     setAnswers({});
-  }, [viewsSig]);
+  }, [viewSetKey]);
+
+  /** The skips in force: views still needing clicks, with none stored, that the user skipped. */
+  const skipped = useMemo((): ReadonlySet<string> => new Set(views
+    .filter((v) => v.status === 'needs_clicks' && storedRecord(storedClicks, v.camera, v.frame) == null)
+    .map((v) => viewKey(v.camera, v.frame))
+    .filter((k) => skipRequests.has(k))), [views, storedClicks, skipRequests]);
 
   const skip = useCallback((v: ViewState) => {
-    setSkipped((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
+    setSkipRequests((prev) => new Set(prev).add(viewKey(v.camera, v.frame)));
   }, []);
   const unskip = useCallback((v: ViewState) => {
-    setSkipped((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
+    setSkipRequests((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
   }, []);
 
   /** A view the user may click: one that needs clicks, or the datum view, whose clicks set the frame. */
