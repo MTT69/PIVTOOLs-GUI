@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson, postJson, errorMessage } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 import { readClicksIgnored } from "@/lib/calibrationClicks";
+import { type FiguresUnwritten, readFiguresUnwritten } from "@/lib/figuresUnwritten";
 
 /** A joint request's fields; `source_path_idx` names the calibration source it is for. */
 export type JointRequest = { source_path_idx: number } & Record<string, unknown>;
@@ -131,6 +132,11 @@ export interface JointJobStatus {
    * figures were not written; empty when every camera's were. The calibration is unaffected.
    */
   figures_skipped?: Record<string, string>;
+  /**
+   * On completion: figure file (or figure folder) -> "<Type>: <message>" for each proof figure
+   * that could not be written; empty when every one was. Checked when the job completes.
+   */
+  figures_unwritten?: FiguresUnwritten;
   error?: string;
 }
 
@@ -274,7 +280,10 @@ export function useJointCalibration() {
             setResolveData(null);
             return null;
           }
-          setError(data.error || "grid resolve failed");
+          if (typeof data.error !== "string" || data.error === "") {
+            throw new Error(`resolve_grid answered success false with neither an error nor a reason (${JSON.stringify(data.reason)})`);
+          }
+          setError(data.error);
           setResolveData(null);
           return null;
         }
@@ -344,6 +353,9 @@ export function useJointCalibration() {
         let status: JointJobStatus;
         try {
           status = await fetchJson<JointJobStatus>(`${BASE}/joint/generate/status/${jobId}`);
+          if (status.status === "completed") {
+            readFiguresUnwritten(status.figures_unwritten, "joint/generate/status");
+          }
         } catch (e) {
           status = { status: "failed", error: errorMessage(e) };
         }
@@ -435,7 +447,12 @@ export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
       const data = await postJson(`${BASE}/joint/inputs/save`, {
         method: JOINT_METHOD, source_path_idx: sourcePathIdx, origin_mm: originMm,
       });
-      if (!data.success) throw new Error(data.error || "the joint inputs save gave no reason");
+      if (!data.success) {
+        if (typeof data.error !== "string" || data.error === "") {
+          throw new Error("joint/inputs/save answered success false without an error");
+        }
+        throw new Error(data.error);
+      }
       setStored(originMm);
       return true;
     } catch (e) {

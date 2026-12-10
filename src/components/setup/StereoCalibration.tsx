@@ -27,6 +27,7 @@ import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePanel";
 import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
@@ -533,6 +534,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     camera {model.cam2} {model.rmsCam2.toFixed(4)} px.
                   </p>
                 )}
+                {core.figuresUnwritten && <FiguresUnwrittenLines unwritten={core.figuresUnwritten} />}
                 {s.datumAnchor && (
                   <p className="text-xs text-muted-foreground">
                     Datum view labelled by: {[cam1, cam2].map((c) => `camera ${c} ${s.datumAnchor?.[c] === "clicks" ? "its clicks" : "the fiducials"}`).join(", ")}.

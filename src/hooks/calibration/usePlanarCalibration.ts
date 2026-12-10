@@ -122,7 +122,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
         setGenerateState({ status: 'failed', error: String(data.error ?? 'the fit gave no reason') });
         return;
       }
-      setGeneratedModel(token, data);
+      setGeneratedModel(token, data, 'generate_model');
       noteGenerateReply(data);
       setGenerateState({ status: 'completed' });
     } catch (e) {

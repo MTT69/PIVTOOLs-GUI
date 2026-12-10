@@ -189,7 +189,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       // for the record's angle (reloaded at once) instead of showing the other one.
       setGeneratedModel(token, {
         ...data, cam1: pair[0], cam2: pair[1], model_type: STEREO_MODEL_TYPE, stereo_angle_deg: null,
-      });
+      }, 'generate_model');
       noteGenerateReply(data);
       setGenerateState({ status: 'completed' });
       // The generate stores the detections it used: their statuses refresh the lists.

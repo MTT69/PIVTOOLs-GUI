@@ -149,14 +149,26 @@ export function useWorldFrame({
       const data = await postJson("/backend/calibration/snap_fiducial", {
         method, camera, click_x: px, click_y: py, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       });
-      if (data.snapped_x !== undefined) {
-        setClicks(prev => ({ ...prev, [role]: [data.snapped_x, data.snapped_y] }));
-        // Auto-advance origin -> +X -> +Y so a single "Set Origin" starts the sequence.
-        if (role === "origin") setMode("x_axis");
-        else if (role === "x_axis") setMode("y_axis");
-      } else {
-        setError(data.error || "Could not snap to a detected dot");
+      // A click off every dot, or against no cached datum detection, is refused (400) and thrown
+      // with the backend's error. A 200 says whether it snapped: a datum that needs clicks echoes
+      // the click unsnapped with its reason, and the joint solve takes no clicks to label it.
+      if (data.snapped === false) {
+        if (typeof data.reason !== "string" || data.reason === "") {
+          throw new Error("snap_fiducial answered snapped false without a reason");
+        }
+        setError(withJointRule(data.reason));
+        return;
       }
+      if (data.snapped !== true || typeof data.snapped_x !== "number" || typeof data.snapped_y !== "number") {
+        throw new Error(
+          `snap_fiducial answered snapped ${JSON.stringify(data.snapped)} at `
+          + `(${JSON.stringify(data.snapped_x)}, ${JSON.stringify(data.snapped_y)}), not a snapped pixel`,
+        );
+      }
+      setClicks(prev => ({ ...prev, [role]: [data.snapped_x, data.snapped_y] }));
+      // Auto-advance origin -> +X -> +Y so a single "Set Origin" starts the sequence.
+      if (role === "origin") setMode("x_axis");
+      else if (role === "x_axis") setMode("y_axis");
     } catch (e) {
       setError(calibrationFailure(sourcePathIdx, e));
     }

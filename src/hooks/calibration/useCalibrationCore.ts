@@ -20,6 +20,7 @@ import { commitCalibrationPath } from './commitCalibrationPath';
 import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
+import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored, readPixelOrNull,
@@ -239,6 +240,9 @@ export function useCalibrationCore({
   const [validating, setValidating] = useState(false);
   const [viewerRefreshKey, setViewerRefreshKey] = useState('');
   const [modelData, setModelData] = useState<ModelData | null>(null);
+  // The proof figures the last generate of this selection could not write (empty when it wrote
+  // them all); null before a generate. Held apart from modelData, which the saved record replaces.
+  const [figuresUnwritten, setFiguresUnwritten] = useState<FiguresUnwritten | null>(null);
   // The saved model's world frame (null without a model).
   const [loadedWorldFrame, setLoadedWorldFrame] = useState<WorldFramePayload | null>(null);
   // The click records stored in the model folder, by camera and view (kept after a model delete).
@@ -788,6 +792,8 @@ export function useCalibrationCore({
     : mode === 'mono'
       ? `/backend/calibration/model?method=${method}&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
       : `/backend/calibration/model?method=${method}&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
+  // Another camera or pair's model is not the one whose figures the notice names.
+  useEffect(() => { setFiguresUnwritten(null); }, [modelUrl]);
   const loadModel = useCallback(async (): Promise<ModelData | null> => {
     const idx = sourcePathIdx;
     const token = modelSeq.next();
@@ -851,19 +857,26 @@ export function useCalibrationCore({
   const loadModelRef = useRef(loadModel);
   loadModelRef.current = loadModel;
 
-  /** Token for one generate; take it before the request is sent. */
-  const beginGenerate = useCallback(() => generateSeq.next(), [generateSeq]);
+  /** Token for one generate; take it before the request is sent. The last one's figure notice goes. */
+  const beginGenerate = useCallback(() => {
+    setFiguresUnwritten(null);
+    return generateSeq.next();
+  }, [generateSeq]);
 
   /**
    * Show a freshly generated model at once, then reload the saved record: generate responses
-   * carry no stamped `geometry`/world frame, and the record is what Apply will use.
+   * carry no stamped `geometry`/world frame, and the record is what Apply will use. The answer's
+   * `figures_unwritten` is required and kept for the notice; `route` names the answer when it is
+   * missing or malformed, which throws.
    * Returns false (and changes nothing) when the selection changed or a newer generate
    * started since `token` was taken: the response belongs to another selection.
    */
-  const setGeneratedModel = useCallback((token: number, data: ModelData): boolean => {
+  const setGeneratedModel = useCallback((token: number, data: ModelData, route: string): boolean => {
     if (!generateSeq.isCurrent(token)) return false;
+    const unwritten = readFiguresUnwritten(data.figures_unwritten, route);
     setModelLoadError(null);
     setModelData(data);
+    setFiguresUnwritten(unwritten);
     void loadModelRef.current();
     return true;
   }, [generateSeq]);
@@ -874,6 +887,7 @@ export function useCalibrationCore({
   useEffect(() => {
     if (!configLoaded) return;
     setModelData(null);
+    setFiguresUnwritten(null);
     setDetections({});
     setViews([]);
     setDetectionsStale(null);
@@ -1241,7 +1255,7 @@ export function useCalibrationCore({
     loadError: [sourcesError, settingsError, modelLoadError].filter(Boolean).join(' ') || null,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
-    modelData, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
+    modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
     modelLoading, loadModel, changedSinceGenerate,
     detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,

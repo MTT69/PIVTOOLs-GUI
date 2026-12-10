@@ -1211,8 +1211,8 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                       );
                     }
                     // The axes as the plot draws them: label and units from the
-                    // plot's own answer (mm, or column and row on a field without
-                    // coordinates, y+ in the wall-units view).
+                    // plot's own answer (mm on calibrated data, px on uncalibrated,
+                    // y+ in the wall-units view).
                     const axes = meta?.axes;
                     if (!axes) {
                       return <div className="text-sm text-red-700">The plot answered without its axis labels</div>;

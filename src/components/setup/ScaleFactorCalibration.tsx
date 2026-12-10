@@ -43,7 +43,8 @@ import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { fetchCalibrationSources } from "@/lib/configBody";
 import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from "@/contexts/SettingsRefusalContext";
-import { useCalibrationApi } from "@/hooks/useCalibrationApi";
+import { type ScaleFactorGenerated, useCalibrationApi } from "@/hooks/useCalibrationApi";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { useCalibrationDefaults } from "@/hooks/calibration/useCalibrationDefaults";
 import { type AxisPair, type ImageDirection, IMAGE_DIRECTIONS } from "@/lib/calibrationBoard";
 import { readWorldFrame } from "@/lib/calibrationClicks";
@@ -226,6 +227,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // Figures are rendered by the shared CalibrationFigureGallery (keyed on `result`), so
   // there is no local figure-list state — it fetches the list for the model locator.
   const [result, setResult] = useState<any>(null);
+  // The last generate's answer and the proof figures it could not write. Shown only while that
+  // answer is the result on screen, so a loaded model or another camera's never carries it.
+  const [generated, setGenerated] = useState<ScaleFactorGenerated | null>(null);
 
   // --- Vector calibration type (rig.piv_type in the settings sidecar) ------------
   const [vectorTypeName, setVectorTypeName] = useState<PivType | null>(null);
@@ -841,7 +845,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       c2.setError("Set Δt (seconds) first — it is stamped into the model.");
       return;
     }
-    const data = await c2.generateScaleFactor({
+    const answer = await c2.generateScaleFactor({
       ...locator(),
       px_per_mm: px,
       dt: dtVal,
@@ -851,8 +855,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       frame_idx: frameIdx, image_format: imageFormat, image_type: imageType,
       use_image: useImages,
     });
-    if (data) {
-      setResult(data);
+    if (answer) {
+      setResult(answer.model);
+      setGenerated(answer);
     }
   }, [sourcePathSet, originPx, originMm, pxPerMm, dt, axes, frameIdx,
       imageFormat, imageType, useImages, locator]);
@@ -1289,6 +1294,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
               <div><span className="text-muted-foreground">Axes:</span>
                 <span className="ml-2 font-medium">+X {result.x_dir}, +Y {result.y_dir}</span></div>
             </div>
+            {generated !== null && generated.model === result && <FiguresUnwrittenLines unwritten={generated.figuresUnwritten} />}
             <CalibrationFigureGallery query={locator()} trigger={result} />
           </CardContent>
         </Card>

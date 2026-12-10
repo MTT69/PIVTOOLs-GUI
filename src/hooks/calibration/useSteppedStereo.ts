@@ -109,7 +109,7 @@ export interface SteppedStereoOptions {
   /** Show a fit's answer at once and reload the saved model (the core's generate hand-off). */
   beginGenerate: () => number;
   isGenerateCurrent: (token: number) => boolean;
-  setGeneratedModel: (token: number, data: ModelData) => boolean;
+  setGeneratedModel: (token: number, data: ModelData, route: string) => boolean;
 }
 
 /**
@@ -405,9 +405,12 @@ export function useSteppedStereo({
         setGenerateError(done.error ?? 'the fit gave no reason');
         return;
       }
-      setDatumAnchor(readAnchors(done.datum_anchor, pair));
+      const anchors = readAnchors(done.datum_anchor, pair);
       // The fit is in the pair's order and names its angle relative_angle_deg.
-      setGeneratedModel(token, { ...done, stereo_angle_deg: done.relative_angle_deg, cam1: pair[0], cam2: pair[1] });
+      setGeneratedModel(
+        token, { ...done, stereo_angle_deg: done.relative_angle_deg, cam1: pair[0], cam2: pair[1] }, 'stepped/generate_model',
+      );
+      setDatumAnchor(anchors);
     } catch (e) {
       if (gen.current !== mine) return;
       if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {
