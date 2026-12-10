@@ -28,7 +28,7 @@ import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
-import { FramePanel } from "@/components/setup/calibration/FramePanel";
+import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePanel";
 import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type BoardBlock } from "@/lib/calibrationBoard";
@@ -81,7 +81,7 @@ function pendingFrameText(board: BoardBlock | null, datumClicked: boolean): stri
   if (board == null) return "from the board, once one is chosen";
   if (board.kind === "preset") return "from the board's fiducial marks on camera 1's datum view";
   if (board.kind === "charuco") {
-    return "image-anchored on camera 1's datum view: +X is the board axis nearest image-right, +Y the axis nearest image-up, the origin the board's bottom-left corner";
+    return "image-anchored on camera 1's datum view (+X the board axis nearest image-right, +Y the axis nearest image-up, the origin the board's bottom-left corner), unless you click the origin, +X and +Y corners there";
   }
   return "from 3 clicks on camera 1's datum view, which a custom dot board needs";
 }
@@ -128,6 +128,9 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
 
   const target = clicks.target;
   const onTarget = target != null && shownCam === target.camera && currentFrame === target.frame;
+  const pointNoun = board?.kind === "charuco" ? "corner" : "dot";
+  // The other camera, when the view being clicked is one the pair is tied at by clicks.
+  const sameDotsAs = target != null && s.tiedByClicks(target.frame) ? (target.camera === cam1 ? cam2 : cam1) : null;
   const markers: MarkerPoint[] = onTarget ? clicks.markers : [];
 
   // ---------- Form fields ----------
@@ -331,7 +334,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     <NumberField value={datumFrame} rule={FRAME_NUMBER}
                       onCommit={(v) => { core.setDatumFrame(v); return true; }} />
                     <p className="text-xs text-muted-foreground mt-1">
-                      The view (1-based) both cameras are tied at, and where camera 1 sets the world frame.
+                      The view (1-based) where camera 1 sets the world frame. Both cameras must label it.
                     </p>
                   </div>
                   {board?.kind === "charuco" && (
@@ -362,6 +365,14 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                 {core.detectionsStale && !isStepped && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
                 <RedetectNotice reason={s.redetect} detecting={s.detecting} onDetect={() => void s.detect()} />
                 <ClicksIgnoredNote sentence={s.clicksIgnored} />
+                {board != null && board.kind !== "charuco" && s.views.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    The two cameras are matched dot for dot by their labels. Where either camera&apos;s view needs clicks,
+                    click the same three dots (origin, +X and +Y) in both cameras at that view: at {isStepped
+                      ? "the datum view"
+                      : "every view both cameras detect"}.
+                  </p>
+                )}
                 {[cam1, cam2].map((cam) => {
                   const camViews = s.views.filter((v) => v.camera === cam);
                   const levels = s.datumLevels.find((d) => d.camera === cam);
@@ -382,6 +393,9 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                         skipped={s.skipped}
                         activeKey={target ? viewKey(target.camera, target.frame) : null}
                         canClick={s.canClick}
+                        frameKey={viewKey(cam1, datumFrame)}
+                        pointNoun={pointNoun}
+                        note={s.tieNote}
                         onClick={(v, record) => { setActiveCam(v.camera); clicks.start({ camera: v.camera, frame: v.frame }, record); }}
                         onSkip={s.skip}
                         onUnskip={s.unskip}
@@ -391,7 +405,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     </div>
                   );
                 })}
-                <ClickPanel clicks={clicks} setsWorldFrame={target != null && target.camera === cam1 && target.frame === datumFrame} />
+                <ClickPanel clicks={clicks} setsWorldFrame={target != null && target.camera === cam1 && target.frame === datumFrame}
+                  pointNoun={pointNoun} sameDotsAs={sameDotsAs} />
 
                 {core.validation?.valid && shownCam != null && (
                   <div className="space-y-2">
@@ -439,7 +454,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     sourcePathIdx={sourcePathIdx} refreshKey={core.viewerRefreshKey} />
                 ) : (
                   <p className="text-sm">
-                    The world frame will be taken {pendingFrameText(board, s.datumClicked)}. +Z = +X × +Y points toward camera 1.
+                    The world frame will be taken {pendingFrameText(board, s.datumClicked)}. {Z_AXIS_TEXT}
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">

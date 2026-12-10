@@ -19,8 +19,14 @@ export interface ViewStatusListProps {
   skipped: ReadonlySet<string>;
   /** The view being clicked now, by `viewKey`. */
   activeKey: string | null;
-  /** Whether a row may be clicked: views that need clicks, and the view that sets the world frame. */
+  /** Whether a row may be clicked (`useBoardClicks.canClick`). */
   canClick: (view: ViewState) => boolean;
+  /** The view whose clicks set the world frame (camera 1's datum view), by `viewKey`. */
+  frameKey: string | null;
+  /** What the board's labelled points are called: dots, or a ChArUco board's corners. */
+  pointNoun: "dot" | "corner";
+  /** A line of guidance under a row (a stereo pair's same-dot clicks), null for none. */
+  note?: (view: ViewState) => string | null;
   onClick: (view: ViewState, record: ClickRecord | null) => void;
   onSkip: (view: ViewState) => void;
   onUnskip: (view: ViewState) => void;
@@ -33,14 +39,18 @@ export interface ViewStatusListProps {
  * The status line of one view: its detection, its stored clicks, and the last click save. A
  * refused removal (e.g. the view's image could not be read) leaves the stored clicks in place.
  */
-function statusText(view: ViewState, record: ClickRecord | null, save: ViewSave | undefined, skipped: boolean): string {
+function statusText(
+  view: ViewState, record: ClickRecord | null, save: ViewSave | undefined, skipped: boolean,
+  setsFrame: boolean, pointNoun: "dot" | "corner",
+): string {
   if (save && save.answer.status === "refused") {
     return save.removal ? `clicks not removed: ${save.answer.reason}` : `clicks refused: ${save.answer.reason}`;
   }
   if (skipped) return `skipped, left out of the fit (${view.reason})`;
   if (view.status === "ok") {
-    const dots = `${view.nPoints} dots labelled`;
-    return record ? `${dots}; its clicks set the world frame` : dots;
+    const points = `${view.nPoints} ${pointNoun}s labelled`;
+    if (!record) return points;
+    return setsFrame ? `${points}; its clicks set the world frame` : `${points}; its clicks are saved`;
   }
   if (view.status === "refused") return `refused: ${view.reason}`;
   if (record) return "labelled from its stored clicks";
@@ -49,13 +59,14 @@ function statusText(view: ViewState, record: ClickRecord | null, save: ViewSave 
 
 /**
  * One row per camera and view: ok, needs 3 clicks, or refused, each with its reason. The user
- * clicks only the views that need it, or skips a view, which is then left out
+ * clicks the views that take clicks, or skips a view that needs them, which is then left out
  * of the fit with its reason shown. A view's stored clicks can be removed. A refused click save
  * or removal shows its reason (e.g. a mirrored click set, an image that could not be read) on the
  * view's row.
  */
 export function ViewStatusList({
-  views, stored, answers, skipped, activeKey, canClick, onClick, onSkip, onUnskip, onClearClicks, disabled,
+  views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, onClick, onSkip, onUnskip,
+  onClearClicks, disabled,
 }: ViewStatusListProps) {
   if (views.length === 0) return null;
   const counts = { ok: 0, needs: 0, refused: 0 };
@@ -79,6 +90,7 @@ export function ViewStatusList({
               const record = storedRecord(stored, v.camera, v.frame);
               const save = answers[key];
               const isSkipped = skipped.has(key);
+              const guidance = note?.(v) ?? null;
               const tone = save?.answer.status === "refused" || v.status === "refused"
                 ? "text-red-700"
                 : v.status === "ok" || record
@@ -89,8 +101,9 @@ export function ViewStatusList({
                   <td className="px-2 py-1 whitespace-nowrap"><CameraName camera={v.camera} /></td>
                   <td className="px-2 py-1 whitespace-nowrap">view {v.frame}</td>
                   <td className={`px-2 py-1 ${tone}`}>
-                    {statusText(v, record, save, isSkipped)}
+                    {statusText(v, record, save, isSkipped, key === frameKey, pointNoun)}
                     {save && save.answer.status === VIEW_CLEARED && <span className="text-muted-foreground"> (clicks removed)</span>}
+                    {guidance && <span className="block text-blue-700">{guidance}</span>}
                   </td>
                   <td className="px-2 py-1 whitespace-nowrap text-right space-x-1">
                     {canClick(v) && !isSkipped && (

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { postJson } from '@/lib/api';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
-import { boardTakesClicks } from '@/lib/calibrationBoard';
+import { clicksLabelViews } from '@/lib/calibrationBoard';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewSave,
   type ViewState, readClicksIgnored, storedRecord, viewKey,
@@ -52,9 +52,11 @@ function readSavedStamp(value: unknown): string | null {
  * whether the fix_k2 box applies.
  *
  * The world frame is the first camera's (the mono camera, or camera 1 of a pair): its datum view
- * may be clicked to set the frame, and any camera's view that needs clicks may be clicked or
- * skipped. A flat click save echoes the stamp of the detections the clicks were made on (the
- * core holds it); a save answered `stale` asks for a detection (`core.redetect`).
+ * may be clicked to set the frame (on a ChArUco board, the only view that takes clicks), and any
+ * camera's view that needs clicks may be clicked or skipped. In a dot-board stereo pair, both
+ * cameras' views at a view tied by clicks take the same three dots. A flat click save echoes the
+ * stamp of the detections the clicks were made on (the core holds it); a save answered `stale`
+ * asks for a detection (`core.redetect`).
  */
 export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardClicksOptions) {
   const { defaults } = useCalibrationDefaults();
@@ -71,26 +73,30 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const datumKeysRef = useRef<Record<number, string>>({});
 
   const flatSnap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
-    // Only the datum view is cached for snapping; another view keeps its clicked pixel and is
+    // The datum view, and any view the board labelled (a stereo pair's other camera at a view the
+    // two are tied at), snap to their labelled points: the backend caches the one view it is asked
+    // to detect for snapping, per camera. A view that needs clicks keeps its clicked pixel and is
     // labelled from the clicks when they are saved.
-    if (target.frame !== datumFrame) return null;
+    const labelled = core.views.some((v) => v.camera === target.camera && v.frame === target.frame && v.status === 'ok');
+    if (target.frame !== datumFrame && !labelled) return null;
     const body = {
-      method, ...cameraBody, camera: target.camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+      method, ...cameraBody, camera: target.camera, source_path_idx: sourcePathIdx, datum_frame: target.frame,
       image_format: imageFormat, image_type: imageType,
     };
-    if (datumKeysRef.current[target.camera] !== selectionKey) {
+    const cacheKey = `${selectionKey}|${target.frame}`;
+    if (datumKeysRef.current[target.camera] !== cacheKey) {
       const d = await postJson('/backend/calibration/detect_datum', body);
-      // A datum that needs clicks is cached too (the snap then answers snapped:false, and the
-      // click is labelled when it is saved). A refused datum, or a reply with no status (the
+      // A view that needs clicks is cached too (the snap then answers snapped:false, and the
+      // click is labelled when it is saved). A refused view, or a reply with no status (the
       // board could not be resolved), is not.
       if (d.status !== 'ok' && d.status !== 'needs_clicks') {
-        throw new Error(`camera ${target.camera}'s datum view was not detected: ${d.reason || d.error || 'no reason given'}`);
+        throw new Error(`camera ${target.camera}'s view ${target.frame} was not detected: ${d.reason || d.error || 'no reason given'}`);
       }
       noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
-      datumKeysRef.current[target.camera] = selectionKey;
+      datumKeysRef.current[target.camera] = cacheKey;
     }
     return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
-  }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored]);
+  }, [core.views, method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored]);
 
   /**
    * Save (or with null, remove) one view's clicks over the detections they were made on. A view
@@ -166,15 +172,61 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     setSkipRequests((prev) => { const next = new Set(prev); next.delete(viewKey(v.camera, v.frame)); return next; });
   }, []);
 
+  // ---------- Which views take clicks ----------
+  const viewAt = useCallback((camera: number, frame: number) => (
+    views.find((x) => x.camera === camera && x.frame === frame)
+  ), [views]);
+
   /**
-   * A view the user may click: one that needs clicks (any camera), or the frame camera's datum
-   * view, whose clicks set the world frame. Another camera sets no frame, so its labelled datum
-   * view is not clicked.
+   * Whether a dot-board stereo pair ties its two cameras' labels at `frame` by clicks: a view the
+   * pair is tied at (stepped, the datum view; flat, every view neither camera refused) where
+   * either camera's view needs clicks or holds clicks. The user then clicks the same origin, +X
+   * and +Y dots in both cameras there.
    */
-  const canClick = useCallback((v: ViewState) => (
-    board != null && boardTakesClicks(board) && v.status !== 'refused'
-    && (v.status === 'needs_clicks' || (v.camera === frameCamera && v.frame === datumFrame))
-  ), [board, frameCamera, datumFrame]);
+  const tiedByClicks = useCallback((frame: number): boolean => {
+    if (cameras.length < 2 || board == null || !clicksLabelViews(board)) return false;
+    const pairedHere = isStepped
+      ? frame === datumFrame
+      : cameras.every((c) => { const v = viewAt(c, frame); return v != null && v.status !== 'refused'; });
+    return pairedHere && cameras.some((c) => (
+      viewAt(c, frame)?.status === 'needs_clicks' || storedRecord(storedClicks, c, frame) != null
+    ));
+  }, [cameras, board, isStepped, datumFrame, viewAt, storedClicks]);
+
+  /**
+   * A view the user may click. On a dot board: one that needs clicks (any camera); the frame
+   * camera's datum view, whose clicks set the world frame; and in a stereo pair both cameras' views
+   * at a view tied by clicks. On a ChArUco board, whose corner ids label every view: the frame
+   * camera's datum view only, whose clicks set the world frame in place of the image default.
+   */
+  const canClick = useCallback((v: ViewState): boolean => {
+    if (board == null || v.status === 'refused') return false;
+    const frameView = v.camera === frameCamera && v.frame === datumFrame;
+    if (!clicksLabelViews(board)) return frameView;
+    return v.status === 'needs_clicks' || frameView || tiedByClicks(v.frame);
+  }, [board, frameCamera, datumFrame, tiedByClicks]);
+
+  /**
+   * What a stereo view's row says about tying the pair there, null when nothing: at a view tied
+   * by clicks, a camera without clicks is asked for the same three dots the other camera needs or
+   * holds.
+   */
+  const tieNote = useCallback((v: ViewState): string | null => {
+    if (v.status === 'refused' || !tiedByClicks(v.frame) || storedRecord(storedClicks, v.camera, v.frame) != null) {
+      return null;
+    }
+    const other = cameras.find((c) => c !== v.camera);
+    if (other == null) return null;
+    if (storedRecord(storedClicks, other, v.frame) != null) {
+      return `camera ${other} has clicks at this view; where either camera is labelled by its clicks, `
+        + `click the same origin, +X and +Y dots here`;
+    }
+    const otherView = viewAt(other, v.frame);
+    if (otherView?.status === 'needs_clicks' && !skipped.has(viewKey(other, v.frame))) {
+      return `camera ${other} needs clicks at this view: click the same origin, +X and +Y dots in both cameras`;
+    }
+    return null;
+  }, [tiedByClicks, storedClicks, cameras, viewAt, skipped]);
 
   /** Whether the frame camera's datum view holds clicks: the frame is then the clicks', and no origin is typed. */
   const datumClicked = frameCamera != null && datumFrame != null && storedRecord(storedClicks, frameCamera, datumFrame) != null;
@@ -260,7 +312,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
 
   return {
     selectionKey, frameCamera,
-    views, storedClicks, answers, skipped, skip, unskip, canClick, clicks, datumClicked,
+    views, storedClicks, answers, skipped, skip, unskip, canClick, tiedByClicks, tieNote, clicks, datumClicked,
     originX, setOriginX, originY, setOriginY, typedOrigin, generateOrigin,
     datumState, generateBlocked, showFixK2, fitViewCounts, fewViewLimit,
   };
