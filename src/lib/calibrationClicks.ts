@@ -51,6 +51,42 @@ export interface ClickRequest {
 /** `{"<camera>": {"<frame>": request, or null to clear the view's stored clicks}}`. */
 export type ClicksBody = Record<string, Record<string, ClickRequest | null>>;
 
+/**
+ * One view's clicks in a click save, or null to remove its stored ones. A save names one view, or
+ * both cameras of a stereo pair at a view where the same three dots are clicked in both: one
+ * request, since each save answers the detection stamp the next one echoes.
+ */
+export interface ViewClickEntry {
+  camera: number;
+  /** 1-based view (frame) number. */
+  frame: number;
+  request: ClickRequest | null;
+}
+
+/** The `clicks` of a click save naming `entries`. */
+export function clicksBody(entries: readonly ViewClickEntry[]): ClicksBody {
+  const body: ClicksBody = {};
+  for (const e of entries) (body[String(e.camera)] ??= {})[String(e.frame)] = e.request;
+  return body;
+}
+
+/** Each entry's answer in a click save reply's `views`, in the entries' order; undefined where it has none. */
+export function viewAnswers(views: unknown, entries: readonly ViewClickEntry[]): (ViewClickAnswer | undefined)[] {
+  const byCamera = views as Record<string, Record<string, ViewClickAnswer> | undefined> | null | undefined;
+  return entries.map((e) => byCamera?.[String(e.camera)]?.[String(e.frame)]);
+}
+
+/** Every entry's answer of a save that wrote; a view the reply does not answer throws naming it and the route. */
+export function requireViewAnswers(
+  answers: readonly (ViewClickAnswer | undefined)[], entries: readonly ViewClickEntry[], route: string,
+): ViewClickAnswer[] {
+  return entries.map((e, i) => {
+    const a = answers[i];
+    if (!a) throw new Error(`${route} answered nothing for camera ${e.camera}, view ${e.frame}`);
+    return a;
+  });
+}
+
 /** One stored click on a dot board: its pixel and the drawing label of the dot it snapped to. */
 export interface DotClickLabel {
   px: Pixel;

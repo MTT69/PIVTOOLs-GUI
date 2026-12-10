@@ -24,6 +24,8 @@ import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { type RowStatus, ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { CharucoLinkPanel } from "@/components/setup/calibration/CharucoLinkPanel";
 import { JointGridViewer } from "@/components/setup/calibration/JointGridViewer";
+import { MovedBoardBadge } from "@/components/setup/calibration/JointImageTable";
+import { JointPlacePanel, JointTiePanel, JointTiesList } from "@/components/setup/calibration/JointTiePanels";
 import { JointJobProgress } from "@/components/setup/calibration/JointJobProgress";
 import { JointModelResults } from "@/components/setup/calibration/JointModelResults";
 import { JointOriginInput } from "@/components/setup/calibration/JointOriginInput";
@@ -36,7 +38,7 @@ import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
-import { labelledByText } from "@/lib/jointCalibration";
+import { type ImageRef, labelledByText, placementAt } from "@/lib/jointCalibration";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
@@ -114,7 +116,8 @@ export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
         </Card>
         {core.formReady && (planar.multiCamera
           ? core.jointModel && (
-            <JointModelResults model={core.jointModel} cameraOptions={core.cameraOptions} sourcePathIdx={core.sourcePathIdx} />
+            <JointModelResults model={core.jointModel} cameraOptions={core.cameraOptions} sourcePathIdx={core.sourcePathIdx}
+              placements={planar.ties.placements} />
           )
           : <ModelResults planar={planar} />)}
       </div>
@@ -396,7 +399,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
         disabled={clicks.busy || planar.detecting}
       />
       <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === camera && target.frame === datumFrame}
-        pointNoun={pointNoun} sameDotsAs={null} />
+        pointNoun={pointNoun} />
     </div>
   );
 }
@@ -404,10 +407,11 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
 /**
  * Detect on a multi-camera rig: the datum view (camera 1's image there holds the world frame),
  * Detect for every camera, one status list per camera saying how each image is labelled, the
- * click panel for camera 1's datum view, and the rig's images with the live global grid.
+ * click panel for camera 1's datum view, Tie and Place on each image nothing labels (with the
+ * open tie or placement, and the saved ones), and the rig's images with the live global grid.
  */
 function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFrame: number }) {
-  const { core, clicks } = planar;
+  const { core, clicks, ties } = planar;
   const frameCamera = core.cameras[0];
   const [shownCamera, setShownCamera] = useState<number>(frameCamera);
   const shown = core.cameras.includes(shownCamera) ? shownCamera : frameCamera;
@@ -433,6 +437,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
     (v: ViewState) => datumMismatch != null && v.camera === frameCamera && v.frame === datumFrame,
     [datumMismatch, frameCamera, datumFrame],
   );
+  const placements = ties.placements;
   const describe = useCallback((v: ViewState): RowStatus | null => {
     // Datum clicks made on another image are refused on the datum row, never moved to it.
     if (datumMismatch && isRefusedDatumRow(v)) return { text: datumMismatch, tone: "refused" };
@@ -447,22 +452,63 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
         return { text: `${points} labelled by its clicks, which set the world frame`, tone: "labelled" };
       case "pairing":
         return {
-          text: `${points}, ${labelledByText(im.labelledBy, im.partner)}${im.movedBoard ? " (moved-board link)" : ""}`,
+          text: `${points}, ${labelledByText(im.labelledBy, im.partner, null)}`,
+          tone: "labelled",
+          badge: im.movedBoard ? <MovedBoardBadge /> : undefined,
+        };
+      case "placed":
+        return {
+          text: `${points}, ${labelledByText(im.labelledBy, null, placementAt(placements, v.camera, v.frame)?.index ?? null)}`,
           tone: "labelled",
         };
       case "skipped":
         return { text: "skipped, left out of the solve", tone: "skipped" };
       case "unlabelled":
         return {
-          text: `not labelled yet${im.reason ? ` (${im.reason})` : ""}: tie it to a labelled image, or skip it`,
+          text: `not labelled yet${im.reason ? ` (${im.reason})` : ""}: ${charuco
+            ? "skip it"
+            : "tie it to a labelled image, place it by its board index, or skip it"}`,
           tone: "waiting",
         };
     }
-  }, [datumMismatch, isRefusedDatumRow, imageAt, pointNoun, charuco]);
+  }, [datumMismatch, isRefusedDatumRow, imageAt, pointNoun, charuco, placements]);
 
+  // One click session at a time: the datum clicks, a tie or a placement.
   const startClicks = (v: ViewState, record: ClickRecord | null) => {
+    ties.close();
     setShownCamera(v.camera);
     clicks.start({ camera: v.camera, frame: v.frame }, record);
+  };
+  const startTie = (image: ImageRef) => { clicks.cancel(); ties.startTie(image); };
+  const startPlacement = (image: ImageRef) => { clicks.cancel(); ties.startPlacement(image); };
+  const busy = clicks.busy || planar.detecting || planar.skipSaving || ties.busy || ties.removing;
+
+  /** Tie and Place on an image that waits for one (a ChArUco board's corner ids tie nothing). */
+  const rowActions = (v: ViewState): React.ReactNode => {
+    const im = imageAt.get(viewKey(v.camera, v.frame));
+    if (charuco || !im?.needsTie) return null;
+    const image: ImageRef = [v.camera, v.frame];
+    return (
+      <>
+        <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={busy}
+          title={im.candidates.length === 0 ? "No image is labelled yet to tie it to" : undefined}
+          onClick={() => startTie(image)}>
+          Tie
+        </Button>
+        <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={busy}
+          onClick={() => startPlacement(image)}>
+          Place
+        </Button>
+      </>
+    );
+  };
+  const pairViewer = {
+    sourcePathIdx: core.sourcePathIdx,
+    numImages: core.frameCount,
+    refreshKey: core.viewerRefreshKey,
+    showOverlay: core.showOverlay,
+    onShowOverlayChange: core.setShowOverlay,
+    loading: core.modelLoading || planar.detecting,
   };
 
   return (
@@ -518,6 +564,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
               canSkip={planar.canSkip}
               describe={describe}
               clearsElsewhere={isRefusedDatumRow}
+              actions={rowActions}
               frameKey={viewKey(frameCamera, datumFrame)}
               pointNoun={pointNoun}
               onClick={startClicks}
@@ -527,16 +574,17 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
                 if (isRefusedDatumRow(v)) planar.clearDatumClicks();
                 else void clicks.removeClicks({ camera: v.camera, frame: v.frame });
               }}
-              disabled={clicks.busy || planar.detecting || planar.skipSaving}
+              disabled={busy}
             />
           </div>
         );
       })}
       <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === frameCamera && target.frame === datumFrame}
-        pointNoun={pointNoun} sameDotsAs={null} />
+        pointNoun={pointNoun} />
       {charuco && resolve && <CharucoLinkPanel images={resolve.images} />}
-      {/* The pairing walk goes here, between the status lists and the rig viewer: it ties each
-          image the board does not label to a labelled one (from `core.jointResolve.walk`). */}
+      <JointTiePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
+      <JointPlacePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
+      {!charuco && <JointTiesList ties={ties} disabled={busy} />}
       {core.validation?.valid && (
         <JointGridViewer
           sourcePathIdx={core.sourcePathIdx}

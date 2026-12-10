@@ -12,6 +12,8 @@ import {
 export interface RowStatus {
   text: string;
   tone: "labelled" | "waiting" | "skipped" | "refused";
+  /** A badge after the text (a multi-camera moved-board tie), absent for none. */
+  badge?: React.ReactNode;
 }
 
 const TONE_CLASS: Record<RowStatus["tone"], string> = {
@@ -56,6 +58,8 @@ export interface ViewStatusListProps {
    * `onClearClicks` then removes those.
    */
   clearsElsewhere?: (view: ViewState) => boolean;
+  /** Buttons of a row beside Click and Skip (a multi-camera image's Tie and Place), null for none. */
+  actions?: (view: ViewState) => React.ReactNode;
   onClick: (view: ViewState, record: ClickRecord | null) => void;
   onSkip: (view: ViewState) => void;
   onUnskip: (view: ViewState) => void;
@@ -95,7 +99,7 @@ function statusText(
  */
 export function ViewStatusList({
   views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, canSkip, describe, clearsElsewhere,
-  onClick, onSkip, onUnskip, onClearClicks, disabled,
+  actions, onClick, onSkip, onUnskip, onClearClicks, disabled,
 }: ViewStatusListProps) {
   if (views.length === 0) return null;
   const counts = { ok: 0, needs: 0, refused: 0 };
@@ -144,10 +148,12 @@ export function ViewStatusList({
                   <td className="px-2 py-1 whitespace-nowrap">view {v.frame}</td>
                   <td className={`px-2 py-1 ${tone}`}>
                     {described ? described.text : statusText(v, record, save, isSkipped, key === frameKey, pointNoun)}
+                    {described?.badge}
                     {save && save.answer.status === VIEW_CLEARED && <span className="text-muted-foreground"> (clicks removed)</span>}
                     {guidance && <span className="block text-blue-700">{guidance}</span>}
                   </td>
                   <td className="px-2 py-1 whitespace-nowrap text-right space-x-1">
+                    {actions?.(v)}
                     {canClick(v) && !isSkipped && (
                       <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={disabled}
                         onClick={() => onClick(v, record)}>

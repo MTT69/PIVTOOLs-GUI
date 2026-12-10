@@ -7,6 +7,7 @@ import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
 import { useSteppedPlanar } from './useSteppedPlanar';
 import { useJointSolve } from './useJointSolve';
+import { useJointTies } from './useJointTies';
 
 /** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
 export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
@@ -34,7 +35,7 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
  * (the joint solve takes no stepped board). Every view is detected and shown with its status;
  * camera 1's datum view may be clicked to set the frame. Single camera: the views that need
  * clicks are clicked or skipped. Multi-camera: an image the board does not label is tied to a
- * labelled one by a pairing, or skipped.
+ * labelled one, placed by its board index, or skipped (`ties`).
  */
 export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
   const calibrationFailure = useCalibrationFailure();
@@ -95,6 +96,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   // The clicks, skips, typed origin, Calibrate gate and fix_k2 box, shared with the Stereo tab.
   const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: modelType === 'pinhole' });
   const { generateBlocked, generateOrigin, selectionKey } = boardClicks;
+  const ties = useJointTies({ core, snap: boardClicks.snap, stepped: isStepped, selectionKey });
 
   const overlay: Record<number, FrameDetection> = isStepped
     ? stepped.overlay
@@ -161,7 +163,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   return {
     core, backend, isStepped, multiCamera,
     modelType, setModelType, minCorners, setMinCorners,
-    ...boardClicks, overlay,
+    ...boardClicks, overlay, ties,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectError: isStepped ? stepped.error : core.detectError,
     clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,

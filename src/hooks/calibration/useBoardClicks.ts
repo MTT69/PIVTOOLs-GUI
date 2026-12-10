@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { backendError, postJson } from '@/lib/api';
+import { backendError, errorMessage, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { clicksLabelViews } from '@/lib/calibrationBoard';
 import { datumClicksMismatch, readJointWrite } from '@/lib/jointCalibration';
 import {
-  type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewSave,
-  type ViewState, readClicksIgnored, storedRecord, viewKey,
+  type ClickRecord, type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer,
+  type ViewClickEntry, type ViewSave, type ViewState, clicksBody, readClicksIgnored, requireViewAnswers,
+  storedRecord, viewAnswers, viewKey,
 } from '@/lib/calibrationClicks';
 import type { CalibrationCore } from './useCalibrationCore';
 import { useCalibrationDefaults } from './useCalibrationDefaults';
-import { type ClickTarget, useViewClicks } from './useViewClicks';
+import { type ClickTarget, useClickPicks, useViewClicks } from './useViewClicks';
 
 /** One camera's datum view as the generate needs it: labelled by the board, by its clicks, or not. */
 export type DatumState =
@@ -26,7 +27,8 @@ export interface SteppedClickRoutes {
   /** Per camera, the poses a fit of the stored sequence fits (`n_fit_views`); null until one is read. */
   fitViewCounts: Record<number, number> | null;
   snap: (target: ClickTarget, px: number, py: number) => Promise<SnapAnswer | null>;
-  saveClicks: (target: ClickTarget, request: ClickRequest | null) => Promise<ViewClickAnswer>;
+  /** Save the clicks of one view, or of both cameras' views at one view of a stereo pair, in one request. */
+  saveClicks: (entries: readonly ViewClickEntry[]) => Promise<ViewClickAnswer[]>;
 }
 
 export interface BoardClicksOptions {
@@ -58,7 +60,8 @@ function readSavedStamp(value: unknown): string | null {
  * camera's view that needs clicks may be clicked or skipped. In a dot-board stereo pair, both
  * cameras' views at a view tied by clicks take the same three dots. A flat click save echoes the
  * stamp of the detections the clicks were made on (the core holds it); a save answered `stale`
- * asks for a detection (`core.redetect`).
+ * asks for a detection (`core.redetect`). A stereo pair's two views at a view tied by clicks are
+ * clicked side by side and saved together (`sameDots`).
  *
  * On a multi-camera rig (`core.multiCamera`) only camera 1's datum view takes clicks here, saved
  * through `joint/datum/save`; the other images are tied by pairings. A skip is saved through
@@ -110,26 +113,27 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   }, [core.views, method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored]);
 
   /**
-   * Save (or with null, remove) one view's clicks over the detections they were made on. A view
-   * the clicks cannot label is answered refused with its reason; a save that wrote nothing adds
-   * its own reason to the refused view's, and throws it otherwise.
+   * Save (or with null, remove) the clicks of views over the detections they were made on, in one
+   * request; answers each view, in order. A view the clicks cannot label is answered refused with
+   * its reason, and the others are saved. A save that wrote nothing adds its own reason to the
+   * refused views' when every view was refused, and throws it otherwise.
    */
-  const flatSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
+  const flatSave = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
     const sentStamp = detectionStamp;
     const data = await postJson('/backend/calibration/clicks/save', {
       method, ...cameraBody, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       image_format: imageFormat, image_type: imageType, detection_stamp: sentStamp,
-      clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
+      clicks: clicksBody(entries),
     });
-    const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
+    const answers = viewAnswers(data.views, entries);
     if (data.success === false) {
       if (typeof data.error !== 'string') {
         throw new Error(`the click save failed with error ${JSON.stringify(data.error)}, not a reason`);
       }
       // Made on another detection set (detected again since), or over a sidecar to replace.
       if (data.stale === true) noteRedetect(`The clicks were not saved: ${data.error}`);
-      if (answer && answer.status === 'refused') {
-        return { ...answer, reason: `${answer.reason} (nothing was saved: ${data.error})` };
+      if (answers.every((a) => a?.status === 'refused')) {
+        return (answers as ViewClickAnswer[]).map((a) => ({ ...a, reason: `${a.reason} (nothing was saved: ${data.error})` }));
       }
       throw new Error(data.error);
     }
@@ -137,12 +141,12 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       throw new Error(`the click save's success is ${JSON.stringify(data.success)}, not true or false`);
     }
     noteSavedStamp(sentStamp, readSavedStamp(data.detection_stamp));
-    if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
+    const read = requireViewAnswers(answers, entries, 'the click save');
     // The stored records come back with the model reply; the view statuses and fitted-view
     // counts with the detections.
     void loadModel();
     void restoreDetections();
-    return answer;
+    return read;
   }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, detectionStamp, noteSavedStamp,
       noteRedetect, loadModel, restoreDetections]);
 
@@ -179,15 +183,26 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const [skipRequests, setSkipRequests] = useState<ReadonlySet<string>>(new Set());
   const steppedSave = stepped.saveClicks;
 
-  const save = useCallback(async (target: ClickTarget, request: ClickRequest | null) => {
-    const answer = await (multiCamera ? jointDatumSave : isStepped ? steppedSave : flatSave)(target, request);
-    if (answer) {
-      setAnswers((prev) => ({ ...prev, [viewKey(target.camera, target.frame)]: { answer, removal: request === null } }));
-    }
-    return answer;
-  }, [multiCamera, jointDatumSave, isStepped, steppedSave, flatSave]);
+  /** Save views' clicks with the route the board uses (single camera and stereo), keeping each view's answer. */
+  const saveViews = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
+    const answers = await (isStepped ? steppedSave : flatSave)(entries);
+    setAnswers((prev) => {
+      const next = { ...prev };
+      entries.forEach((e, i) => { next[viewKey(e.camera, e.frame)] = { answer: answers[i], removal: e.request === null }; });
+      return next;
+    });
+    return answers;
+  }, [isStepped, steppedSave, flatSave]);
 
-  const clicks = useViewClicks({ stepped: isStepped, snap: isStepped ? stepped.snap : flatSnap, save });
+  const save = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer | null> => {
+    if (multiCamera) return jointDatumSave(target, request);
+    const [answer] = await saveViews([{ ...target, request }]);
+    return answer;
+  }, [multiCamera, jointDatumSave, saveViews]);
+
+  /** Snap a click to its labelled dot with the route the board uses (`useClickPicks.snap`). */
+  const snap = isStepped ? stepped.snap : flatSnap;
+  const clicks = useViewClicks({ stepped: isStepped, snap, save });
 
   const views: ViewState[] = isStepped ? stepped.views : core.views;
   const storedClicks = isStepped ? stepped.storedClicks : core.storedClicks;
@@ -250,20 +265,86 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
 
   /**
    * Whether a dot-board stereo pair ties its two cameras' labels at `frame` by clicks: a view the
-   * pair is tied at (stepped, the datum view; flat, every view neither camera refused) where
-   * either camera's view needs clicks or holds clicks. The user then clicks the same origin, +X
-   * and +Y dots in both cameras there.
+   * pair is tied at (stepped, the datum view; flat, any view) that neither camera refused, where a
+   * camera's view needs clicks and is not skipped. The user then clicks the same origin, +X and +Y
+   * dots in both cameras there, side by side (`sameDots`). Camera 1's clicks on a labelled datum view
+   * set the world frame only, and tie nothing.
    */
   const tiedByClicks = useCallback((frame: number): boolean => {
     // A multi-camera rig ties its images by pairings, not by the stereo pair's same-view clicks.
     if (multiCamera || cameras.length < 2 || board == null || !clicksLabelViews(board)) return false;
-    const pairedHere = isStepped
-      ? frame === datumFrame
-      : cameras.every((c) => { const v = viewAt(c, frame); return v != null && v.status !== 'refused'; });
-    return pairedHere && cameras.some((c) => (
-      viewAt(c, frame)?.status === 'needs_clicks' || storedRecord(storedClicks, c, frame) != null
-    ));
-  }, [multiCamera, cameras, board, isStepped, datumFrame, viewAt, storedClicks]);
+    if (isStepped && frame !== datumFrame) return false;
+    const here = cameras.map((c) => viewAt(c, frame));
+    if (here.some((v) => v == null || v.status === 'refused')) return false;
+    return here.some((v) => v?.status === 'needs_clicks' && !skipped.has(viewKey(v.camera, v.frame)));
+  }, [multiCamera, cameras, board, isStepped, datumFrame, viewAt, skipped]);
+
+  // ---------- Stereo: both cameras' views at a view tied by clicks, side by side ----------
+  const pairA = useClickPicks({ stepped: isStepped, snap, typesOriginMm: true });
+  const pairB = useClickPicks({ stepped: isStepped, snap, typesOriginMm: true });
+  const { start: startA, cancel: cancelA, setError: setErrorA } = pairA;
+  const { start: startB, cancel: cancelB, setError: setErrorB } = pairB;
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
+  const cancelClicks = clicks.cancel;
+
+  /** Close the side-by-side session and drop its clicks. */
+  const cancelPair = useCallback(() => {
+    cancelA();
+    cancelB();
+    setPairError(null);
+  }, [cancelA, cancelB]);
+
+  /**
+   * Open a view for clicking: at a stereo view tied by clicks, both cameras' views there side by
+   * side, each filled from its stored record (`sameDots`); otherwise the view on its own (`clicks`).
+   */
+  const clickView = useCallback((v: ViewState, record: ClickRecord | null) => {
+    if (tiedByClicks(v.frame)) {
+      cancelClicks();
+      setPairError(null);
+      startA({ camera: cameras[0], frame: v.frame }, storedRecord(storedClicks, cameras[0], v.frame));
+      startB({ camera: cameras[1], frame: v.frame }, storedRecord(storedClicks, cameras[1], v.frame));
+      return;
+    }
+    cancelPair();
+    clicks.start({ camera: v.camera, frame: v.frame }, record);
+  }, [tiedByClicks, cancelClicks, startA, startB, cameras, storedClicks, cancelPair, clicks]);
+
+  /**
+   * Save both cameras' clicks in one request. A camera's refused clicks keep the session open with
+   * the reason on its side (the other camera's are saved); a save that fails says why below both.
+   */
+  const savePair = useCallback(async () => {
+    const sides = [pairA, pairB];
+    const entries: ViewClickEntry[] = [];
+    for (const side of sides) {
+      if (!side.target || side.request === null) return;
+      entries.push({ ...side.target, request: side.request });
+    }
+    setPairBusy(true);
+    setPairError(null);
+    try {
+      const answers = await saveViews(entries);
+      const refusals = [setErrorA, setErrorB];
+      let refused = false;
+      answers.forEach((a, i) => {
+        refusals[i](a.status === 'refused' ? `The clicks were refused: ${a.reason}` : null);
+        if (a.status === 'refused') refused = true;
+      });
+      if (!refused) cancelPair();
+    } catch (e) {
+      setPairError(`Clicks not saved: ${errorMessage(e)}`);
+    } finally {
+      setPairBusy(false);
+    }
+  }, [pairA, pairB, saveViews, setErrorA, setErrorB, cancelPair]);
+
+  const sameDots = {
+    a: pairA, b: pairB, busy: pairBusy, error: pairError, save: savePair, cancel: cancelPair,
+    /** The view both cameras are being clicked at, null while no pair is open. */
+    frame: pairA.target?.frame ?? null,
+  };
 
   /**
    * A view the user may click. On a dot board: one that needs clicks (any camera); the frame
@@ -416,7 +497,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       const waiting = (jointResolve?.images ?? [])
         .filter((im) => im.labelledBy === 'unlabelled' && im.status !== 'refused');
       if (waiting.length > 0) {
-        return `Tie or skip ${waiting.map((im) => `camera ${im.camera} image ${im.frame}`).join(', ')} first`;
+        return `Tie, place or skip ${waiting.map((im) => `camera ${im.camera} image ${im.frame}`).join(', ')} first`;
       }
       if (!typedOrigin.ok) return typedOrigin.error;
       return originUnsaved ? 'Save the typed origin first' : null;
@@ -459,7 +540,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   return {
     selectionKey, frameCamera,
     views, storedClicks, answers, skipped, skip, unskip, canClick, canSkip, skipSaving, skipError,
-    tiedByClicks, tieNote, clicks, datumClicked, datumMismatch, clearDatumClicks,
+    tiedByClicks, tieNote, clicks, snap, clickView, sameDots, datumClicked, datumMismatch, clearDatumClicks,
     originX, setOriginX, originY, setOriginY, typedOrigin, generateOrigin,
     originUnsaved, saveOrigin, originSaving, originSaveError,
     datumState, generateBlocked, showFixK2, fitViewCounts, fewViewLimit,
