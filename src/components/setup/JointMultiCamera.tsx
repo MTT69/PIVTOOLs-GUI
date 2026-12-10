@@ -40,6 +40,8 @@ interface JointMultiCameraProps {
   board: "charuco" | "dotboard";
   cameraOptions: number[];
   sourcePathIdx: number;
+  // The directory the source index resolves to (the loaded one): an in-place path edit is a new source.
+  sourcePath: string;
   // View count when known (entered or validated); null = auto, resolved by the backend.
   numImages: number | null;
   imageFormat: string;
@@ -155,6 +157,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   board,
   cameraOptions,
   sourcePathIdx,
+  sourcePath,
   numImages,
   imageFormat,
   imageType,
@@ -248,6 +251,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   const grid = useJointGridSpec({
     cameras,
     sourcePathIdx,
+    sourcePath,
     imageFormat,
     imageType,
     snapTo,
@@ -844,7 +848,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
             </Alert>
           )}
 
-          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} />}
+          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} sourcePath={sourcePath} />}
 
           {/* ChArUco datum guard — the anchor view must have detected, else the solve has nothing
               to anchor on. Clear message instead of a bare run_joint ValueError. */}
@@ -1617,8 +1621,8 @@ const JointModelResults: React.FC<{
  * datum view shows it, stored with the joint inputs and read by the next solve. Both boxes blank
  * store (0, 0).
  */
-const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx }) => {
-  const origin = useJointCharucoOrigin(sourcePathIdx, true);
+const CharucoOriginInput: React.FC<{ sourcePathIdx: number; sourcePath: string }> = ({ sourcePathIdx, sourcePath }) => {
+  const origin = useJointCharucoOrigin(sourcePathIdx, sourcePath, true);
   const [x, setX] = useState("");
   const [y, setY] = useState("");
   const [problem, setProblem] = useState<string | null>(null);

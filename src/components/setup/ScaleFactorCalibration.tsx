@@ -96,6 +96,8 @@ const SCALE_FACTOR_METHOD = "scale_factor";
 type PickMode = "none" | "origin" | "measure";
 
 const BASE = "/backend/calibration";
+/** The origin's world mm text before anything is typed or restored: the world origin on the origin pixel. */
+const ORIGIN_MM_START = "0";
 
 /**
  * Whether a scale-factor model reply's origin was picked on a calibration image, and on which
@@ -192,12 +194,21 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const [axes, setAxes] = useState<AxisPair | null>(null);
   // World (X, Y) mm assigned to the picked origin pixel — same semantics as the board
   // tabs' world-frame "Origin is at X/Y mm" inputs (baked into the model at generate).
-  const [originMmX, setOriginMmX] = useState("0");
-  const [originMmY, setOriginMmY] = useState("0");
+  const [originMmX, setOriginMmX] = useState(ORIGIN_MM_START);
+  const [originMmY, setOriginMmY] = useState(ORIGIN_MM_START);
   // The origin (mm) boxes as they read; their errors show once a box is left or Generate is pressed.
   const originMm = useMemo(() => parseNumberPair(originMmX, originMmY, ANY_NUMBER), [originMmX, originMmY]);
   const [originMmErrors, setOriginMmErrors] = useState<NumberPairErrors>({});
   const checkOriginMm = () => setOriginMmErrors(originMm.ok ? {} : originMm.errors);
+  // The origin picked or typed for one source and camera is not another's: a switch (or an
+  // in-place path edit) starts it over, and the new one's saved model, if any, restores its own.
+  const resetOrigin = useCallback(() => {
+    setOriginPx(null);
+    setOriginOnImage(true);
+    setOriginMmX(ORIGIN_MM_START);
+    setOriginMmY(ORIGIN_MM_START);
+    setOriginMmErrors({});
+  }, []);
 
   // Buffered numeric origin entry (commit on blur), kept in sync with picked origin.
   const [originXInput, setOriginXInput] = useState("");
@@ -470,11 +481,12 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       // model/overlay and rehydrate settings + model from the new directory.
       loadedSourcePathRef.current = currentPath;
       setResult(null);
+      resetOrigin();
       restoredFor.current = "";
       setSourceReloadTick(n => n + 1);
     }
   }, [imageFormat, imageType, zeroBasedIndexing, calibrationSources, useCameraSubfolders, cameraSubfolders,
-      pxPerMm, useImages, axes, dt, sourcePathIdx, restoreSent, noteSettingsAnswer]);
+      pxPerMm, useImages, axes, dt, sourcePathIdx, restoreSent, noteSettingsAnswer, resetOrigin]);
   const persistRef = useRef(persist);
   useEffect(() => {
     persistRef.current = persist;
@@ -588,6 +600,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
 
   // --- Restore saved model on camera/source change (or in-place path edit) ------
+  // Declared before the restore, so the reset never lands after a restored origin.
+  useEffect(() => { resetOrigin(); }, [sourcePathIdx, camera, resetOrigin]);
   const restoredFor = useRef<string>("");
   useEffect(() => {
     const key = `${sourcePathIdx}:${camera}`;

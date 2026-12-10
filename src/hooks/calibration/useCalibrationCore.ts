@@ -288,7 +288,14 @@ export function useCalibrationCore({
   // The form may be saved only into the source it was hydrated from.
   const settingsReadyRef = useRef(false);
   // The source directory the form/model belong to; differs from the list during a path edit.
+  // Mirrored in state (`loadedSourcePath`) for a section that must reload with the directory: it
+  // moves only once the backend resolves the index to that directory, never per keystroke.
   const loadedSourcePathRef = useRef('');
+  const [loadedSourcePath, setLoadedSourcePath] = useState('');
+  const noteLoadedSource = useCallback((path: string) => {
+    loadedSourcePathRef.current = path;
+    setLoadedSourcePath(path);
+  }, []);
   // Last persisted (or hydrated) settings payload; a save fires only when the form differs.
   const savedPayloadRef = useRef<string | null>(null);
   // Bumped per hydration; a save that completes after a newer hydration must not move the baseline.
@@ -526,8 +533,10 @@ export function useCalibrationCore({
       } catch (e) {
         setSourcesError(`Failed to load calibration sources: ${errorMessage(e)}. Edits to the source list are not saved until the page is reloaded.`);
       }
+      // Named before the load, as a switch and a rehydrate do, so a section keyed on the loaded
+      // directory sees it the moment the form shows.
+      noteLoadedSource(sources[0] ?? '');
       const s = await loadSettings(0);
-      loadedSourcePathRef.current = sources[0] ?? '';
       configLoadedRef.current = true;
       setConfigLoaded(true);
       validateLoaded(s);
@@ -540,7 +549,7 @@ export function useCalibrationCore({
   useEffect(() => {
     if (!configLoadedRef.current) return;
     settingsSave.flush();
-    loadedSourcePathRef.current = calibrationSources[sourcePathIdx] ?? '';
+    noteLoadedSource(calibrationSources[sourcePathIdx] ?? '');
     void (async () => {
       validateLoaded(await loadSettings(sourcePathIdx));
     })();
@@ -666,11 +675,11 @@ export function useCalibrationCore({
   // ---------- Config-pointer save (calibration_sources only) ----------
   /** Rehydrate settings, model and detections from the directory `path` at index `idx`. */
   const rehydrateSource = useCallback(async (idx: number, path: string): Promise<SidecarSettings | null> => {
-    loadedSourcePathRef.current = path;
+    noteLoadedSource(path);
     const s = await loadSettings(idx);
     setSourceEpoch(e => e + 1);
     return s;
-  }, [loadSettings]);
+  }, [loadSettings, noteLoadedSource]);
 
   // ---------- Retry of a refused settings.yaml (the panel above the tabs) ----------
   // Lands a pending save, then reads the selected source again in place, as a source switch does.
@@ -1240,6 +1249,7 @@ export function useCalibrationCore({
     imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
     zeroBasedIndexing, setZeroBasedIndexing,
     calibrationSources, setSourcePath, pickSourcePath, leaveSourcePath, sourceLine, applyDetectedCameras,
+    loadedSourcePath,
     useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
     dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,

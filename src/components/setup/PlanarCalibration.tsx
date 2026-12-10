@@ -177,6 +177,7 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
             board={planar.backend}
             cameraOptions={core.cameraOptions}
             sourcePathIdx={core.sourcePathIdx}
+            sourcePath={core.loadedSourcePath}
             numImages={core.frameCount}
             imageFormat={core.imageFormat}
             imageType={core.imageType}

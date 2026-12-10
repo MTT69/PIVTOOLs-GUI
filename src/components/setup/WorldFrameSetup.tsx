@@ -46,6 +46,8 @@ interface UseWorldFrameArgs {
   method: string;
   camera: number;
   sourcePathIdx: number;
+  /** The directory the source index resolves to: an in-place path edit is a new source. */
+  sourcePath: string;
   datumFrame: number;
   imageFormat: string;
   imageType: string;
@@ -61,6 +63,9 @@ const mmOrNull = (s: string): number | null => {
   return Number.isFinite(v) ? v : null;
 };
 
+/** The origin's world mm text before anything is typed or restored: the world origin on the origin dot. */
+const ORIGIN_MM_START = "0";
+
 const ROLE_STYLE: Record<WorldFrameRole, { label: string; color: string }> = {
   origin: { label: "Origin", color: "#22c55e" },
   x_axis: { label: "+X", color: "#ef4444" },
@@ -68,13 +73,13 @@ const ROLE_STYLE: Record<WorldFrameRole, { label: string; color: string }> = {
 };
 
 export function useWorldFrame({
-  method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, jointDatum,
+  method, camera, sourcePathIdx, sourcePath, datumFrame, imageFormat, imageType, jointDatum,
 }: UseWorldFrameArgs) {
   const [mode, setMode] = useState<WorldFrameRole | "none">("none");
   const calibrationFailure = useCalibrationFailure();
   const [clicks, setClicks] = useState<Partial<Record<WorldFrameRole, [number, number]>>>({});
-  const [originMmX, setOriginMmX] = useState("0");
-  const [originMmY, setOriginMmY] = useState("0");
+  const [originMmX, setOriginMmX] = useState(ORIGIN_MM_START);
+  const [originMmY, setOriginMmY] = useState(ORIGIN_MM_START);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // True once detect_datum has cached the datum view, so snap_fiducial has dots to snap against.
@@ -182,26 +187,34 @@ export function useWorldFrame({
 
   // Restore a saved frame (from a loaded model) so the picked origin/+X/+Y + origin mm
   // re-appear without re-picking. Marks the datum detected so the markers + mm inputs render.
+  // Returns the `payload` the restored state gives (null while it is incomplete), so a caller
+  // that saves on a payload change can tell the restore from a new pick.
   const restore = useCallback((wfData: {
     mode?: string;
     origin?: [number, number] | null;
     x_axis?: [number, number] | null;
     y_axis?: [number, number] | null;
     origin_mm?: [number, number] | null;
-  } | null) => {
-    if (!wfData || wfData.mode !== "clicks" || !wfData.origin) return;
+  } | null): WorldFrameClicks | null => {
+    if (!wfData || wfData.mode !== "clicks" || !wfData.origin) return null;
     const c: Partial<Record<WorldFrameRole, [number, number]>> = { origin: wfData.origin };
     if (wfData.x_axis) c.x_axis = wfData.x_axis;
     if (wfData.y_axis) c.y_axis = wfData.y_axis;
     setClicks(c);
-    if (wfData.origin_mm) {
-      setOriginMmX(String(wfData.origin_mm[0]));
-      setOriginMmY(String(wfData.origin_mm[1]));
-    }
+    const mmText = wfData.origin_mm
+      ? [String(wfData.origin_mm[0]), String(wfData.origin_mm[1])]
+      : [originMmX, originMmY];
+    setOriginMmX(mmText[0]);
+    setOriginMmY(mmText[1]);
     setDetected(true);
     setMode("none");
     setError(null);
-  }, []);
+    const restoredX = mmOrNull(mmText[0]);
+    const restoredY = mmOrNull(mmText[1]);
+    return wfData.x_axis && wfData.y_axis && restoredX !== null && restoredY !== null
+      ? { origin: wfData.origin, x_axis: wfData.x_axis, y_axis: wfData.y_axis, origin_mm: [restoredX, restoredY] }
+      : null;
+  }, [originMmX, originMmY]);
 
   // Reset picked points + readiness when the view they were picked on changes.
   useEffect(() => {
@@ -210,7 +223,15 @@ export function useWorldFrame({
     setError(null);
     setDetected(false);
     setPickedUnloaded(false);
-  }, [camera, sourcePathIdx, datumFrame]);
+  }, [camera, sourcePathIdx, sourcePath, datumFrame]);
+
+  // The origin's world mm typed for one source is not another's: a switch (of index or of the
+  // directory it resolves to) starts it at (0, 0), and the new source's saved frame, if any,
+  // restores its own (restore() above).
+  useEffect(() => {
+    setOriginMmX(ORIGIN_MM_START);
+    setOriginMmY(ORIGIN_MM_START);
+  }, [sourcePathIdx, sourcePath]);
 
   // The origin's world mm, once the origin is placed. Invalid input blocks the frame: it is
   // never sent as 0.

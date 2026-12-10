@@ -195,6 +195,11 @@ interface UseJointGridSpecArgs {
   /** The rig's cameras; the first holds the datum (the world frame is clicked there). */
   cameras: number[];
   sourcePathIdx: number;
+  /**
+   * The directory the source index resolves to on the backend (the loaded one, not the path box
+   * mid-edit). An in-place path edit is a new source: its saved block is loaded afresh.
+   */
+  sourcePath: string;
   imageFormat: string;
   imageType: string;
   /** Client-side snap of a click to the nearest detected dot in (camera, view); null if none. */
@@ -266,12 +271,15 @@ export interface JointGridSpecState {
 export function useJointGridSpec({
   cameras,
   sourcePathIdx,
+  sourcePath,
   imageFormat,
   imageType,
   snapTo,
   viewOutcome,
   onSpecChange,
 }: UseJointGridSpecArgs): JointGridSpecState {
+  // The source the saved block belongs to: its index and the directory that index resolves to.
+  const sourceKey = JSON.stringify([sourcePathIdx, sourcePath]);
   // The clicked-coords block (datum + anchors + camera_extends) lives in the sidecar inputs.mat,
   // loaded via /calibration/joint/inputs — no longer in config. `gg` is the server snapshot of the
   // current source that drives the one-shot restore effects below.
@@ -302,6 +310,7 @@ export function useJointGridSpec({
     method: PLANAR_METHOD,
     camera: datumCamera,
     sourcePathIdx,
+    sourcePath,
     datumFrame: datumView + 1, // useWorldFrame + detect_datum are 1-based; spec datum_view is 0-based
     imageFormat,
     imageType,
@@ -318,9 +327,10 @@ export function useJointGridSpec({
   const clicksRestoredRef = useRef(false);
   const datumSig = useRef<string>("");
 
-  // ── A source switch starts the spec over: everything held so far is the previous source's, so
-  //    it is dropped, and the restore runs again from the new source's saved block. (useWorldFrame
-  //    clears its own clicks on the switch.) Declared before the load so it never runs after it. ──
+  // ── A source switch (of index, or of the directory it resolves to) starts the spec over:
+  //    everything held so far is the previous source's, so it is dropped, and the restore runs
+  //    again from the new source's saved block. (useWorldFrame clears its own clicks and origin
+  //    mm on the switch.) Declared before the load so it never runs after it. ──
   useEffect(() => {
     setGg(null);
     setDatumViewRaw(0);
@@ -334,19 +344,21 @@ export function useJointGridSpec({
     specRestoredRef.current = false;
     clicksRestoredRef.current = false;
     datumSig.current = "";
-  }, [sourcePathIdx]);
+  }, [sourceKey]);
 
   // ── Load the saved coords of the current source (again on a source switch, or a Retry) ──
   // The load is tagged with the source and attempt it was made for, so the state below is
   // "loading" from the very render a switch or Retry happens until that load answers.
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadResult, setLoadResult] = useState<
-    { source: number; attempt: number; error: string | null } | null
+    { source: string; attempt: number; error: string | null } | null
   >(null);
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
+        // Saves queued before a Retry land first, so the block read back holds them.
+        await saveQueueRef.current;
         const json = await fetchJson(
           `/backend/calibration/joint/inputs?method=${PLANAR_METHOD}&source_path_idx=${sourcePathIdx}`,
         );
@@ -357,12 +369,12 @@ export function useJointGridSpec({
         }
         if (!cancelled) {
           setGg(coords);
-          setLoadResult({ source: sourcePathIdx, attempt: loadAttempt, error: null });
+          setLoadResult({ source: sourceKey, attempt: loadAttempt, error: null });
         }
       } catch (e) {
         if (!cancelled) {
           setLoadResult({
-            source: sourcePathIdx,
+            source: sourceKey,
             attempt: loadAttempt,
             error: `Saved global coordinates could not be loaded: ${calibrationFailure(sourcePathIdx, e)}`,
           });
@@ -372,9 +384,9 @@ export function useJointGridSpec({
     return () => {
       cancelled = true;
     };
-  }, [sourcePathIdx, loadAttempt, calibrationFailure]);
+  }, [sourceKey, sourcePathIdx, loadAttempt, calibrationFailure]);
   const currentLoad =
-    loadResult && loadResult.source === sourcePathIdx && loadResult.attempt === loadAttempt ? loadResult : null;
+    loadResult && loadResult.source === sourceKey && loadResult.attempt === loadAttempt ? loadResult : null;
   const inputsLoad: "loading" | "loaded" | "failed" =
     currentLoad === null ? "loading" : currentLoad.error === null ? "loaded" : "failed";
   const inputsReady = inputsLoad === "loaded";
@@ -400,14 +412,18 @@ export function useJointGridSpec({
           if (!data.success) throw new Error(backendError(data.error, "joint/inputs/save answered success false"));
           setInputsError(null);
         } catch (e) {
-          setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
+          // Named by its folder: a save queued before a source switch can fail after it, and its
+          // error then shows on the new source.
+          setInputsError(
+            `Global-coordinate picks for ${sourcePath} not saved: ${calibrationFailure(sourcePathIdx, e)}`,
+          );
         }
       };
       // save() catches every failure, so the queue never holds a rejected promise.
       saveQueueRef.current = saveQueueRef.current.then(save);
       return saveQueueRef.current;
     },
-    [sourcePathIdx, calibrationFailure],
+    [sourcePathIdx, sourcePath, calibrationFailure],
   );
 
   // Phase 1: adopt the persisted scalars + anchors once a spec is present in config.
@@ -443,14 +459,16 @@ export function useJointGridSpec({
     }
     if (typeof gg.datum_camera === "number" && datumCamera !== gg.datum_camera) return;
     if (typeof gg.datum_view === "number" && datumView !== gg.datum_view) return;
-    wf.restore({
+    // Prime the datum signature with the payload the restore gives, so the save effect below sees
+    // the restored datum as already saved and never echoes it back.
+    const restored = wf.restore({
       mode: "clicks",
       origin: dc.origin as [number, number],
       x_axis: (dc.x_axis as [number, number]) ?? null,
       y_axis: (dc.y_axis as [number, number]) ?? null,
       origin_mm: (dc.origin_mm as [number, number]) ?? null,
     });
-    datumSig.current = JSON.stringify([datumCamera, datumView, wf.payload]);
+    datumSig.current = JSON.stringify([datumCamera, datumView, restored]);
     clicksRestoredRef.current = true;
   }, [gg, datumCamera, datumView, wf]);
 
