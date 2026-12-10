@@ -364,6 +364,11 @@ export interface JointModel {
   missing_cameras?: number[];
   /** Every image of the solve with how it was labelled and its reprojection RMS. */
   images: JointModelImage[];
+  /**
+   * Pinhole: the cameras whose radial k2 the solve held fixed (`fit.fix_k2`, a camera with few
+   * labelled images) instead of fitting it. Absent from a reply that does not state it.
+   */
+  k2_fixed_cameras?: number[];
 }
 
 /** Camera 1's stored datum clicks and the 1-based image they were clicked on. */
@@ -515,6 +520,11 @@ export function readJointModel(data: unknown): JointModelAnswer {
     throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
   }
   if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
+  if ('k2_fixed_cameras' in data) {
+    const k2 = data.k2_fixed_cameras;
+    if (!Array.isArray(k2)) throw new Error(`${MODEL}: k2_fixed_cameras is ${JSON.stringify(k2)}, not a list of cameras`);
+    k2.forEach((c, i) => wholeNumber(c, `${MODEL}: k2_fixed_cameras[${i}]`));
+  }
   const model = { ...data, images: data.images.map(readModelImage) } as unknown as JointModel;
   return { model, refused: null, inputs };
 }
