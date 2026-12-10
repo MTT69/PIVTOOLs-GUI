@@ -270,7 +270,7 @@ export function useCalibrationCore({
   // skips; null until read), and the saved joint model as the results card reads it (null without one).
   const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
-  // Multi-camera: the last resolve of the rig (every image, the walk); null until one is read.
+  // Multi-camera: the last resolve of the rig (every image, how it is labelled, its tie candidates); null until one is read.
   const [jointResolve, setJointResolve] = useState<JointResolve | null>(null);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelLoadError, setModelLoadError] = useState<string | null>(null);
@@ -1005,7 +1005,7 @@ export function useCalibrationCore({
   /**
    * Put one resolve of the whole rig into the overlay (each image's points, with their global
    * indices once labelled), the status list and the resolve itself (how each image is labelled,
-   * the walk). A joint detection has no detection stamp and no per-camera fitted-view count.
+   * which wait for a tie). A joint detection has no detection stamp and no per-camera fitted-view count.
    * Everything is read before anything is set; a camera the reply leaves out throws.
    */
   const takeJointResolve = useCallback((resolve: JointResolve) => {

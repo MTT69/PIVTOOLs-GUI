@@ -29,6 +29,7 @@ import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
+import { PairSaveRow, SameDotsPair, type SameDotsSide } from "@/components/setup/calibration/SameDotsPair";
 import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePanel";
 import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
@@ -59,6 +60,11 @@ const STEREO_CONFIG_TEXT: Record<StereoConfig, string> = {
 
 /** Overlay colours of a stepped board's two levels (detector level 0 is nearer the camera). */
 const LEVEL_COLOR: Record<number, string> = { 0: "rgba(80, 140, 255, 1)", 1: "rgba(255, 120, 120, 1)" };
+
+/** A stepped pose's dots in their levels' colours. */
+function steppedPoints(pose: SteppedPose): { x: number; y: number; color: string }[] {
+  return pose.points.map(([x, y], k) => ({ x, y, color: LEVEL_COLOR[pose.level[k]] }));
+}
 
 /** Grid lines of one stepped pose, each lattice on its own: the two lattices share drawing indices. */
 function steppedLines(pose: SteppedPose): OverlayLine[] {
@@ -103,36 +109,55 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
     if (isStepped && shownCam != null && currentFrame != null) void loadPose(shownCam, currentFrame);
   }, [isStepped, shownCam, currentFrame, loadPose]);
 
-  const savedDetections = useMemo((): Record<number, FrameDetectionData> | undefined => {
-    if (shownCam == null) return undefined;
+  /** One camera's detected points by view, as the viewers draw them; undefined when it has none. */
+  const detectionsOf = useCallback((cam: number): Record<number, FrameDetectionData> | undefined => {
     const out: Record<number, FrameDetectionData> = {};
     if (isStepped) {
-      for (const [f, pose] of Object.entries(s.steppedOverlay[shownCam] ?? {})) {
+      for (const [f, pose] of Object.entries(s.steppedOverlay[cam] ?? {})) {
         out[Number(f)] = { grid_points: pose.points, grid_indices: pose.indices };
       }
     } else {
-      for (const [f, det] of Object.entries(core.detections[shownCam] ?? {})) {
+      for (const [f, det] of Object.entries(core.detections[cam] ?? {})) {
         out[Number(f)] = { grid_points: det.grid_points, grid_indices: det.grid_indices };
       }
     }
     return Object.keys(out).length > 0 ? out : undefined;
-  }, [shownCam, isStepped, s.steppedOverlay, core.detections]);
+  }, [isStepped, s.steppedOverlay, core.detections]);
+  const savedDetections = useMemo(
+    () => (shownCam == null ? undefined : detectionsOf(shownCam)), [shownCam, detectionsOf]);
 
   // A stepped pose is drawn level by level, each lattice's grid on its own.
   const steppedShown = isStepped && shownCam != null && currentFrame != null && core.showOverlay
     ? s.steppedOverlay[shownCam]?.[currentFrame] ?? null
     : null;
-  const steppedPoints = useMemo(() => (steppedShown
-    ? steppedShown.points.map(([x, y], k) => ({ x, y, color: LEVEL_COLOR[steppedShown.level[k]] }))
-    : undefined), [steppedShown]);
+  const steppedShownPoints = useMemo(() => (steppedShown ? steppedPoints(steppedShown) : undefined), [steppedShown]);
   const steppedGrid = useMemo(() => (steppedShown ? steppedLines(steppedShown) : undefined), [steppedShown]);
 
   const target = clicks.target;
   const onTarget = target != null && shownCam === target.camera && currentFrame === target.frame;
   const pointNoun = board?.kind === "charuco" ? "corner" : "dot";
-  // The other camera, when the view being clicked is one the pair is tied at by clicks.
-  const sameDotsAs = target != null && s.tiedByClicks(target.frame) ? (target.camera === cam1 ? cam2 : cam1) : null;
   const markers: MarkerPoint[] = onTarget ? clicks.markers : [];
+
+  // ---------- Both cameras at a view tied by clicks, side by side ----------
+  const { sameDots } = s;
+  const pairFrame = sameDots.frame;
+  useEffect(() => {
+    if (!isStepped || pairFrame == null || cam1 == null || cam2 == null) return;
+    void loadPose(cam1, pairFrame);
+    void loadPose(cam2, pairFrame);
+  }, [isStepped, pairFrame, cam1, cam2, loadPose]);
+  /** One camera's side of the pair: its clicks, and what its viewer draws (a stepped pose level by level). */
+  const pairSide = (picks: typeof sameDots.a, cam: number, frame: number): SameDotsSide => {
+    const pose = isStepped && core.showOverlay ? s.steppedOverlay[cam]?.[frame] ?? null : null;
+    return {
+      picks,
+      title: <><CameraName camera={cam} />{cam === cam1 ? " (camera 1)" : " (camera 2)"}, view {frame}</>,
+      note: cam === cam1 && frame === datumFrame ? "These clicks also set the world frame." : null,
+      detections: detectionsOf(cam),
+      overlayPoints: pose ? steppedPoints(pose) : undefined,
+      overlayLines: pose ? steppedLines(pose) : undefined,
+    };
+  };
 
   // ---------- Form fields ----------
   const basePaths: string[] = config.paths.base_paths;
@@ -371,7 +396,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     The two cameras are matched dot for dot by their labels. Where either camera&apos;s view needs clicks,
                     click the same three dots (origin, +X and +Y) in both cameras at that view: at {isStepped
                       ? "the datum view"
-                      : "every view both cameras detect"}.
+                      : "every view both cameras detect"}. Click on either camera&apos;s row opens both side by side.
                   </p>
                 )}
                 {[cam1, cam2].map((cam) => {
@@ -397,7 +422,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                         frameKey={viewKey(cam1, datumFrame)}
                         pointNoun={pointNoun}
                         note={s.tieNote}
-                        onClick={(v, record) => { setActiveCam(v.camera); clicks.start({ camera: v.camera, frame: v.frame }, record); }}
+                        onClick={(v, record) => { setActiveCam(v.camera); s.clickView(v, record); }}
                         onSkip={s.skip}
                         onUnskip={s.unskip}
                         onClearClicks={(v) => void clicks.removeClicks({ camera: v.camera, frame: v.frame })}
@@ -407,7 +432,28 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                   );
                 })}
                 <ClickPanel clicks={clicks} setsWorldFrame={target != null && target.camera === cam1 && target.frame === datumFrame}
-                  pointNoun={pointNoun} sameDotsAs={sameDotsAs} />
+                  pointNoun={pointNoun} />
+                {pairFrame != null && (
+                  <SameDotsPair
+                    header={<div className="text-sm font-medium">Clicking both cameras at view {pairFrame}</div>}
+                    first={pairSide(sameDots.a, cam1, pairFrame)}
+                    second={pairSide(sameDots.b, cam2, pairFrame)}
+                    waiting=""
+                    viewer={{
+                      sourcePathIdx, numImages: core.frameCount, refreshKey: core.viewerRefreshKey,
+                      showOverlay: core.showOverlay, onShowOverlayChange: core.setShowOverlay, loading: core.modelLoading,
+                    }}
+                    busy={sameDots.busy}
+                    pointNoun={pointNoun}
+                    footer={(
+                      <PairSaveRow label="Save clicks" onSave={() => void sameDots.save()} onCancel={sameDots.cancel}
+                        busy={sameDots.busy}
+                        problem={sameDots.a.problem ? `Camera ${cam1}: ${sameDots.a.problem}`
+                          : sameDots.b.problem ? `Camera ${cam2}: ${sameDots.b.problem}` : null}
+                        error={sameDots.error} />
+                    )}
+                  />
+                )}
 
                 {core.validation?.valid && shownCam != null && (
                   <div className="space-y-2">
@@ -436,7 +482,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                       savedDetections={savedDetections}
                       showSavedOverlay={core.showOverlay}
                       onSavedOverlayChange={core.setShowOverlay}
-                      externalOverlayPoints={steppedPoints}
+                      externalOverlayPoints={steppedShownPoints}
                       externalOverlayLines={steppedGrid}
                       pointSelectMode={onTarget && clicks.role != null}
                       onPointSelect={(px, py) => { if (onTarget) void clicks.handlePoint(px, py); }}

@@ -3,7 +3,7 @@
 import React from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
-import type { JointCameraParams, JointModel, JointPolynomialParams } from "@/lib/jointCalibration";
+import type { JointCameraParams, JointModel, JointPlacement, JointPolynomialParams } from "@/lib/jointCalibration";
 import { ExcludedViewsLine } from "./ExcludedViewsLine";
 import { JointImageTable } from "./JointImageTable";
 import { PoseDiversityPanel } from "./PoseDiversityPanel";
@@ -44,7 +44,9 @@ export const JointModelResults: React.FC<{
   model: JointModel;
   cameraOptions: number[];
   sourcePathIdx: number;
-}> = ({ model, cameraOptions, sourcePathIdx }) => {
+  /** The stored placements, for the board index a placed image's row names. */
+  placements: JointPlacement[];
+}> = ({ model, cameraOptions, sourcePathIdx, placements }) => {
   const cams = (model.cameras && model.cameras.length ? model.cameras : cameraOptions)
     .slice()
     .sort((a, b) => a - b);
@@ -199,7 +201,7 @@ export const JointModelResults: React.FC<{
           </>
         )}
 
-        <JointImageTable images={model.images} />
+        <JointImageTable images={model.images} placements={placements} />
 
         {/* Proof figures written beside the joint record; nothing when none exist. */}
         <CalibrationFigureGallery

@@ -3,10 +3,12 @@
  *
  * A rig of two or more cameras on a dot or ChArUco board is solved jointly: every camera is tied
  * to one shared board through a global dot (or corner) index. Each (camera, image) is labelled
- * one of four ways: by the board's own fiducials or corner ids, by three clicks on camera 1's
+ * one of five ways: by the board's own fiducials or corner ids, by three clicks on camera 1's
  * datum image (which then set the world frame), by a pairing with an image already labelled
- * (the same three dots clicked in both), or not at all (skipped, or still waiting). The backend
- * computes the order in which the unlabelled images are tied (the walk); the GUI only shows it.
+ * (the same three dots clicked in both: a tie), by three clicks and the typed board index of the
+ * clicked origin dot (a placement), or not at all (skipped, or still waiting). The user picks
+ * which image to tie or place, in any order, and the partner of each tie from the images the
+ * backend lists as labelled now (`candidates`).
  *
  * Every reader checks the reply field by field and throws an error naming the route and the
  * field, so a broken reply is shown, never read as a default.
@@ -29,11 +31,20 @@ export function isJointRig(board: BoardBlock | null, cameraCount: number): boole
 }
 
 /** How an image of the rig got its global labels. */
-export type LabelledBy = 'fiducials' | 'datum_clicks' | 'pairing' | 'skipped' | 'unlabelled';
-const LABELLED_BY: readonly LabelledBy[] = ['fiducials', 'datum_clicks', 'pairing', 'skipped', 'unlabelled'];
+export type LabelledBy = 'fiducials' | 'datum_clicks' | 'pairing' | 'placed' | 'skipped' | 'unlabelled';
+const LABELLED_BY: readonly LabelledBy[] = ['fiducials', 'datum_clicks', 'pairing', 'placed', 'skipped', 'unlabelled'];
 
 /** A (camera, 1-based frame) pair naming one image of the rig. */
 export type ImageRef = [number, number];
+
+/** The text naming an image of the rig. */
+export const imageRefText = ([camera, frame]: ImageRef): string => `camera ${camera} image ${frame}`;
+
+/**
+ * A dot's board index counted from the world origin dot: the column along +X and the row along
+ * +Y, in whole board pitches (on a stepped board, within the dot's own level lattice).
+ */
+export type BoardIndex = [number, number];
 
 /** One (camera, image) of a resolve_grid reply. */
 export interface JointImage {
@@ -53,27 +64,15 @@ export interface JointImage {
   globalIndex: [number, number][] | null;
   /** Why the image is not labelled or not usable, null when there is nothing to say. */
   reason: string | null;
-}
-
-/** What one walk step ties: the datum, a camera at the same board position, or the same camera across positions. */
-export type WalkKind = 'datum' | 'same_position' | 'moved_board';
-const WALK_KINDS: readonly WalkKind[] = ['datum', 'same_position', 'moved_board'];
-
-/** One step of the walk that ties every unlabelled image, in the order the backend gives. */
-export interface JointWalkStep {
-  step: number;
-  image: ImageRef;
-  kind: WalkKind;
-  /** The partner the walk proposes, null when it proposes none (the datum step). */
-  partner: ImageRef | null;
-  /** Every eligible partner: labelled or tied images at the same position, and the same camera at other positions. */
+  /** Whether the image waits for a tie or a placement: nothing labels it and it is not skipped. */
+  needsTie: boolean;
+  /** Every image labelled now that it can be tied to (any camera, any board position); empty unless `needsTie`. */
   candidates: ImageRef[];
 }
 
 /** A resolve_grid reply that succeeded. */
 export interface JointResolve {
   images: JointImage[];
-  walk: JointWalkStep[];
   /** Whole-rig problems the resolve found (the overlay still shows the dots). */
   errors: string[];
   /** Why a Detect did not use the stored joint inputs, null when it did (`readClicksIgnored`). */
@@ -148,6 +147,7 @@ function readJointImage(v: unknown, i: number): JointImage {
   if (globalIndex !== null && globalIndex.length !== points.length) {
     throw new Error(`${at} has ${globalIndex.length} global indices for ${points.length} points`);
   }
+  if (!Array.isArray(v.candidates)) throw new Error(`${at}: candidates is ${JSON.stringify(v.candidates)}, not a list`);
   return {
     camera,
     frame,
@@ -159,29 +159,16 @@ function readJointImage(v: unknown, i: number): JointImage {
     points,
     globalIndex,
     reason: textOrNull(v.reason, `${at}: reason`),
-  };
-}
-
-function readWalkStep(v: unknown, i: number): JointWalkStep {
-  const where = `${RESOLVE}: walk[${i}]`;
-  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a walk step`);
-  if (!WALK_KINDS.includes(v.kind as WalkKind)) {
-    throw new Error(`${where}.kind is ${JSON.stringify(v.kind)}, not one of ${WALK_KINDS.join(', ')}`);
-  }
-  if (!Array.isArray(v.candidates)) throw new Error(`${where}.candidates is ${JSON.stringify(v.candidates)}, not a list`);
-  return {
-    step: wholeNumber(v.step, `${where}.step`),
-    image: imageRef(v.image, `${where}.image`),
-    kind: v.kind as WalkKind,
-    partner: imageRefOrNull(v.partner, `${where}.partner`),
-    candidates: v.candidates.map((c, k) => imageRef(c, `${where}.candidates[${k}]`)),
+    needsTie: flag(v.needs_tie, `${at}: needs_tie`),
+    candidates: v.candidates.map((c, k) => imageRef(c, `${at}: candidates[${k}]`)),
   };
 }
 
 /**
  * A resolve_grid reply. A cached-only read that found nothing detected answers `not_detected`;
- * any other `success: false` names its error. A success carries every image, the walk and the
- * errors list; a reply missing one of them throws naming the field.
+ * any other `success: false` names its error. A success carries every image (each with whether
+ * it waits for a tie and its candidate partners) and the errors list; a reply missing one of
+ * them throws naming the field.
  */
 export function readJointResolve(data: unknown): JointResolveAnswer {
   if (!isRecord(data)) throw new Error(`${RESOLVE} answered ${JSON.stringify(data)}, not a reply`);
@@ -194,7 +181,6 @@ export function readJointResolve(data: unknown): JointResolveAnswer {
     return { kind: 'failed', error: data.error };
   }
   if (!Array.isArray(data.images)) throw new Error(`${RESOLVE}: images is ${JSON.stringify(data.images)}, not a list`);
-  if (!Array.isArray(data.walk)) throw new Error(`${RESOLVE}: walk is ${JSON.stringify(data.walk)}, not a list`);
   if (!Array.isArray(data.errors) || !data.errors.every((e) => typeof e === 'string')) {
     throw new Error(`${RESOLVE}: errors is ${JSON.stringify(data.errors)}, not a list of sentences`);
   }
@@ -202,7 +188,6 @@ export function readJointResolve(data: unknown): JointResolveAnswer {
     kind: 'resolved',
     resolve: {
       images: data.images.map(readJointImage),
-      walk: data.walk.map(readWalkStep),
       errors: data.errors,
       clicksIgnored: readClicksIgnored(data.clicks_ignored, RESOLVE),
     },
@@ -210,8 +195,9 @@ export function readJointResolve(data: unknown): JointResolveAnswer {
 }
 
 /**
- * The reply of a joint write (`joint/datum/save`, `joint/skip`): nothing on success; a refusal
- * throws its sentence, and a reply that is neither throws naming the route.
+ * The reply of a joint write (`joint/datum/save`, `joint/skip`, `joint/pairing/save`,
+ * `joint/pairing/remove`, `joint/placement/save`, `joint/placement/remove`): nothing on success;
+ * a refusal throws its sentence, and a reply that is neither throws naming the route.
  */
 export function readJointWrite(data: unknown, route: string): void {
   const success = isRecord(data) ? data.success : undefined;
@@ -235,12 +221,16 @@ export function jointOverlay(images: readonly JointImage[], camera: number): Rec
   return out;
 }
 
-/** The text of how an image was labelled, for the status lists and the results table. */
-export function labelledByText(labelled: LabelledBy, partner: ImageRef | null): string {
+/**
+ * The text of how an image was labelled, for the status lists and the results table. `placedAt`
+ * is a placed image's stored board index, null where none is stored for it.
+ */
+export function labelledByText(labelled: LabelledBy, partner: ImageRef | null, placedAt: BoardIndex | null): string {
   switch (labelled) {
     case 'fiducials': return 'fiducials';
     case 'datum_clicks': return 'datum clicks';
-    case 'pairing': return partner ? `tied to camera ${partner[0]} image ${partner[1]}` : 'tied by a pairing';
+    case 'pairing': return partner ? `tied to ${imageRefText(partner)}` : 'tied by a pairing';
+    case 'placed': return placedAt ? `placed at column ${placedAt[0]}, row ${placedAt[1]}` : 'placed by its board index';
     case 'skipped': return 'skipped';
     case 'unlabelled': return 'not labelled';
   }
@@ -259,8 +249,19 @@ export interface JointModelImage {
   movedBoard: boolean;
   /** Dots (or corners) the image gave the solve. */
   n: number;
-  /** The image's reprojection RMS in px; null for an image outside the solve (a skipped one). */
+  /** The image's reprojection RMS in px (pinhole); null for a polynomial solve or an image outside the solve. */
   rmsPx: number | null;
+  /** The image's in-plane fit RMS in mm (polynomial); null for a pinhole solve or an image outside the solve. */
+  rmsMm: number | null;
+  /** Why the image is left out of the solve, null when it is in it. */
+  reason: string | null;
+}
+
+/** A model row's residual: a finite number, or null where the solve gives none. */
+function residualOrNull(v: unknown, where: string): number | null {
+  if (v === null) return null;
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a number or null`);
+  return v;
 }
 
 function readModelImage(v: unknown, i: number): JointModelImage {
@@ -269,9 +270,6 @@ function readModelImage(v: unknown, i: number): JointModelImage {
   const camera = wholeNumber(v.camera, `${where}.camera`);
   const frame = wholeNumber(v.frame, `${where}.frame`);
   const at = `${MODEL}: camera ${camera}, image ${frame}`;
-  if (v.rms_px !== null && (typeof v.rms_px !== 'number' || !Number.isFinite(v.rms_px))) {
-    throw new Error(`${at}: rms_px is ${JSON.stringify(v.rms_px)}, not a number or null`);
-  }
   return {
     camera,
     frame,
@@ -279,7 +277,9 @@ function readModelImage(v: unknown, i: number): JointModelImage {
     partner: imageRefOrNull(v.partner, `${at}: partner`),
     movedBoard: flag(v.moved_board, `${at}: moved_board`),
     n: wholeNumber(v.n, `${at}: n`),
-    rmsPx: v.rms_px as number | null,
+    rmsPx: residualOrNull(v.rms_px, `${at}: rms_px`),
+    rmsMm: residualOrNull(v.rms_mm, `${at}: rms_mm`),
+    reason: textOrNull(v.reason, `${at}: reason`),
   };
 }
 
@@ -385,6 +385,14 @@ export interface JointPairing {
   b: JointPairingSide;
 }
 
+/** A stored placement: three clicks on one image and the board index of its clicked origin dot. */
+export interface JointPlacement {
+  camera: number;
+  frame: number;
+  clicks: ClickRecord;
+  index: BoardIndex;
+}
+
 /** The joint inputs as stored, read from every joint/model reply, model or none. */
 export interface JointInputs {
   /** Camera 1's datum clicks, null when none are stored. */
@@ -392,6 +400,7 @@ export interface JointInputs {
   /** The typed world X, Y (mm) of the origin of a datum without clicks, null when none is stored. */
   originMm: Pixel | null;
   pairings: JointPairing[];
+  placements: JointPlacement[];
   /** [camera, 1-based frame] images left out of the solve by the user. */
   skipped: ImageRef[];
 }
@@ -446,6 +455,35 @@ function readPairings(v: unknown): JointPairing[] {
   });
 }
 
+function readPlacements(v: unknown): JointPlacement[] {
+  const where = `${MODEL}: placements`;
+  if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list`);
+  return v.map((p, i) => {
+    const at = `${where}[${i}]`;
+    if (!isRecord(p)) throw new Error(`${at} is ${JSON.stringify(p)}, not {camera, frame, clicks, index}`);
+    const index = p.index;
+    if (!Array.isArray(index) || index.length !== 2 || !index.every((x) => typeof x === 'number' && Number.isInteger(x))) {
+      throw new Error(`${at}.index is ${JSON.stringify(index)}, not [column, row]`);
+    }
+    return {
+      camera: wholeNumber(p.camera, `${at}.camera`),
+      frame: wholeNumber(p.frame, `${at}.frame`),
+      clicks: readClickRecord(p.clicks, `${at}.clicks`),
+      index: [index[0], index[1]],
+    };
+  });
+}
+
+/** The stored placement of an image, null when it has none. */
+export function placementAt(placements: readonly JointPlacement[], camera: number, frame: number): JointPlacement | null {
+  return placements.find((p) => p.camera === camera && p.frame === frame) ?? null;
+}
+
+/** The two images a stored pairing ties. */
+export function pairingImages(p: JointPairing): [ImageRef, ImageRef] {
+  return [[p.a.camera, p.a.frame], [p.b.camera, p.b.frame]];
+}
+
 function readSkipped(v: unknown): ImageRef[] {
   const where = `${MODEL}: skipped`;
   if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list of [camera, image]`);
@@ -455,7 +493,8 @@ function readSkipped(v: unknown): ImageRef[] {
 /**
  * A joint/model reply. Every reply carries the stored joint inputs (datum clicks, typed origin,
  * pairings, skips; they may be stored with no model saved yet); a reply with a model carries its
- * geometry and its per-image rows. Any of them missing throws naming the field.
+ * geometry and its per-image rows. Any of them missing throws naming the field. A reply without
+ * `placements` answers none stored.
  */
 export function readJointModel(data: unknown): JointModelAnswer {
   if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
@@ -466,6 +505,7 @@ export function readJointModel(data: unknown): JointModelAnswer {
     datumClicks: readDatumClicks(data.datum_clicks),
     originMm: readPixelOrNull(data.origin_mm, `${MODEL}: origin_mm`),
     pairings: readPairings(data.pairings),
+    placements: 'placements' in data ? readPlacements(data.placements) : [],
     skipped: readSkipped(data.skipped),
   };
   if (typeof data.error === 'string') return { model: null, refused: data.error, inputs };

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
-  type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
-  readClicksIgnored, readFitViewCounts, readViewStatus,
+  type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
+  clicksBody, readClicksIgnored, readFitViewCounts, readViewStatus, requireViewAnswers, viewAnswers,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
@@ -352,30 +352,32 @@ export function useSteppedStereo({
   }, [datumFrame, sequenceId]);
 
   /**
-   * Save (or with null, remove) one pose's clicks; answers the pose's status. A save answers the
-   * stamp of the set it leaves saved, which the next save echoes.
+   * Save (or with null, remove) the clicks of poses, one or both cameras' in one request; answers
+   * each pose's status, in order. A save answers the stamp of the set it leaves saved, which the
+   * next save echoes. A save that wrote nothing answers its refused poses when every pose was
+   * refused, and throws its error otherwise.
    */
-  const saveClicks = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer> => {
+  const saveClicks = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
     if (pair == null) throw new Error('the camera pair is not loaded');
     const mine = gen.current;
     const data = await postJson('/backend/calibration/stepped/inputs/save', {
       method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
-      clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
+      clicks: clicksBody(entries),
     });
-    const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
+    const answers = viewAnswers(data.views, entries);
     if (!data.success) {
       const error = backendError(data.error, 'stepped/inputs/save answered success false');
       if (data.stale) setRedetect(error);
-      if (answer && answer.status === 'refused') return answer;
+      if (answers.every((a) => a?.status === 'refused')) return answers as ViewClickAnswer[];
       throw new Error(error);
     }
     if (typeof data.detection_stamp !== 'string') {
       throw new Error(`the save answered detection_stamp ${JSON.stringify(data.detection_stamp)}, not a stamp`);
     }
     if (gen.current === mine) setDetectionStamp(data.detection_stamp);
-    if (!answer) throw new Error(`the save answered nothing for camera ${target.camera}, view ${target.frame}`);
+    const read = requireViewAnswers(answers, entries, 'stepped/inputs/save');
     void restore();
-    return answer;
+    return read;
   }, [pair, sourcePathIdx, detectionStamp, restore]);
 
   /**
