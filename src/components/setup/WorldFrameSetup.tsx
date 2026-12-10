@@ -73,7 +73,15 @@ export function useWorldFrame({
         method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
         image_format: imageFormat, image_type: imageType,
       });
-      if (!data.success) setError(data.error || "Board not detected on the datum frame");
+      if (!data.success) {
+        // The backend's own words: a refused view's `error` says why the board was not
+        // found, a view that needs clicks has none and its `reason` says what to click.
+        const why = data.status === "refused" ? data.error : data.reason;
+        if (typeof why !== "string" || why === "") {
+          throw new Error(`detect_datum answered status ${JSON.stringify(data.status)} without saying why`);
+        }
+        setError(why);
+      }
       setReady(!!data.success);
       return !!data.success;
     } catch (e) {

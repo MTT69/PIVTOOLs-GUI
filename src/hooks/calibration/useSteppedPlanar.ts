@@ -287,7 +287,7 @@ export function useSteppedPlanar({
       clicks: { [String(target.camera)]: { [String(target.frame)]: request } },
     });
     const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
-    if (!data.saved) {
+    if (!data.success) {
       if (data.stale) setRedetect(String(data.error));
       if (answer && answer.status === 'refused') return answer;
       throw new Error(String(data.error ?? 'the clicks were not saved'));

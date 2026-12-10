@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
+import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 
 const POLL_INTERVAL_MS = 1000;
 const IMAGE_INTERVAL_MS = 3000;
@@ -137,6 +138,24 @@ const defaultSettings: PivJobSettings = {
   activePaths: [],
 };
 
+/**
+ * Add the preview's typed colour limits to its image request. A blank box is left out
+ * (the backend picks that limit); text that is not a number throws, naming the box, so
+ * the preview says so rather than drawing without the limit the user typed.
+ */
+function appendPreviewLimits(params: URLSearchParams, settings: PivJobSettings) {
+  const boxes = [
+    ['lower_limit', 'Lower limit', settings.lowerLimit],
+    ['upper_limit', 'Upper limit', settings.upperLimit],
+  ] as const;
+  for (const [field, label, text] of boxes) {
+    if (text.trim() === '') continue;
+    const typed = parseNumberField(text, ANY_NUMBER);
+    if (!typed.ok) throw new Error(`${label}: ${typed.error}`);
+    params.set(field, String(typed.value));
+  }
+}
+
 const PivJobContext = createContext<PivJobContextType | null>(null);
 
 export function usePivJobContext() {
@@ -169,17 +188,16 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
   const [ensembleSettings, setEnsembleSettings] = useState<PivJobSettings>(defaultSettings);
 
   // Refs for polling to avoid stale closures
+  // The live status image is the instantaneous run's alone: an ensemble run writes one
+  // result per pass, which the per-frame image route cannot draw, and its Run panel shows
+  // no image.
   const instantaneousSettingsRef = useRef(instantaneousSettings);
-  const ensembleSettingsRef = useRef(ensembleSettings);
   const instantaneousLastImageUpdateRef = useRef<number>(0);
-  const ensembleLastImageUpdateRef = useRef<number>(0);
   const instantaneousAvailableFramesRef = useRef<number[]>([]);
-  const ensembleAvailableFramesRef = useRef<number[]>([]);
   const activeTabRef = useRef(activeTab);
 
   // Track previous settings to detect changes and trigger immediate re-render
   const instantaneousPrevSettingsRef = useRef<string>('');
-  const ensemblePrevSettingsRef = useRef<string>('');
 
   // Job-settled notification.
   //
@@ -221,15 +239,6 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
     }
     instantaneousPrevSettingsRef.current = key;
   }, [instantaneousSettings]);
-
-  useEffect(() => {
-    ensembleSettingsRef.current = ensembleSettings;
-    const key = `${ensembleSettings.varType}|${ensembleSettings.cmap}|${ensembleSettings.lowerLimit}|${ensembleSettings.upperLimit}`;
-    if (ensemblePrevSettingsRef.current && ensemblePrevSettingsRef.current !== key) {
-      ensembleLastImageUpdateRef.current = 0;
-    }
-    ensemblePrevSettingsRef.current = key;
-  }, [ensembleSettings]);
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -402,13 +411,17 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
             const randomIdx = Math.floor(Math.random() * availableFrames.length);
             const frameToShow = availableFrames[randomIdx];
 
+            // The image route reads only the fields of the drawing it makes and
+            // refuses any other by name, so the count's active_paths and job_id stay
+            // off it. The preview follows the dataset being written rather than
+            // always showing the first one, which is finished for most of a multi-run.
             const imageParams = new URLSearchParams(params);
-            // The preview follows the dataset being written rather than always
-            // showing the first one, which is finished for most of a multi-run.
             imageParams.delete('active_paths');
-            imageParams.set('basepath_idx', String(currentDatasetIdx));
+            imageParams.delete('job_id');
+            imageParams.set('base_path_idx', String(currentDatasetIdx));
             imageParams.set('index', String(frameToShow));
             try {
+              appendPreviewLimits(imageParams, settings);
               const data = await fetchJson(`/backend/plot/get_uncalibrated_image?${imageParams.toString()}`);
               if (data.image) {
                 newStatusImage = { src: data.image, error: null };
@@ -501,18 +514,11 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
     };
 
     const pollStatus = async () => {
-      const settings = ensembleSettingsRef.current;
-      const currentTab = activeTabRef.current;
-      const isOnPivTab = currentTab === 'instantaneous' || currentTab === 'ensemble';
-
       try {
         const params = new URLSearchParams({
           active_paths: activePaths.join(','),
-          var: settings.varType,
-          is_uncalibrated: '1',
+          job_id: jobId,
         });
-        if (settings.cmap !== 'default') params.set('cmap', settings.cmap);
-        params.set('job_id', jobId);
 
         const [statusResult, jobStatusResult] = await Promise.allSettled([
           fetchJson(`/backend/get_uncalibrated_count?${params.toString()}`),
@@ -537,59 +543,14 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
         }
 
         let currentProgress = 0;
-        let currentDatasetIdx: number | null = null;
-        let availableFrames: number[] = [];
         let failedUnits: UnitFailure[] | null = null;
         if (statusResult.status === 'fulfilled') {
           const data = statusResult.value;
           currentProgress = Math.round(data.percent ?? 0);
           failedUnits = readUnitFailures(data.units);
-          // The dataset being written, from the run manifests; the preview follows it.
-          currentDatasetIdx = data.current_dataset_idx ?? null;
-
-          if (data.files && Array.isArray(data.files)) {
-            availableFrames = data.files.map((f: string) => {
-              const match = f.match(/(\d+)\.mat$/);
-              return match ? parseInt(match[1], 10) : null;
-            }).filter((n: number | null) => n !== null) as number[];
-            availableFrames.sort((a, b) => a - b);
-            ensembleAvailableFramesRef.current = availableFrames;
-          }
         } else {
           console.error(`Ensemble progress poll failed: ${errorMessage(statusResult.reason)}`);
         }
-
-        // Update status image — only when on PIV tab and interval elapsed
-        let newStatusImage: StatusImage | null = null; // null means "keep existing"
-        const now = Date.now();
-        const timeSinceLastUpdate = now - ensembleLastImageUpdateRef.current;
-
-        if (isOnPivTab && settings.showStatusImage && availableFrames.length > 0 && currentDatasetIdx !== null) {
-          if (ensembleLastImageUpdateRef.current === 0 || timeSinceLastUpdate >= IMAGE_INTERVAL_MS) {
-            // Pick a random frame from the available set
-            const randomIdx = Math.floor(Math.random() * availableFrames.length);
-            const frameToShow = availableFrames[randomIdx];
-
-            const imageParams = new URLSearchParams(params);
-            imageParams.delete('active_paths');
-            imageParams.set('basepath_idx', String(currentDatasetIdx));
-            imageParams.set('index', String(frameToShow));
-            try {
-              const data = await fetchJson(`/backend/plot/get_uncalibrated_image?${imageParams.toString()}`);
-              if (data.image) {
-                newStatusImage = { src: data.image, error: null };
-                ensembleLastImageUpdateRef.current = now;
-              }
-            } catch (imageErr) {
-              if (!(imageErr instanceof ApiError && imageErr.status === 404)) {
-                newStatusImage = { src: null, error: `Image Error: ${errorMessage(imageErr)}` };
-              }
-            }
-          }
-        }
-
-        // Re-checked: the status-image fetch above is another await point.
-        if (cancelled) return;
 
         setEnsembleJob(prev => {
           const newProgress = Math.max(prev.progress, currentProgress);
@@ -606,8 +567,6 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
             jobState: jobState ?? prev.jobState,
             jobError: jobState !== null ? jobError : prev.jobError,
             failedUnits: failedUnits ?? prev.failedUnits,
-            // Only update statusImage if we fetched a new one (newStatusImage !== null)
-            statusImage: newStatusImage !== null ? newStatusImage : prev.statusImage,
             isPolling: !shouldStopPolling,
           };
         });
@@ -636,8 +595,6 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
   const startJob = useCallback(async (mode: 'instantaneous' | 'ensemble', settings: PivJobSettings, allowCodeChange = false) => {
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
     const storageKey = mode === 'instantaneous' ? STORAGE_KEY_INSTANTANEOUS : STORAGE_KEY_ENSEMBLE;
-    const lastImageUpdateRef = mode === 'instantaneous' ? instantaneousLastImageUpdateRef : ensembleLastImageUpdateRef;
-    const availableFramesRef = mode === 'instantaneous' ? instantaneousAvailableFramesRef : ensembleAvailableFramesRef;
 
     setJob(prev => ({
       ...prev,
@@ -653,9 +610,11 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
       datasetLabel: null,
     }));
 
-    // Reset refs
-    lastImageUpdateRef.current = 0;
-    availableFramesRef.current = [];
+    // Reset the status image's refs
+    if (mode === 'instantaneous') {
+      instantaneousLastImageUpdateRef.current = 0;
+      instantaneousAvailableFramesRef.current = [];
+    }
 
     try {
       const data = await postJson('/backend/run_piv', {
@@ -735,12 +694,12 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
 
   const resetJob = useCallback((mode: 'instantaneous' | 'ensemble') => {
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
-    const lastImageUpdateRef = mode === 'instantaneous' ? instantaneousLastImageUpdateRef : ensembleLastImageUpdateRef;
-    const availableFramesRef = mode === 'instantaneous' ? instantaneousAvailableFramesRef : ensembleAvailableFramesRef;
 
-    // Reset refs
-    lastImageUpdateRef.current = 0;
-    availableFramesRef.current = [];
+    // Reset the status image's refs
+    if (mode === 'instantaneous') {
+      instantaneousLastImageUpdateRef.current = 0;
+      instantaneousAvailableFramesRef.current = [];
+    }
 
     // Reset job state to default (but keep jobId null since we're just clearing the display)
     setJob({ ...defaultJobState });

@@ -287,7 +287,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
       setFrameVarsLoading(true);
       try {
         const params = new URLSearchParams({
-          basepath_idx: String(sourcePathIdx),
+          base_path_idx: String(sourcePathIdx),
           frame: '1',
           is_uncalibrated: '1',
         });
