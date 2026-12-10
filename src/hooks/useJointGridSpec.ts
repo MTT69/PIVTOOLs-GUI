@@ -305,7 +305,11 @@ export function useJointGridSpec({
         const json = await fetchJson(
           `/backend/calibration/joint/inputs?method=${PLANAR_METHOD}&source_path_idx=${sourcePathIdx}`,
         );
-        const coords = (json?.coords as Record<string, unknown>) ?? null;
+        // The reply always names `coords`: the saved block, or null when the source has none yet.
+        const coords = json?.coords;
+        if (coords === undefined || (coords !== null && (typeof coords !== "object" || Array.isArray(coords)))) {
+          throw new Error(`the joint inputs reply's coords is ${JSON.stringify(coords)}, not a saved block or null`);
+        }
         if (!cancelled) {
           ggRef.current = coords;
           setGg(coords);

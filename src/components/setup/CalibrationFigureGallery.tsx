@@ -49,8 +49,12 @@ export function CalibrationFigureGallery({
     (async () => {
       try {
         const data = await fetchJson(`${BASE}/figures?${queryStr}`);
+        const names: unknown = data?.figures;
+        if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
+          throw new Error(`the figures reply's figures is ${JSON.stringify(names)}, not a list of names`);
+        }
         if (!cancelled) {
-          setListing({ query: queryStr, figures: data.figures || [], error: null });
+          setListing({ query: queryStr, figures: names, error: null });
           setBust(Date.now());
         }
       } catch (e) {
