@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchJson, postJson, errorMessage } from '@/lib/api';
 import { fetchBasePaths } from '@/lib/configBody';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
-import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart, parseWarnings } from '@/lib/applyJob';
+import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart } from '@/lib/applyJob';
 
 /**
  * The calibration method the self-calibration routes act on: they read the board from the
@@ -91,9 +91,6 @@ export function useSelfCalibration(
   const [status, setStatus] = useState<SC2Status | null>(null);
   const [figures, setFigures] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  // The run's non-fatal warnings (particle frames not compared with the model's frame),
-  // from the start response, then from each status poll; kept after the run settles.
-  const [warnings, setWarnings] = useState<string[]>([]);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const calibrationFailure = useCalibrationFailure();
@@ -159,7 +156,6 @@ export function useSelfCalibration(
     async (id: string) => {
       try {
         const data = await fetchJson(`/backend/calibration/self_cal/status/${id}`);
-        setWarnings(parseWarnings(data, 'self-calibration status'));
         setJobStatus(data.status);
         setJobProgress(data.progress ?? 0);
         if (data.status === 'completed') {
@@ -204,7 +200,6 @@ export function useSelfCalibration(
 
   const runSelfCalibration = useCallback(async () => {
     setError(null);
-    setWarnings([]);
     setResult(null);
     setIsRunning(true);
     setJobProgress(0);
@@ -224,12 +219,11 @@ export function useSelfCalibration(
         setIsRunning(false);
         return;
       }
-      setWarnings(start.warnings);
       setJobId(start.jobId);
       pollRef.current = setInterval(() => pollJob(start.jobId), POLL_INTERVAL_MS);
     } catch (e) {
-      // A 400 is a refusal (a .pivraw run the reader refuses, particle images in another
-      // frame than the model's); its text names the camera, the image and the field.
+      // A 400 is a refusal (a .pivraw run the reader refuses, a base path with no PIV
+      // source); its text says why.
       const failure = calibrationFailure(sourcePathIdx, e);
       setError(isStartRefusal(e)
         ? `Self-calibration refused; no job started. ${failure}`
@@ -260,7 +254,7 @@ export function useSelfCalibration(
     result, status, figures, figureUrl,
     hasSelfCal: status?.has_self_calibration ?? false,
 
-    // Error, warnings + actions
-    error, warnings, checkStatus,
+    // Error + actions
+    error, checkStatus,
   };
 }

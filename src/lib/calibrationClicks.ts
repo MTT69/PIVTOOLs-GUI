@@ -12,6 +12,14 @@
  * up the board's front face. On camera 1's datum view the clicks also set the world frame. The
  * backend snaps each click to its dot and stores it with the dot's label in the model folder's
  * inputs.mat; a later re-detection that would change a stored label is refused, naming the click.
+ * A ChArUco board's corner ids label every view, so its clicks are taken on camera 1's datum view
+ * only, where they set the world frame in place of the image-anchored default; each snaps to a
+ * corner and is stored with the corner's id.
+ *
+ * A dot-board stereo pair matches its two cameras dot for dot by their labels. At a view the pair
+ * is tied at (flat: every view both cameras detect; stepped: the datum view), a camera labelled
+ * by its clicks counts its labels from its own clicked origin, so the user clicks the same origin,
+ * +X and +Y dots in both cameras there, and the backend ties the two cameras' labels by them.
  * Pixels are image-down, (0, 0) the centre of the top-left pixel.
  */
 
@@ -43,21 +51,36 @@ export interface ClickRequest {
 /** `{"<camera>": {"<frame>": request, or null to clear the view's stored clicks}}`. */
 export type ClicksBody = Record<string, Record<string, ClickRequest | null>>;
 
-/** One stored click: its pixel and the label of the dot it snapped to. */
-export interface ClickLabel {
+/** One stored click on a dot board: its pixel and the drawing label of the dot it snapped to. */
+export interface DotClickLabel {
   px: Pixel;
   index: [number, number];
   lattice: string | null;
   level: number | null;
 }
 
-/** A stored click record (inputs.mat), as the model and restore routes return it. */
-export interface ClickRecord {
-  origin: ClickLabel;
-  x_axis: ClickLabel;
-  y_axis: ClickLabel;
+/** One stored click on a ChArUco board: its pixel and the id of the corner it snapped to. */
+export interface CornerClickLabel {
+  px: Pixel;
+  corner_id: number;
+}
+
+/** One stored click: its pixel and the label of the point it snapped to. */
+export type ClickLabel = DotClickLabel | CornerClickLabel;
+
+/** A stored click record whose three clicks carry `L` labels. */
+interface ClickRecordOf<L extends ClickLabel> {
+  origin: L;
+  x_axis: L;
+  y_axis: L;
   origin_mm: Pixel | null;
 }
+
+/**
+ * A stored click record (inputs.mat), as the model and restore routes return it: on a dot board
+ * each click carries its dot's drawing label, on a ChArUco board its corner's id.
+ */
+export type ClickRecord = ClickRecordOf<DotClickLabel> | ClickRecordOf<CornerClickLabel>;
 
 /** `{"<camera>": {"<frame>": record}}`, the stored click records of a model folder. */
 export type StoredClicks = Record<string, Record<string, ClickRecord>>;
@@ -91,7 +114,11 @@ export function readClicksIgnored(value: unknown, where: string): string | null 
   throw new Error(`${where}: clicks_ignored is ${JSON.stringify(value)}, not a sentence or null`);
 }
 
-/** A snap of a click to the datum view's nearest labelled dot (`snapped` false on a view that needs clicks). */
+/**
+ * A snap of a click to a labelled view's nearest point (`snapped` false on a view that needs
+ * clicks): a dot, or on a ChArUco board a corner. `corner_id` is the corner's id on a ChArUco
+ * board and null on a dot board; `lattice` and `level` are null on a ChArUco board.
+ */
 export interface SnapAnswer {
   snapped: boolean;
   snapped_x: number;
@@ -102,6 +129,7 @@ export interface SnapAnswer {
   grid_row?: number;
   lattice?: string | null;
   level?: number | null;
+  corner_id?: number | null;
 }
 
 /** One (camera, view) row of the detection status list. */
@@ -132,7 +160,8 @@ export function storedRecord(stored: StoredClicks, camera: number, frame: number
 
 /** The request a stored record was made from (its pixels; the origin's level on a stepped board). */
 export function requestFromRecord(record: ClickRecord, stepped: boolean): ClickRequest {
-  const level = record.origin.level;
+  // A ChArUco corner has no level; a stepped board is a dot board.
+  const level = 'level' in record.origin ? record.origin.level : null;
   if (stepped && level !== 0 && level !== 1) {
     throw new Error(`the stored origin click has level ${JSON.stringify(level)}, not 0 or 1`);
   }

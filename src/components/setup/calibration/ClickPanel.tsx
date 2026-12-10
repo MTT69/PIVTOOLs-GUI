@@ -9,8 +9,15 @@ import { CameraName } from "@/components/shared/CameraName";
 import { type BoardLevel, CLICK_ROLES, CLICK_ROLE_COLOR, CLICK_ROLE_LABEL, LEVEL_LABEL } from "@/lib/calibrationClicks";
 import type { ViewClicks } from "@/hooks/calibration/useViewClicks";
 
-/** The one wording of what the user clicks, shared by every calibration tab. */
-export const CLICK_INSTRUCTION = "Click the origin, +X and +Y dots, with +Y up the board's front face.";
+/**
+ * What the user clicks: the world frame's origin, +X and +Y points, +Y up the board's front face.
+ * A camera seeing the board's back face sees that frame mirrored, so +Y runs clockwise from +X on
+ * the screen there.
+ */
+function clickInstruction(pointNoun: "dot" | "corner"): string {
+  return `Click the origin, +X and +Y ${pointNoun}s, with +Y up the board's front face: counter-clockwise from +X `
+    + `on the screen when the camera sees the front face, clockwise when it sees the back face.`;
+}
 
 /**
  * The click panel of one (camera, view): the three role buttons (origin, +X, +Y, each picked
@@ -18,10 +25,17 @@ export const CLICK_INSTRUCTION = "Click the origin, +X and +Y dots, with +Y up t
  * and Save. A refused save (e.g. a mirrored click set) shows its reason here. While no view is
  * being clicked it shows only a failed removal of stored clicks.
  */
-export function ClickPanel({ clicks, setsWorldFrame }: {
+export function ClickPanel({ clicks, setsWorldFrame, pointNoun, sameDotsAs }: {
   clicks: ViewClicks;
   /** Whether the target view's clicks also set the world frame (camera 1's datum view). */
   setsWorldFrame: boolean;
+  /** What the board's labelled points are called: dots, or a ChArUco board's corners. */
+  pointNoun: "dot" | "corner";
+  /**
+   * In a stereo pair, the other camera when the target view is one the pair is tied at by clicks:
+   * the same three dots are then clicked in both cameras. Null otherwise.
+   */
+  sameDotsAs: number | null;
 }) {
   const { target } = clicks;
   if (!target) return clicks.error ? <p role="alert" className="text-xs text-red-700">{clicks.error}</p> : null;
@@ -31,7 +45,15 @@ export function ClickPanel({ clicks, setsWorldFrame }: {
         Clicking <CameraName camera={target.camera} />, view {target.frame}
         {setsWorldFrame && <span className="text-xs text-muted-foreground">(these clicks also set the world frame)</span>}
       </div>
-      <p className="text-xs text-muted-foreground">{CLICK_INSTRUCTION} Each click snaps to its dot when the view is labelled.</p>
+      <p className="text-xs text-muted-foreground">
+        {clickInstruction(pointNoun)} Each click snaps to its {pointNoun} when the view is labelled.
+      </p>
+      {sameDotsAs != null && (
+        <p className="text-xs text-blue-700">
+          Click the same three dots in both cameras: the origin, +X and +Y dots you click here must be the ones you
+          click in camera {sameDotsAs} at this view, because the two cameras are matched dot for dot by them.
+        </p>
+      )}
       <div className="flex items-center gap-1 flex-wrap">
         {CLICK_ROLES.map((r) => {
           const picked = !!clicks.picks[r];
@@ -47,7 +69,7 @@ export function ClickPanel({ clicks, setsWorldFrame }: {
           );
         })}
         {clicks.role && (
-          <span className="text-xs text-blue-700">Click the {CLICK_ROLE_LABEL[clicks.role]} dot on the image.</span>
+          <span className="text-xs text-blue-700">Click the {CLICK_ROLE_LABEL[clicks.role]} {pointNoun} on the image.</span>
         )}
       </div>
       {clicks.stepped && (
@@ -71,7 +93,7 @@ export function ClickPanel({ clicks, setsWorldFrame }: {
         <Input className="h-7 w-20 text-xs" value={clicks.mmX} onChange={(e) => clicks.setMmX(e.target.value)} disabled={clicks.busy} />
         <span className="text-muted-foreground">Y</span>
         <Input className="h-7 w-20 text-xs" value={clicks.mmY} onChange={(e) => clicks.setMmY(e.target.value)} disabled={clicks.busy} />
-        <span className="text-muted-foreground">mm (blank: the world origin is on this dot)</span>
+        <span className="text-muted-foreground">mm (blank: the world origin is on this {pointNoun})</span>
       </div>
       <div className="flex items-center gap-2 flex-wrap">
         <Button size="sm" onClick={() => void clicks.saveClicks()} disabled={clicks.busy || clicks.problem !== null}>

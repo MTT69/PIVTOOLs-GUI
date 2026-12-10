@@ -2,8 +2,9 @@ import { AlertTriangle } from "lucide-react";
 
 /**
  * Warnings that did not stop anything but must be seen: amber, with an icon, one box per
- * line. The one style for source-diagnosis warnings (DaVis's SetIsSuspicious flag) and
- * calibration warnings (frames applied without a comparison).
+ * line. The one style for source-diagnosis warnings (DaVis's SetIsSuspicious flag) and a
+ * calibration apply's warnings (stereo frame pairs skipped, a run config that could not be
+ * stamped).
  */
 export function WarningLines({ lines }: { lines: readonly string[] }) {
   if (lines.length === 0) return null;

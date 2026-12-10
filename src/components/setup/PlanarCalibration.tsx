@@ -342,6 +342,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
   const onTarget = !!target && target.camera === camera && target.frame === currentFrame;
   const activeKey = target ? viewKey(target.camera, target.frame) : null;
   const detectLabel = planar.backend === "charuco" ? "Detect markers" : "Detect dots";
+  const pointNoun = planar.backend === "charuco" ? "corner" : "dot";
 
   return (
     <div className="border-t pt-4 space-y-3">
@@ -398,13 +399,16 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
         skipped={planar.skipped}
         activeKey={activeKey}
         canClick={planar.canClick}
+        frameKey={viewKey(camera, datumFrame)}
+        pointNoun={pointNoun}
         onClick={(v: ViewState, record) => clicks.start({ camera: v.camera, frame: v.frame }, record)}
         onSkip={planar.skip}
         onUnskip={planar.unskip}
         onClearClicks={(v: ViewState) => void clicks.removeClicks({ camera: v.camera, frame: v.frame })}
         disabled={clicks.busy || planar.detecting}
       />
-      <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === camera && target.frame === datumFrame} />
+      <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === camera && target.frame === datumFrame}
+        pointNoun={pointNoun} sameDotsAs={null} />
     </div>
   );
 }

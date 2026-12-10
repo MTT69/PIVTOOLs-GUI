@@ -21,7 +21,7 @@ export interface NanReasonEntry {
   meaning: string;
 }
 
-/** Instantaneous PIV — nan_reason_codes.py:18-36, stages per wiki instantaneous-invalid-vectors-and-debug.md. */
+/** Instantaneous PIV — the codes of nan_reason_codes.py:18-36, each with the pipeline stage that sets it. */
 export const NAN_REASON_INST: Record<number, NanReasonEntry> = {
   [-1]: { stage: "mask", meaning: "masked window" },
   0: { stage: "init / rescue reset", meaning: "valid" },

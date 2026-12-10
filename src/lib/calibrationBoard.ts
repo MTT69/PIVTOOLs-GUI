@@ -129,8 +129,12 @@ export function boardLabelsItself(board: BoardBlock): boolean {
   return board.kind !== 'custom_dot';
 }
 
-/** Whether a dot board takes world-frame clicks (ChArUco is labelled by its marker ids only). */
-export function boardTakesClicks(board: BoardBlock): boolean {
+/**
+ * Whether the board's clicks label views: a dot board's do (a view its fiducials cannot label is
+ * labelled from them, and a stereo pair is tied by them); a ChArUco board's corner ids label every
+ * view, so its clicks only set the world frame, on camera 1's datum view.
+ */
+export function clicksLabelViews(board: BoardBlock): boolean {
   return board.kind !== 'charuco';
 }
 

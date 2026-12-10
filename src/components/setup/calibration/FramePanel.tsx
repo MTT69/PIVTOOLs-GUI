@@ -14,6 +14,12 @@ const MODE_TEXT: Record<string, string> = {
   scale_factor: "from the scale factor's origin and axis directions",
 };
 
+/**
+ * Where +Z of the world frame points: out of the board's front face, as DaVis has it, whichever
+ * face camera 1 sees.
+ */
+export const Z_AXIS_TEXT = "+Z leaves the board's front face, as in DaVis (away from camera 1 when camera 1 sees the back face).";
+
 /** Arrowhead size as a fraction of the arrow, and its half-angle. */
 const HEAD_FRACTION = 0.25;
 const HEAD_HALF_ANGLE_RAD = Math.PI / 7;
@@ -86,7 +92,7 @@ export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
     <div className="space-y-2">
       <p className="text-sm">
         World frame {MODE_TEXT[frame.mode] ?? `from "${frame.mode}"`}.
-        {" "}Origin at X = {frame.origin_mm[0]} mm, Y = {frame.origin_mm[1]} mm. +Z = +X × +Y points toward camera 1.
+        {" "}Origin at X = {frame.origin_mm[0]} mm, Y = {frame.origin_mm[1]} mm. {Z_AXIS_TEXT}
       </p>
       {!drawable && (
         <p className="text-xs text-muted-foreground">
