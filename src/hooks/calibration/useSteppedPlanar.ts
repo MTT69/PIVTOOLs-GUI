@@ -288,9 +288,13 @@ export function useSteppedPlanar({
     });
     const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
     if (!data.success) {
-      if (data.stale) setRedetect(String(data.error));
+      // Every refusal the save answers names why; a reply with neither is the route's fault.
+      if (typeof data.error !== 'string' || data.error === '') {
+        throw new Error('/calibration/stepped/inputs/save answered neither success nor an error');
+      }
+      if (data.stale) setRedetect(data.error);
       if (answer && answer.status === 'refused') return answer;
-      throw new Error(String(data.error ?? 'the clicks were not saved'));
+      throw new Error(data.error);
     }
     if (typeof data.detection_stamp !== 'string') {
       throw new Error(`the save answered detection_stamp ${JSON.stringify(data.detection_stamp)}, not a stamp`);
