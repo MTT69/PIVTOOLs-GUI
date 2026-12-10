@@ -222,8 +222,8 @@ export function useSelfCalibration(
       setJobId(start.jobId);
       pollRef.current = setInterval(() => pollJob(start.jobId), POLL_INTERVAL_MS);
     } catch (e) {
-      // A 400 is a refusal (a .pivraw run the reader refuses, a base path with no PIV
-      // source); its text says why.
+      // A 400 is a refusal (e.g. a .pivraw run the reader refuses, a base path with no PIV
+      // source, an unset calibration source); its text says why.
       const failure = calibrationFailure(sourcePathIdx, e);
       setError(isStartRefusal(e)
         ? `Self-calibration refused; no job started. ${failure}`
