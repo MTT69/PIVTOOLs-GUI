@@ -689,6 +689,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               <Button
                 size="sm"
                 onClick={handleSetGlobalCoords}
+                disabled={grid.inputsLoad !== "loaded"}
                 className="bg-blue-600 hover:bg-blue-700 text-white"
                 title="One guided flow: world frame (origin/+X/+Y), then the shared dots across every camera and frame — auto-advances"
               >
@@ -699,6 +700,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={grid.inputsLoad !== "loaded"}
                 onClick={() => {
                   if (
                     window.confirm(
@@ -750,6 +752,23 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
             <div role="alert" className="text-sm text-red-600 flex items-center gap-1">
               <AlertTriangle className="h-4 w-4" />
               The saved joint model cannot be used: {model.error}
+            </div>
+          )}
+          {/* The current source's saved global coordinates: picks wait for them, so a save is
+              never made against a block that is not yet known. */}
+          {isDotboard && grid.inputsLoad === "loading" && (
+            <div className="text-sm text-muted-foreground flex items-center gap-1">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading the saved global coordinates; picks wait until they have loaded.
+            </div>
+          )}
+          {isDotboard && grid.inputsLoad === "failed" && (
+            <div role="alert" className="text-sm text-red-600 flex items-center gap-2 flex-wrap">
+              <AlertTriangle className="h-4 w-4" />
+              <span>{grid.inputsLoadError} Picks stay off until they load.</span>
+              <Button variant="outline" size="sm" onClick={grid.retryInputsLoad}>
+                Retry
+              </Button>
             </div>
           )}
           {isDotboard && grid.inputsError && (
@@ -919,6 +938,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
                         variant="outline"
                         size="sm"
                         className="h-auto flex-col items-start gap-0.5 py-2 text-left max-w-[20rem] whitespace-normal"
+                        disabled={grid.inputsLoad !== "loaded"}
                         onClick={() => grid.setCameraExtend(camera, cand.extend)}
                       >
                         <span className="font-medium">{headline}</span>
@@ -1146,6 +1166,7 @@ const DotboardGridWizard: React.FC<{
           inputMode="numeric"
           value={grid.wf.originMmX}
           onChange={(e) => grid.wf.setOriginMmX(e.target.value)}
+          disabled={grid.inputsLoad !== "loaded"}
           className="w-14 h-6 text-xs border rounded px-1"
         />
         <span className="text-muted-foreground">Y</span>
@@ -1154,6 +1175,7 @@ const DotboardGridWizard: React.FC<{
           inputMode="numeric"
           value={grid.wf.originMmY}
           onChange={(e) => grid.wf.setOriginMmY(e.target.value)}
+          disabled={grid.inputsLoad !== "loaded"}
           className="w-14 h-6 text-xs border rounded px-1"
         />
         <span className="text-muted-foreground">mm</span>
@@ -1638,7 +1660,19 @@ const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx
         one nearest image-up. Blank is (0, 0). The next joint solve uses the saved origin.
       </p>
       {problem && <p role="alert" className="text-xs text-red-700">{problem}</p>}
-      {origin.error && <p role="alert" className="text-xs text-red-700">{origin.error}</p>}
+      {!origin.loaded && !origin.loadError && (
+        <p className="text-xs text-muted-foreground flex items-center gap-1">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Loading the saved origin; it can be changed once it has loaded.
+        </p>
+      )}
+      {origin.loadError && (
+        <div role="alert" className="text-xs text-red-700 flex items-center gap-2 flex-wrap">
+          <span>{origin.loadError}</span>
+          <Button size="sm" variant="outline" onClick={origin.retry}>Retry</Button>
+        </div>
+      )}
+      {origin.saveError && <p role="alert" className="text-xs text-red-700">{origin.saveError}</p>}
     </div>
   );
 };
