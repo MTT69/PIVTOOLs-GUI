@@ -10,13 +10,27 @@
  * the backend falls back to the board's grid-corner default — so picking is an
  * optional refinement, not a required step.
  *
- * Used by the joint multi-camera calibration (its grid spec and its viewer markers).
+ * Used by the joint multi-camera calibration (its grid spec and its viewer markers). The joint
+ * solve reads the world frame from its OWN detection of the datum view, which applies no stored
+ * clicks, so picking follows that detection's outcome (`jointDatum`), not only detect_datum's.
  */
 
 import { useState, useCallback, useEffect } from "react";
 import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import { postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
+import type { JointViewOutcome } from "@/hooks/useJointCalibration";
+
+/**
+ * Why a datum view that needs clicks cannot be picked on: the joint solve labels its datum from
+ * the board's fiducials only, so clicks on such a view would be saved and then refused.
+ */
+const JOINT_DATUM_RULE =
+  "The joint world frame is read from a datum view whose board was detected from its fiducials; pick another datum view.";
+
+/** The backend's reason for a view that needs clicks, closed as a sentence, then the joint rule. */
+const withJointRule = (reason: string): string =>
+  `${/[.!?]$/.test(reason) ? reason : `${reason}.`} ${JOINT_DATUM_RULE}`;
 
 export type WorldFrameRole = "origin" | "x_axis" | "y_axis";
 
@@ -35,6 +49,8 @@ interface UseWorldFrameArgs {
   datumFrame: number;
   imageFormat: string;
   imageType: string;
+  /** The joint detection's outcome for the datum view (its resolve_grid entry); null while none is loaded. */
+  jointDatum: JointViewOutcome | null;
 }
 
 /** A typed mm coordinate: the number, or null when blank / not a number (never a silent 0). */
@@ -52,7 +68,7 @@ const ROLE_STYLE: Record<WorldFrameRole, { label: string; color: string }> = {
 };
 
 export function useWorldFrame({
-  method, camera, sourcePathIdx, datumFrame, imageFormat, imageType,
+  method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, jointDatum,
 }: UseWorldFrameArgs) {
   const [mode, setMode] = useState<WorldFrameRole | "none">("none");
   const calibrationFailure = useCalibrationFailure();
@@ -61,11 +77,28 @@ export function useWorldFrame({
   const [originMmY, setOriginMmY] = useState("0");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // True once the datum view has been detected, so the dots exist to snap/pick against.
-  const [ready, setReady] = useState(false);
+  // True once detect_datum has cached the datum view, so snap_fiducial has dots to snap against.
+  const [detected, setDetected] = useState(false);
 
-  // Detect the datum view so snap_fiducial has a cached detection to snap to.
+  // Why the loaded joint detection cannot give a world frame from this datum view, or null. A
+  // refused view gives the backend's sentence; one that needs clicks gives its reason and the rule.
+  // Derived, never copied into `error`, so it goes the moment a re-detect labels the view.
+  const jointBlock: string | null =
+    jointDatum === null || jointDatum.status === "ok"
+      ? null
+      : jointDatum.status === "refused"
+        ? jointDatum.reason
+        : withJointRule(jointDatum.reason);
+  // A pick tried before any joint detection was loaded; said only while none is.
+  const [pickedUnloaded, setPickedUnloaded] = useState(false);
+  const unloadedNote = jointDatum === null && pickedUnloaded
+    ? `The joint detection of camera ${camera}, frame ${datumFrame} is not loaded: press Preview Image & Grid.`
+    : null;
+
+  // Detect the datum view so snap_fiducial has a cached detection to snap to. A loaded joint
+  // detection that already refuses the view stops here, without a detection nobody can pick on.
   const prepare = useCallback(async (): Promise<boolean> => {
+    if (jointBlock !== null) return false;
     setBusy(true);
     setError(null);
     try {
@@ -75,14 +108,15 @@ export function useWorldFrame({
       });
       if (!data.success) {
         // The backend's own words: a refused view's `error` says why the board was not
-        // found, a view that needs clicks has none and its `reason` says what to click.
+        // found, a view that needs clicks has none and its `reason` says what to click,
+        // which the joint solve does not take, so the rule follows it.
         const why = data.status === "refused" ? data.error : data.reason;
         if (typeof why !== "string" || why === "") {
           throw new Error(`detect_datum answered status ${JSON.stringify(data.status)} without saying why`);
         }
-        setError(why);
+        setError(data.status === "refused" ? why : withJointRule(why));
       }
-      setReady(!!data.success);
+      setDetected(!!data.success);
       return !!data.success;
     } catch (e) {
       setError(calibrationFailure(sourcePathIdx, e));
@@ -90,13 +124,20 @@ export function useWorldFrame({
     } finally {
       setBusy(false);
     }
-  }, [method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, calibrationFailure]);
+  }, [jointBlock, method, camera, sourcePathIdx, datumFrame, imageFormat, imageType, calibrationFailure]);
 
   const startPick = useCallback(async (role: WorldFrameRole) => {
-    if (ready) { setMode(role); return; }
+    if (jointBlock !== null) { setMode("none"); return; }
+    if (jointDatum === null) { setMode("none"); setPickedUnloaded(true); return; }
+    if (detected) { setMode(role); return; }
     const ok = await prepare();
     if (ok) setMode(role);
-  }, [ready, prepare]);
+  }, [jointBlock, jointDatum, detected, prepare]);
+
+  // A joint detection that comes to refuse the datum view ends any pick in progress.
+  useEffect(() => {
+    if (jointBlock !== null) setMode("none");
+  }, [jointBlock]);
 
   const handlePoint = useCallback(async (px: number, py: number) => {
     if (mode === "none") return;
@@ -128,7 +169,7 @@ export function useWorldFrame({
   }, []);
 
   // Restore a saved frame (from a loaded model) so the picked origin/+X/+Y + origin mm
-  // re-appear without re-picking. Marks ready so the markers + mm inputs render.
+  // re-appear without re-picking. Marks the datum detected so the markers + mm inputs render.
   const restore = useCallback((wfData: {
     mode?: string;
     origin?: [number, number] | null;
@@ -145,7 +186,7 @@ export function useWorldFrame({
       setOriginMmX(String(wfData.origin_mm[0]));
       setOriginMmY(String(wfData.origin_mm[1]));
     }
-    setReady(true);
+    setDetected(true);
     setMode("none");
     setError(null);
   }, []);
@@ -155,7 +196,8 @@ export function useWorldFrame({
     setClicks({});
     setMode("none");
     setError(null);
-    setReady(false);
+    setDetected(false);
+    setPickedUnloaded(false);
   }, [camera, sourcePathIdx, datumFrame]);
 
   // The origin's world mm, once the origin is placed. Invalid input blocks the frame: it is
@@ -176,8 +218,13 @@ export function useWorldFrame({
     : null;
 
   return {
-    mode, setMode, clicks, startPick, handlePoint, clear, restore, prepare, error, busy, complete, payload,
-    ready, originMmX, originMmY, setOriginMmX, setOriginMmY, originMmError,
+    mode, setMode, clicks, startPick, handlePoint, clear, restore, prepare,
+    // The joint detection's refusal outranks an older message; it lasts exactly as long as the refusal.
+    error: jointBlock ?? unloadedNote ?? error,
+    busy, complete, payload,
+    // Picks are allowed: the datum is detected for snapping, and the joint solve's detection reads it.
+    ready: detected && jointDatum?.status === "ok",
+    originMmX, originMmY, setOriginMmX, setOriginMmY, originMmError,
   };
 }
 

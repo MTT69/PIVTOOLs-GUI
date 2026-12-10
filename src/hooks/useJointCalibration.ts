@@ -32,6 +32,8 @@ export interface JointView {
   /** Per-dot global (gx, gy) index, or null when this view is not yet resolvable. */
   global_index: number[][] | null;
   resolved: boolean;
+  /** The joint detection's outcome for this view: what the joint solve sees, whatever other routes labelled. */
+  status: JointViewStatus;
   /** Why an unresolved view could not be placed (no anchor, broken chain, …); null if resolved. */
   reason?: string | null;
   /**
@@ -41,6 +43,31 @@ export interface JointView {
    * The GUI shows one chip per candidate (footprint = gx/gy range) and the user picks the real one.
    */
   candidates?: OrientationCandidate[];
+}
+
+/** A view's detection status: labelled, waiting for clicks, or refused. */
+export type JointViewStatus = "ok" | "needs_clicks" | "refused";
+const JOINT_VIEW_STATUSES: readonly string[] = ["ok", "needs_clicks", "refused"];
+
+/** A joint view's detection outcome: ok, or not ok with the backend's reason. */
+export type JointViewOutcome =
+  | { status: "ok" }
+  | { status: "needs_clicks" | "refused"; reason: string };
+
+/**
+ * The detection outcome of one resolve_grid view. A view that is not ok always carries the
+ * backend's reason; one without it, or with a status outside the three, throws naming the view.
+ */
+export function jointViewOutcome(v: JointView): JointViewOutcome {
+  const where = `resolve_grid's camera ${v.camera}, frame ${v.view + 1}`;
+  if (!JOINT_VIEW_STATUSES.includes(v.status)) {
+    throw new Error(`${where} has status ${JSON.stringify(v.status)}, not one of ${JOINT_VIEW_STATUSES.join(", ")}`);
+  }
+  if (v.status === "ok") return { status: "ok" };
+  if (typeof v.reason !== "string" || v.reason === "") {
+    throw new Error(`${where} is ${v.status} without saying why`);
+  }
+  return { status: v.status, reason: v.reason };
 }
 
 /** One orientation a thin bridge allows, for the confirm-on-overlay picker (see JointView). */
@@ -251,6 +278,9 @@ export function useJointCalibration() {
           setResolveData(null);
           return null;
         }
+        // Each view's outcome is read where the world-frame picker needs it; check them all here
+        // so a malformed reply is refused once, visibly, instead of breaking a later render.
+        data.views.forEach(jointViewOutcome);
         setResolveData(data);
         return data;
       } catch (e) {

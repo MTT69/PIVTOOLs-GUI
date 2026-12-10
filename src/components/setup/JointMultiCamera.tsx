@@ -17,6 +17,8 @@ import {
   JointPoseDiversity,
   OrientationCandidate,
   type JointRequest,
+  type JointViewOutcome,
+  jointViewOutcome,
   useJointCharucoOrigin,
 } from "@/hooks/useJointCalibration";
 import { Input } from "@/components/ui/input";
@@ -225,6 +227,16 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
     [resolveData],
   );
 
+  // What the joint solve's own detection says of (camera, view): the world-frame picker follows it,
+  // since a view another route labelled from stored clicks still needs clicks to the joint solve.
+  const viewOutcome = useCallback(
+    (cam: number, view: number): JointViewOutcome | null => {
+      const v = resolveData?.views.find((x) => x.camera === cam && x.view === view);
+      return v ? jointViewOutcome(v) : null;
+    },
+    [resolveData],
+  );
+
   const onSpecChange = useCallback(() => {
     /* spec changes drive a re-resolve through the specSig effect below */
   }, []);
@@ -237,6 +249,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
     imageFormat,
     imageType,
     snapTo,
+    viewOutcome,
     onSpecChange,
   });
 
@@ -1114,6 +1127,14 @@ const DotboardGridWizard: React.FC<{
         </li>
         <li>The walk repeats this for every frame; the viewer moves you through it.</li>
       </ol>
+
+      {/* Why the world frame cannot be picked on the datum view (the backend's words). */}
+      {grid.wf.error && (
+        <div className="flex items-start gap-1 pl-7 text-xs text-red-600">
+          <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+          <span>{grid.wf.error}</span>
+        </div>
+      )}
 
       {/* Origin world coordinates (mm). Defaults to (0, 0); set a non-zero datum origin here. */}
       <div className="flex items-center gap-2 pl-7 text-xs">

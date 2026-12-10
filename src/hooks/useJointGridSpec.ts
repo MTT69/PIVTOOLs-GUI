@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorldFrame, WorldFrameState } from "@/components/setup/WorldFrameSetup";
 import { fetchJson, postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
+import type { JointViewOutcome } from "@/hooks/useJointCalibration";
 
 /** The joint solve is the Planar tab's multi-camera route; every joint request names that method. */
 const PLANAR_METHOD = "planar";
@@ -198,6 +199,8 @@ interface UseJointGridSpecArgs {
   imageType: string;
   /** Client-side snap of a click to the nearest detected dot in (camera, view); null if none. */
   snapTo: (camera: number, view: number, px: number, py: number) => [number, number] | null;
+  /** The joint detection's outcome for (camera, view) from resolve_grid; null while none is loaded. */
+  viewOutcome: (camera: number, view: number) => JointViewOutcome | null;
   /** Called after a committed spec change, so the parent re-resolves the live overlay. */
   onSpecChange: () => void;
 }
@@ -256,6 +259,7 @@ export function useJointGridSpec({
   imageFormat,
   imageType,
   snapTo,
+  viewOutcome,
   onSpecChange,
 }: UseJointGridSpecArgs): JointGridSpecState {
   // The clicked-coords block (datum + anchors + camera_extends) lives in the sidecar inputs.mat,
@@ -289,6 +293,7 @@ export function useJointGridSpec({
     datumFrame: datumView + 1, // useWorldFrame + detect_datum are 1-based; spec datum_view is 0-based
     imageFormat,
     imageType,
+    jointDatum: viewOutcome(datumCamera, datumView),
   });
 
   // ── Load the persisted coords for this source once (and whenever the source changes) ──
