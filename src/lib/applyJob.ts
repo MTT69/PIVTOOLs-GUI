@@ -25,7 +25,7 @@
  * account of what was written where.
  */
 
-import { ApiError } from './api';
+import { ApiError, backendError } from './api';
 
 /** Status poll interval of a calibration job (apply, self-calibration), ms. */
 export const POLL_INTERVAL_MS = 1000;
@@ -77,6 +77,10 @@ export interface ApplyJobStatus {
   n_cameras?: number;
   /** Camera numbers the job calibrates; undefined until the backend reports them. */
   cameras?: number[];
+  /**
+   * Why a failed job failed (`readApplyJobStatus` refuses a failed status without it, and the
+   * client's own failed statuses always carry it); a cancelled job's account of what was written.
+   */
   error?: string;
 }
 
@@ -125,9 +129,11 @@ const isNumberArray = (v: unknown): v is number[] => Array.isArray(v) && v.every
  * Map a raw `/calibration/apply/status/<job_id>` payload onto {@link ApplyJobStatus}.
  *
  * Optional fields stay `undefined` when the backend has not reported them, so the display can
- * omit that segment instead of showing an invented zero.
+ * omit that segment instead of showing an invented zero. A failed job names why in `error`; one
+ * that does not throws, naming the route.
  */
 export function readApplyJobStatus(data: any): ApplyJobStatus {
+  if (data.status === 'failed') backendError(data.error, 'calibration/apply/status answered a failed job');
   return {
     status: data.status,
     progress: data.progress ?? 0,

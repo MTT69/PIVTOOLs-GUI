@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { ApiError, backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewState,
@@ -216,7 +216,7 @@ export function useSteppedPlanar({
       const done = await pollJob(`/backend/calibration/stepped/detect_sequence/status/${start.job_id}`);
       if (done == null || gen.current !== mine) return;
       if (done.status === 'failed') {
-        setError(`Detection failed: ${done.error ?? 'the job gave no reason'}`);
+        setError(`Detection failed: ${backendError(done.error, 'stepped/detect_sequence/status answered a failed job')}`);
         return;
       }
       if (typeof done.persisted !== 'boolean') {
@@ -288,13 +288,10 @@ export function useSteppedPlanar({
     });
     const answer = data.views?.[String(target.camera)]?.[String(target.frame)] as ViewClickAnswer | undefined;
     if (!data.success) {
-      // Every refusal the save answers names why; a reply with neither is the route's fault.
-      if (typeof data.error !== 'string' || data.error === '') {
-        throw new Error('/calibration/stepped/inputs/save answered neither success nor an error');
-      }
-      if (data.stale) setRedetect(data.error);
+      const error = backendError(data.error, 'stepped/inputs/save answered success false');
+      if (data.stale) setRedetect(error);
       if (answer && answer.status === 'refused') return answer;
-      throw new Error(data.error);
+      throw new Error(error);
     }
     if (typeof data.detection_stamp !== 'string') {
       throw new Error(`the save answered detection_stamp ${JSON.stringify(data.detection_stamp)}, not a stamp`);
@@ -326,7 +323,7 @@ export function useSteppedPlanar({
       const done = await pollJob(`/backend/calibration/stepped/generate_model/status/${start.job_id}`);
       if (done == null || gen.current !== mine || !isGenerateCurrent(token)) return;
       if (done.status === 'failed') {
-        setGenerateError(done.error ?? 'the fit gave no reason');
+        setGenerateError(backendError(done.error, 'stepped/generate_model/status answered a failed job'));
         return;
       }
       setGeneratedModel(token, done, 'stepped/generate_model');

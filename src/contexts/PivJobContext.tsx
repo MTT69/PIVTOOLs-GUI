@@ -11,6 +11,19 @@ const STALE_JOB_HOURS = 24;
 // read and the payload flat instead of growing with the length of the run.
 const LOG_TAIL_LINES = 500;
 
+/**
+ * How get_uncalibrated_image's 404 begins when the frame's vector file is not on disk yet
+ * (`load_piv_result` in `pivtools_gui/plotting/app/shared_utils.py`). The live preview skips that
+ * frame until a later poll; every other 404 (a missing coordinates.mat, an unreadable vector
+ * file) means a damaged result and is shown as the preview's error.
+ */
+const VECTOR_FILE_NOT_WRITTEN = 'PIV result file not found: ';
+
+/** True when `e` is get_uncalibrated_image's answer that the frame's vector file is not written yet. */
+function isVectorFileNotWritten(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 404 && e.message.startsWith(VECTOR_FILE_NOT_WRITTEN);
+}
+
 /** `status` of the backend's 409 when an ensemble resume finds a different PIVTOOLs version (`pivtools_gui/app.py` run_piv). */
 export const CODE_VERSION_CHANGED = 'code_version_changed';
 
@@ -428,7 +441,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
                 instantaneousLastImageUpdateRef.current = now;
               }
             } catch (imageErr) {
-              if (!(imageErr instanceof ApiError && imageErr.status === 404)) {
+              if (!isVectorFileNotWritten(imageErr)) {
                 newStatusImage = { src: null, error: `Image Error: ${errorMessage(imageErr)}` };
               }
             }

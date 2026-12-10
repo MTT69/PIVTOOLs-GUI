@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { fetchJson, postJson } from "@/lib/api";
+import { backendError, fetchJson, postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 import { type FiguresUnwritten, readFiguresUnwritten } from "@/lib/figuresUnwritten";
 import type { ModelData } from "@/hooks/calibration/shared";
@@ -46,7 +46,7 @@ export function useCalibrationApi() {
     try {
       const data = await postJson(`${BASE}/scale_factor/generate`, body);
       if (!data.success) {
-        setError(data.error || "scale-factor generation failed");
+        setError(backendError(data.error, "scale_factor/generate answered success false"));
         return null;
       }
       return { model: data, figuresUnwritten: readFiguresUnwritten(data.figures_unwritten, "scale_factor/generate") };

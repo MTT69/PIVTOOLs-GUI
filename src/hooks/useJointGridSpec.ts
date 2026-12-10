@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorldFrame, WorldFrameState } from "@/components/setup/WorldFrameSetup";
-import { fetchJson, postJson } from "@/lib/api";
+import { backendError, fetchJson, postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 import type { JointViewOutcome } from "@/hooks/useJointCalibration";
 
@@ -264,9 +264,13 @@ export function useJointGridSpec({
 }: UseJointGridSpecArgs): JointGridSpecState {
   // The clicked-coords block (datum + anchors + camera_extends) lives in the sidecar inputs.mat,
   // loaded via /calibration/joint/inputs — no longer in config. `gg` is the server snapshot that
-  // drives the one-shot restore effects below; `ggRef` is what persist() merges partials against.
+  // drives the one-shot restore effects below; `ggRef` is the block the sidecar holds (the load, then
+  // each accepted save), which persist() merges partials against.
   const [gg, setGg] = useState<Record<string, unknown> | null>(null);
   const ggRef = useRef<Record<string, unknown> | null>(null);
+  // The last save in the queue: saves run one at a time, so each merges against the block the save
+  // before it left in the sidecar.
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   // State starts at defaults and adopts any persisted spec via the restore effects below, so the
   // flow is correct whether the sidecar is empty or its load resolves async.
   const datumCamera = cameras[0];
@@ -332,30 +336,32 @@ export function useJointGridSpec({
   // ── Persistence into the sidecar inputs.mat (merges into the working coords; the stored
   //    detections are untouched server-side). The full merged block is sent — the endpoint
   //    replaces coords wholesale. `gg` is NOT updated here, so the one-shot restore effects fire
-  //    only from the server snapshot, never from our own write. ──
+  //    only from the server snapshot, never from our own write. The merged block becomes `ggRef`
+  //    only once the save is accepted: a refused block is not in the sidecar, so a later save of
+  //    another part must not send it again (and be refused again for it). ──
   const persist = useCallback(
-    async (block: Partial<GlobalGridSpecBlock>) => {
-      const merged = { ...(ggRef.current || {}), ...block } as Record<string, unknown>;
-      ggRef.current = merged;
-      try {
-        const data = await postJson("/backend/calibration/joint/inputs/save", {
-          method: PLANAR_METHOD,
-          source_path_idx: sourcePathIdx,
-          global_grid: merged,
-        });
-        // A refusal the backend answers at 200 wrote nothing: the board, the clicks, a typed origin
-        // beside them, or datum clicks on a view the joint detection did not label (the picker
-        // blocks those; this is the backend's own check).
-        if (!data.success) {
-          if (typeof data.error !== "string" || data.error === "") {
-            throw new Error("joint/inputs/save answered success false without an error");
-          }
-          throw new Error(data.error);
+    (block: Partial<GlobalGridSpecBlock>): Promise<void> => {
+      const save = async () => {
+        const merged = { ...(ggRef.current || {}), ...block } as Record<string, unknown>;
+        try {
+          const data = await postJson("/backend/calibration/joint/inputs/save", {
+            method: PLANAR_METHOD,
+            source_path_idx: sourcePathIdx,
+            global_grid: merged,
+          });
+          // A refusal the backend answers at 200 wrote nothing: the board, the clicks, a typed origin
+          // beside them, or datum clicks on a view the joint detection did not label (the picker
+          // blocks those; this is the backend's own check).
+          if (!data.success) throw new Error(backendError(data.error, "joint/inputs/save answered success false"));
+          ggRef.current = merged;
+          setInputsError(null);
+        } catch (e) {
+          setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
         }
-        setInputsError(null);
-      } catch (e) {
-        setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
-      }
+      };
+      // save() catches every failure, so the queue never holds a rejected promise.
+      saveQueueRef.current = saveQueueRef.current.then(save);
+      return saveQueueRef.current;
     },
     [sourcePathIdx, calibrationFailure],
   );

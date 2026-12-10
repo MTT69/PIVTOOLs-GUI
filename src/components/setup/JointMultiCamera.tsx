@@ -1294,7 +1294,7 @@ const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = ({ jobS
     return (
       <div className="p-3 border rounded bg-red-50 text-red-700 text-sm">
         <AlertTriangle className="h-4 w-4 inline mr-2" />
-        Joint solve failed: {jobStatus.error || "unknown error"}
+        Joint solve failed: {jobStatus.error}
       </div>
     );
   }
