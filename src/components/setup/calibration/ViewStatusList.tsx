@@ -8,6 +8,19 @@ import {
   VIEW_CLEARED, storedRecord, viewKey,
 } from "@/lib/calibrationClicks";
 
+/** What a row's status says, and its colour: labelled, waiting for the user, left out, or refused. */
+export interface RowStatus {
+  text: string;
+  tone: "labelled" | "waiting" | "skipped" | "refused";
+}
+
+const TONE_CLASS: Record<RowStatus["tone"], string> = {
+  labelled: "text-green-700",
+  waiting: "text-amber-700",
+  skipped: "text-muted-foreground",
+  refused: "text-red-700",
+};
+
 export interface ViewStatusListProps {
   /** One row per (camera, view), in the order to show. */
   views: ViewState[];
@@ -27,6 +40,22 @@ export interface ViewStatusListProps {
   pointNoun: "dot" | "corner";
   /** A line of guidance under a row (a stereo pair's same-dot clicks), null for none. */
   note?: (view: ViewState) => string | null;
+  /**
+   * Whether a row may be skipped (`useBoardClicks.canSkip`); without it, a view that needs clicks
+   * and holds none may be.
+   */
+  canSkip?: (view: ViewState) => boolean;
+  /**
+   * A row's status in place of the one read from its detection and clicks (a multi-camera
+   * image, labelled by fiducials, datum clicks or a pairing), null to read it as usual.
+   */
+  describe?: (view: ViewState) => RowStatus | null;
+  /**
+   * Whether a row with no clicks of its own offers Remove clicks for clicks stored on another
+   * image that it refuses (a multi-camera datum row whose datum clicks were made elsewhere);
+   * `onClearClicks` then removes those.
+   */
+  clearsElsewhere?: (view: ViewState) => boolean;
   onClick: (view: ViewState, record: ClickRecord | null) => void;
   onSkip: (view: ViewState) => void;
   onUnskip: (view: ViewState) => void;
@@ -65,21 +94,30 @@ function statusText(
  * view's row.
  */
 export function ViewStatusList({
-  views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, onClick, onSkip, onUnskip,
-  onClearClicks, disabled,
+  views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, canSkip, describe, clearsElsewhere,
+  onClick, onSkip, onUnskip, onClearClicks, disabled,
 }: ViewStatusListProps) {
   if (views.length === 0) return null;
   const counts = { ok: 0, needs: 0, refused: 0 };
   for (const v of views) {
+    const described = describe?.(v);
+    if (described) {
+      if (described.tone === "labelled") counts.ok += 1;
+      else if (described.tone === "refused") counts.refused += 1;
+      else if (described.tone === "waiting") counts.needs += 1;
+      continue;
+    }
     const rec = storedRecord(stored, v.camera, v.frame);
     if (v.status === "ok" || rec) counts.ok += 1;
     else if (v.status === "needs_clicks") counts.needs += 1;
     else counts.refused += 1;
   }
+  const skippable = canSkip ?? ((v: ViewState) => v.status === "needs_clicks" && storedRecord(stored, v.camera, v.frame) == null);
   return (
     <div className="space-y-1">
       <p className="text-xs text-muted-foreground">
-        {counts.ok} labelled, {counts.needs} need clicks, {counts.refused} refused.
+        {counts.ok} labelled, {counts.needs} {describe ? "not labelled yet" : "need clicks"}, {counts.refused} refused
+        {describe && skipped.size > 0 ? `, ${views.filter((v) => skipped.has(viewKey(v.camera, v.frame))).length} skipped` : ""}.
         Views that are not labelled are left out of the fit.
       </p>
       <div className="max-h-72 overflow-auto border rounded">
@@ -91,17 +129,21 @@ export function ViewStatusList({
               const save = answers[key];
               const isSkipped = skipped.has(key);
               const guidance = note?.(v) ?? null;
-              const tone = save?.answer.status === "refused" || v.status === "refused"
-                ? "text-red-700"
-                : v.status === "ok" || record
-                  ? "text-green-700"
-                  : isSkipped ? "text-muted-foreground" : "text-amber-700";
+              // A refused click save says why on its row, whatever else describes it.
+              const described = save?.answer.status === "refused" ? null : describe?.(v) ?? null;
+              const tone = described
+                ? TONE_CLASS[described.tone]
+                : save?.answer.status === "refused" || v.status === "refused"
+                  ? "text-red-700"
+                  : v.status === "ok" || record
+                    ? "text-green-700"
+                    : isSkipped ? "text-muted-foreground" : "text-amber-700";
               return (
                 <tr key={key} className={`border-b last:border-0 ${key === activeKey ? "bg-blue-50" : ""}`}>
                   <td className="px-2 py-1 whitespace-nowrap"><CameraName camera={v.camera} /></td>
                   <td className="px-2 py-1 whitespace-nowrap">view {v.frame}</td>
                   <td className={`px-2 py-1 ${tone}`}>
-                    {statusText(v, record, save, isSkipped, key === frameKey, pointNoun)}
+                    {described ? described.text : statusText(v, record, save, isSkipped, key === frameKey, pointNoun)}
                     {save && save.answer.status === VIEW_CLEARED && <span className="text-muted-foreground"> (clicks removed)</span>}
                     {guidance && <span className="block text-blue-700">{guidance}</span>}
                   </td>
@@ -112,13 +154,13 @@ export function ViewStatusList({
                         {record ? "Re-click" : "Click"}
                       </Button>
                     )}
-                    {record && (
+                    {(record || clearsElsewhere?.(v)) && (
                       <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={disabled}
                         onClick={() => onClearClicks(v)}>
                         Remove clicks
                       </Button>
                     )}
-                    {v.status === "needs_clicks" && !record && (isSkipped ? (
+                    {(skippable(v) || isSkipped) && (isSkipped ? (
                       <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={disabled}
                         onClick={() => onUnskip(v)}>
                         Undo skip

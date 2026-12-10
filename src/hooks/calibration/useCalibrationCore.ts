@@ -23,9 +23,12 @@ import { useRequestSeq } from './useRequestSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
-  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored, readPixelOrNull,
-  readViewStatus, readWorldFrame,
+  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
+  readPixelOrNull, readViewStatus, readWorldFrame,
 } from '@/lib/calibrationClicks';
+import {
+  type JointInputs, type JointModel, type JointResolve, isJointRig, jointOverlay, readJointModel, readJointResolve,
+} from '@/lib/jointCalibration';
 import {
   RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
   restoreFields, storedFlag, storedText, storedTextList,
@@ -163,6 +166,13 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  * number. Every request names the tab's method (`planar` or `stereo`); the board is the
  * settings file's `board` block, which the core holds and saves whole.
  *
+ * A mono tab on a rig of two or more cameras with a dot or ChArUco board holds every rig camera
+ * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
+ * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
+ * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
+ * `jointModel`), and its only stored click record is camera 1's datum clicks. Camera 1 is the
+ * rig's first camera; the settings' `rig.camera` is kept as it is.
+ *
  * The form holds no defaults: every field is blank (null) until the source's settings file
  * loads (`formReady`), and the file holds every field (the backend's schema refuses one that
  * does not), so hydration sets each one or fails naming it.
@@ -198,11 +208,6 @@ export function useCalibrationCore({
   const [cam1, setCam1] = useState<number | null>(null);
   const [cam2, setCam2] = useState<number | null>(null);
   const [activeCam, setActiveCam] = useState<number | null>(null);
-  const cameras = useMemo((): number[] => {
-    if (mode === 'mono') return camera == null ? [] : [camera];
-    return cam1 == null || cam2 == null ? [] : [cam1, cam2];
-  }, [mode, camera, cam1, cam2]);
-  const camerasKey = cameras.join(',');
 
   // ---------- Form (blank until hydrated from the sidecar) ----------
   // '' = unset in the file (image format and type may be unset until the user picks them).
@@ -225,6 +230,18 @@ export function useCalibrationCore({
   const [fixK2, setFixK2] = useState<boolean | null>(null);
   // Model records a seeded (not yet saved) settings form could not read, one line each.
   const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
+
+  // ---------- The cameras the tab acts on ----------
+  // A Planar tab on a multi-camera rig with a dot or ChArUco board holds every rig camera (the
+  // joint solve); otherwise the mono camera, or the stereo pair.
+  const cameraOptionsKey = cameraOptions.join(',');
+  const multiCamera = mode === 'mono' && isJointRig(board, cameraOptions.length);
+  const cameras = useMemo((): number[] => {
+    if (multiCamera) return cameraOptionsKey.split(',').map(Number);
+    if (mode === 'mono') return camera == null ? [] : [camera];
+    return cam1 == null || cam2 == null ? [] : [cam1, cam2];
+  }, [multiCamera, cameraOptionsKey, mode, camera, cam1, cam2]);
+  const camerasKey = cameras.join(',');
 
   // ---------- Status ----------
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -249,6 +266,12 @@ export function useCalibrationCore({
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   // The world X, Y (mm) typed for the origin of a datum without clicks (inputs.mat), or null.
   const [storedOriginMm, setStoredOriginMm] = useState<Pixel | null>(null);
+  // Multi-camera: the stored joint inputs (camera 1's datum clicks, the typed origin, pairings,
+  // skips; null until read), and the saved joint model as the results card reads it (null without one).
+  const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
+  const [jointModel, setJointModel] = useState<JointModel | null>(null);
+  // Multi-camera: the last resolve of the rig (every image, the walk); null until one is read.
+  const [jointResolve, setJointResolve] = useState<JointResolve | null>(null);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelLoadError, setModelLoadError] = useState<string | null>(null);
   const [detections, setDetections] = useState<DetectionsByCamera>({});
@@ -442,9 +465,11 @@ export function useCalibrationCore({
     const effSubfolders = img?.camera_subfolders ?? cameraSubfolders;
     const effNViews = fromSettings ? (img?.n_views ?? null) : nViews;
     const rig = fromSettings?.rig;
+    // The just-fetched board says whether a mono tab holds the whole rig (the joint solve).
+    const effMulti = fromSettings ? mode === 'mono' && isJointRig(readBoardBlock(fromSettings.board), cameraOptions.length) : multiCamera;
     let cams = cameras;
     if (rig && mode === 'pair' && Array.isArray(rig.camera_pair)) cams = [rig.camera_pair[0], rig.camera_pair[1]];
-    if (rig && mode === 'mono' && rig.camera != null) cams = [rig.camera];
+    if (rig && mode === 'mono' && rig.camera != null) cams = effMulti ? cameraOptions : [rig.camera];
     // Nothing to validate until the settings have loaded (a failed load leaves the form blank).
     if (cams.length === 0 || effZeroBased == null || effUseSubfolders == null) {
       if (validateSeq.isCurrent(token)) setValidating(false);
@@ -466,10 +491,11 @@ export function useCalibrationCore({
       if (!validateSeq.isCurrent(token)) return;
       const byCam: Record<number, CameraValidationResult> = {};
       cams.forEach((cam, i) => { byCam[cam] = results[i]; });
-      // Views are paired by index, so with n_views left blank unequal per-camera counts are
-      // an error (same rule as the backend's pair count), never the smaller of the two.
+      // Views are paired by index (a stereo pair's, and a joint rig's board positions), so with
+      // n_views left blank unequal per-camera counts are an error (same rule as the backend's
+      // pair count), never the smallest of them.
       const counts = results.map(r => r.found_count);
-      const countMismatch = mode === 'pair' && effNViews == null && results.every(r => r.valid)
+      const countMismatch = cams.length > 1 && effNViews == null && results.every(r => r.valid)
         && counts.some(n => n !== counts[0]);
       const ids = calibrationIdentities(results);
       const result: CalibrationValidation = {
@@ -477,7 +503,7 @@ export function useCalibrationCore({
         cameras: byCam,
         matching_count: countMismatch ? 0 : Math.min(...counts),
         error: countMismatch
-          ? `Camera ${cams[0]} has ${counts[0]} views, camera ${cams[1]} has ${counts[1]} -- `
+          ? `${cams.map((c, i) => `Camera ${c} has ${counts[i]} views`).join(', ')} -- `
             + 'calibration pairs views by index, so the counts must match'
           : results.find(r => r.error)?.error ?? ids.error,
         cameraIdentities: ids.identities,
@@ -508,7 +534,7 @@ export function useCalibrationCore({
       if (validateSeq.isCurrent(token)) setValidating(false);
     }
   }, [validateSeq, imageFormat, imageType, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, nViews,
-      mode, cameras, sourcePathIdx, calibrationSources, cameraOptions, calibrationFailure]);
+      mode, multiCamera, cameras, sourcePathIdx, calibrationSources, cameraOptions, calibrationFailure]);
   const validateRef = useRef(validateImages);
   validateRef.current = validateImages;
   /**
@@ -794,20 +820,27 @@ export function useCalibrationCore({
   // reads the board from the settings file and refuses a source with none).
   const modelUrl = cameras.length === 0 || board == null
     ? null
-    : mode === 'mono'
-      ? `/backend/calibration/model?method=${method}&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
-      : `/backend/calibration/model?method=${method}&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
+    : multiCamera
+      ? `/backend/calibration/joint/model?method=${method}&cameras=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`
+      : mode === 'mono'
+        ? `/backend/calibration/model?method=${method}&camera=${cameras[0]}&source_path_idx=${sourcePathIdx}`
+        : `/backend/calibration/model?method=${method}&camera_pair=${cameras.join(',')}&source_path_idx=${sourcePathIdx}`;
   // Another camera or pair's model is not the one whose figures the notice names.
   useEffect(() => { setFiguresUnwritten(null); }, [modelUrl]);
   const loadModel = useCallback(async (): Promise<ModelData | null> => {
     const idx = sourcePathIdx;
     const token = modelSeq.next();
     setModelLoadError(null);
-    if (modelUrl == null) {
+    const clear = () => {
       setModelData(null);
       setLoadedWorldFrame(null);
       setStoredClicks({});
       setStoredOriginMm(null);
+      setJointInputs(null);
+      setJointModel(null);
+    };
+    if (modelUrl == null) {
+      clear();
       setModelLoading(false);
       return null;
     }
@@ -815,6 +848,21 @@ export function useCalibrationCore({
     try {
       const data = await fetchJson(modelUrl);
       if (!modelSeq.isCurrent(token)) return null;
+      if (multiCamera) {
+        // The joint inputs may hold camera 1's datum clicks and the typed origin with no model
+        // saved yet, so both come with every answer; a refused model is shown with its reason.
+        const joint = readJointModel(data);
+        clear();
+        setJointInputs(joint.inputs);
+        setStoredOriginMm(joint.inputs.originMm);
+        if (joint.refused) {
+          setModelLoadError(`The saved joint model cannot be used: ${joint.refused}`);
+          return null;
+        }
+        setJointModel(joint.model);
+        setModelData(joint.model ? data : null);
+        return joint.model ? data : null;
+      }
       // A model that is there but refused (made by an older PIVTOOLs, unreadable) answers its
       // reason: shown, never read as "no model yet".
       if (typeof data.error === 'string') {
@@ -850,12 +898,13 @@ export function useCalibrationCore({
       if (!modelSeq.isCurrent(token)) return null;
       setModelData(null);
       setLoadedWorldFrame(null);
+      setJointModel(null);
       setModelLoadError(`Failed to load model: ${calibrationFailure(idx, e)}`);
       return null;
     } finally {
       if (modelSeq.isCurrent(token)) setModelLoading(false);
     }
-  }, [modelSeq, modelUrl, sourcePathIdx, calibrationFailure]);
+  }, [modelSeq, modelUrl, multiCamera, sourcePathIdx, calibrationFailure]);
 
   // Read at response time, so a generate that resolves after a selection change reloads the
   // model of the CURRENT selection, never the URL captured when the generate started.
@@ -895,6 +944,7 @@ export function useCalibrationCore({
     setFiguresUnwritten(null);
     setDetections({});
     setViews([]);
+    setJointResolve(null);
     setDetectionsStale(null);
     setDetectionStamp(null);
     setFitViewCounts(null);
@@ -952,13 +1002,47 @@ export function useCalibrationCore({
     setRedetect(null);
   }, [cameras]);
 
-  /** Drop the shown detections and what belongs to them (stamp, counts). */
+  /**
+   * Put one resolve of the whole rig into the overlay (each image's points, with their global
+   * indices once labelled), the status list and the resolve itself (how each image is labelled,
+   * the walk). A joint detection has no detection stamp and no per-camera fitted-view count.
+   * Everything is read before anything is set; a camera the reply leaves out throws.
+   */
+  const takeJointResolve = useCallback((resolve: JointResolve) => {
+    const overlay: DetectionsByCamera = {};
+    for (const cam of cameras) {
+      if (!resolve.images.some((im) => im.camera === cam)) {
+        throw new Error(`resolve_grid: the reply has no images for camera ${cam}`);
+      }
+      overlay[cam] = jointOverlay(resolve.images, cam);
+    }
+    const statuses: ViewState[] = resolve.images
+      .map((im) => ({ camera: im.camera, frame: im.frame, status: im.status, reason: im.reason ?? '', nPoints: im.n }))
+      .sort((a, b) => a.camera - b.camera || a.frame - b.frame);
+    setDetections(overlay);
+    setViews(statuses);
+    setFitViewCounts(null);
+    setDetectionStamp(null);
+    setRedetect(null);
+    setJointResolve(resolve);
+  }, [cameras]);
+
+  /** Drop the shown detections and what belongs to them (stamp, counts, the rig's resolve). */
   const clearDetections = useCallback(() => {
     setDetections({});
     setViews([]);
     setFitViewCounts(null);
     setDetectionStamp(null);
+    setJointResolve(null);
   }, []);
+
+  /**
+   * The body of a resolve of the whole rig: every camera, the view count the form or the
+   * validation knows (the backend reads the settings' count when it is null), and the images.
+   */
+  const jointResolveBody = useCallback(() => ({
+    method, source_path_idx: sourcePathIdx, cameras, n_views: frameCount, image_format: imageFormat, image_type: imageType,
+  }), [method, sourcePathIdx, cameras, frameCount, imageFormat, imageType]);
 
   /**
    * Read the detections already stored in inputs.mat. The backend returns them only while
@@ -968,6 +1052,36 @@ export function useCalibrationCore({
   const restoreDetections = useCallback(async () => {
     if (cameras.length === 0 || board == null) return;
     const token = detectionsSeq.next();
+    if (multiCamera) {
+      // The stored joint detections are keyed by the view count. With the count blank and no
+      // valid validation to count the images there is none to read them under (the validation
+      // line says why), so nothing is shown until one is known.
+      if (frameCount == null) {
+        clearDetections();
+        setDetectionsStale(null);
+        return;
+      }
+      // A cached-only resolve reads the stored joint detections and detects nothing.
+      try {
+        const answer = readJointResolve(await postJson('/backend/calibration/joint/resolve_grid', {
+          ...jointResolveBody(), cached_only: true,
+        }));
+        if (!detectionsSeq.isCurrent(token)) return;
+        setDetectionsStale(null);
+        if (answer.kind === 'resolved') {
+          takeJointResolve(answer.resolve);
+          return;
+        }
+        clearDetections();
+        if (answer.kind === 'failed') setDetectError(`Could not read saved detections: ${answer.error}`);
+      } catch (e) {
+        if (!detectionsSeq.isCurrent(token)) return;
+        clearDetections();
+        setDetectionsStale(null);
+        setDetectError(`Could not read saved detections: ${calibrationFailure(sourcePathIdx, e)}`);
+      }
+      return;
+    }
     const body = storedDetectionsBody();
     try {
       const data = await postJson('/backend/calibration/restore_detections', body);
@@ -992,7 +1106,8 @@ export function useCalibrationCore({
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [cameras, board, detectionsSeq, storedDetectionsBody, takeViews, clearDetections, calibrationFailure]);
+  }, [cameras, board, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
+      storedDetectionsBody, takeViews, clearDetections, calibrationFailure]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the
@@ -1014,6 +1129,33 @@ export function useCalibrationCore({
     clearDetections();
     setRedetect(null);
     setClicksIgnored(null);
+    if (multiCamera) {
+      // Detect every image of every camera again and resolve the rig; a stored joint inputs file
+      // made by an older PIVTOOLs or damaged is replaced, and `clicks_ignored` says why.
+      try {
+        const answer = readJointResolve(await postJson('/backend/calibration/joint/resolve_grid', {
+          ...jointResolveBody(), refresh: true,
+        }));
+        if (!detectionsSeq.isCurrent(token)) return;
+        if (answer.kind === 'not_detected') {
+          throw new Error('resolve_grid answered a Detect that nothing is detected, which only a cached read may answer');
+        }
+        if (answer.kind === 'failed') {
+          setDetectError(`Detection failed: ${answer.error}`);
+          return;
+        }
+        takeJointResolve(answer.resolve);
+        setClicksIgnored(answer.resolve.clicksIgnored);
+        setDetectionsStale(null);
+        setDetectError(null);
+      } catch (e) {
+        if (!detectionsSeq.isCurrent(token)) return;
+        setDetectError(`Detection failed: ${calibrationFailure(sourcePathIdx, e)}`);
+      } finally {
+        if (detectionsSeq.isCurrent(token)) setDetecting(false);
+      }
+      return;
+    }
     const body = detectionBody();
     try {
       const data = await postJson('/backend/calibration/detect_views', body);
@@ -1056,7 +1198,8 @@ export function useCalibrationCore({
     } finally {
       if (detectionsSeq.isCurrent(token)) setDetecting(false);
     }
-  }, [detectionsSeq, detectionBody, takeViews, clearDetections, cameras, calibrationFailure]);
+  }, [detectionsSeq, multiCamera, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
+      clearDetections, cameras, calibrationFailure]);
 
   /**
    * Record what a generate reply resolved: the view count (`frame_total` + its source) and the
@@ -1240,10 +1383,23 @@ export function useCalibrationCore({
   const cancelApply = useCallback(
     (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
 
+  // ---------- Stored clicks the tab shows ----------
+  // A joint rig's datum click record is camera 1's, shown on the image it was clicked on (which
+  // may no longer be the Datum view: that mismatch is refused, never moved to the new image).
+  const jointDatum = jointInputs?.datumClicks ?? null;
+  const shownStoredClicks = useMemo((): StoredClicks => {
+    if (!multiCamera) return storedClicks;
+    if (jointDatum == null || cameras.length === 0) return {};
+    return { [String(cameras[0])]: { [String(jointDatum.frame)]: jointDatum.record } };
+  }, [multiCamera, storedClicks, jointDatum, cameras]);
+
+  /** Land a pending settings save now: a route that reads the settings file (the joint generate) waits for it. */
+  const flushSettings = settingsSave.flush;
+
   return {
     // selection
     method, sourcePathIdx, setSourcePathIdx, camera, setCamera, cam1, setCam1, cam2, setCam2,
-    activeCam, setActiveCam, cameras, cameraOptions, cameraBody,
+    activeCam, setActiveCam, cameras, cameraOptions, cameraBody, multiCamera,
     // form (blank until formReady)
     formReady,
     imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
@@ -1261,9 +1417,10 @@ export function useCalibrationCore({
     loadError: [sourcesError, settingsError, modelLoadError].filter(Boolean).join(' ') || null,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
-    modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame, storedClicks, storedOriginMm,
+    modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,
+    storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, flushSettings,
     modelLoading, loadModel, changedSinceGenerate,
-    detections, views, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,
