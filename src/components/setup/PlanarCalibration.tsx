@@ -24,6 +24,7 @@ import { JointMultiCamera } from "@/components/setup/JointMultiCamera";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
 import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
@@ -489,6 +490,7 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
           <CheckCircle2 className="h-4 w-4" />The model is calibrated and saved.
         </div>
       )}
+      {core.figuresUnwritten && <FiguresUnwrittenLines unwritten={core.figuresUnwritten} />}
     </div>
   );
 }

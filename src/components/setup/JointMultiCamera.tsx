@@ -26,6 +26,8 @@ import { ANY_NUMBER, parseNumberPair } from "@/lib/numberField";
 import { useJointGridSpec, GuideAction, GuideStatus, MIN_LINK_PAIRS } from "@/hooks/useJointGridSpec";
 import { getWorldFrameMarkers } from "@/components/setup/WorldFrameSetup";
 import { ClicksIgnoredNote } from "@/components/setup/calibration/DetectionNotices";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+import { readFiguresUnwritten } from "@/lib/figuresUnwritten";
 import { ApplyDatasetButtons, ApplyJobsStatus } from "@/components/setup/ApplyToDatasets";
 import { CalibrationFamilyJob } from "@/contexts/CalibrationJobContext";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
@@ -634,11 +636,10 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   const handleSetGlobalCoords = useCallback(() => {
     const { actions, skipped } = buildGuideActions();
     setSkippedViews(skipped);
-    // The server-side datum cache is memory-only: after a backend restart the cached viewer
-    // probe restores the overlay but not that cache, and the wizard's world-frame clicks need
-    // it. This is a button push, so preparing here is inside the compute-on-push contract
-    // (and instant when the datum is already cached).
-    if (!grid.wf.ready) void grid.wf.prepare();
+    // The guide opens on the datum step, whose world-frame pick detects the datum view first
+    // when it is not detected (the server-side datum cache is memory-only, so a backend restart
+    // empties it): one detect_datum per push, sent by the step that needs it. The later origin
+    // and bridge clicks snap client-side and need no datum detection.
     grid.startGuide(actions);
   }, [grid, buildGuideActions]);
 
@@ -1320,6 +1321,8 @@ const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = ({ jobS
       )}
       <ExcludedViewsLine views={jobStatus.excluded_views} />
       <FiguresSkippedLine skipped={jobStatus.figures_skipped} />
+      {/* The poll checked it when the job completed, so this read does not throw. */}
+      <FiguresUnwrittenLines unwritten={readFiguresUnwritten(jobStatus.figures_unwritten, "joint/generate/status")} />
     </div>
   );
 };

@@ -52,7 +52,7 @@ export interface SteppedPlanarOptions {
   /** Show a fit's answer at once and reload the saved model (the core's generate hand-off). */
   beginGenerate: () => number;
   isGenerateCurrent: (token: number) => boolean;
-  setGeneratedModel: (token: number, data: ModelData) => boolean;
+  setGeneratedModel: (token: number, data: ModelData, route: string) => boolean;
 }
 
 /**
@@ -329,7 +329,7 @@ export function useSteppedPlanar({
         setGenerateError(done.error ?? 'the fit gave no reason');
         return;
       }
-      setGeneratedModel(token, done);
+      setGeneratedModel(token, done, 'stepped/generate_model');
     } catch (e) {
       if (gen.current !== mine) return;
       if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {

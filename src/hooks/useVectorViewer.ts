@@ -144,9 +144,11 @@ export interface PlotAxis {
 
 /**
  * A plot response's `meta`. A cursor-mapped plot carries `axes_bbox` (where the axes sit
- * in the PNG and their limits) and `axes` (each axis's label and units, as drawn: "x" in
- * mm, "column" and "row from the bottom" on a field without coordinates, "y+" in the
- * wall-units view); the correlation-quality figures carry neither.
+ * in the PNG and their limits) and `axes` (each axis's label and units, as drawn: "x" and
+ * "y" in mm, or in px on uncalibrated data, and "y+" in the wall-units view); the
+ * correlation-quality figures carry neither. Every plotted field has its coordinates: a
+ * result folder without its coordinates.mat is refused (404, naming the file) and shown as
+ * the plot's error, never drawn on array indices.
  */
 export interface PlotMeta {
   run: number;
@@ -405,8 +407,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
 
   /**
    * A point the cursor resolved, on the plot's own axes and units ("x = 12.3 mm, y = 4.5
-   * mm", "column = 3, row from the bottom = 7", "y+ = 41" in the wall-units view, whose y
-   * get_vector_at_position answers in the length units of x).
+   * mm", "x = 512.0 px, y = 96.0 px" on uncalibrated data, "y+ = 41" in the wall-units view,
+   * whose y get_vector_at_position answers in the length units of x).
    */
   const describePoint = (x: number, y: number): string => {
     const axes = meta?.axes;
@@ -1442,8 +1444,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         throw new Error("get_vector_at_position answered without the clicked x and y");
       }
       await sendDatumToBackend(json.x, json.y, offsets);
-      // Said on the plot's own axes and units, so a run drawn on array indices reads
-      // as columns and rows, not as a physical position.
+      // Said on the plot's own axes and units: mm on calibrated data, px on uncalibrated,
+      // y+ in the wall-units view.
       alert(`New datum set at ${describePoint(json.x, json.y)}`);
       void fetchCurrentView();
     } catch (e) {
@@ -1547,7 +1549,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // Shared by the hover tooltip (fetchValueAt) and box zoom (fetchCoordAt) so both map a
   // percentage to a data coordinate through the exact same convention (incl. y-orientation).
   // The answer's x and y are on the plot's own axes (meta.axes), the same grid the plot
-  // draws: physical coordinates where the run has them, else column and row indices.
+  // draws: the run's coordinates, in mm on calibrated data and px on uncalibrated.
   const buildPositionParams = useCallback((xPercent: number, yPercent: number) => {
     const { varSource, varName } = parseVarType(type);
     const params = new URLSearchParams();

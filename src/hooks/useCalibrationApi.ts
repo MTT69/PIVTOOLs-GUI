@@ -3,6 +3,8 @@
 import { useCallback, useState } from "react";
 import { fetchJson, postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
+import { type FiguresUnwritten, readFiguresUnwritten } from "@/lib/figuresUnwritten";
+import type { ModelData } from "@/hooks/calibration/shared";
 
 const BASE = "/backend/calibration";
 
@@ -11,6 +13,12 @@ export interface ModelLocator {
   method: string;
   camera: number;
   source_path_idx: number;
+}
+
+/** A saved scale-factor model as the generate answered it, and the proof figures it could not write. */
+export interface ScaleFactorGenerated {
+  model: ModelData;
+  figuresUnwritten: FiguresUnwritten;
 }
 
 function qs(o: Record<string, unknown>): string {
@@ -30,7 +38,9 @@ export function useCalibrationApi() {
   const [error, setError] = useState<string | null>(null);
   const calibrationFailure = useCalibrationFailure();
 
-  const generateScaleFactor = useCallback(async (body: ModelLocator & Record<string, unknown>): Promise<any> => {
+  const generateScaleFactor = useCallback(async (
+    body: ModelLocator & Record<string, unknown>,
+  ): Promise<ScaleFactorGenerated | null> => {
     setBusy(true);
     setError(null);
     try {
@@ -39,7 +49,7 @@ export function useCalibrationApi() {
         setError(data.error || "scale-factor generation failed");
         return null;
       }
-      return data;
+      return { model: data, figuresUnwritten: readFiguresUnwritten(data.figures_unwritten, "scale_factor/generate") };
     } catch (e) {
       setError(calibrationFailure(body.source_path_idx, e));
       return null;

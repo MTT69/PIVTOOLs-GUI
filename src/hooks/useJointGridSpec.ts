@@ -343,8 +343,15 @@ export function useJointGridSpec({
           source_path_idx: sourcePathIdx,
           global_grid: merged,
         });
-        // A refusal the backend answers at 200 (board, clicks, a typed origin beside them) wrote nothing.
-        if (!data.success) throw new Error(data.error || "the joint inputs save gave no reason");
+        // A refusal the backend answers at 200 wrote nothing: the board, the clicks, a typed origin
+        // beside them, or datum clicks on a view the joint detection did not label (the picker
+        // blocks those; this is the backend's own check).
+        if (!data.success) {
+          if (typeof data.error !== "string" || data.error === "") {
+            throw new Error("joint/inputs/save answered success false without an error");
+          }
+          throw new Error(data.error);
+        }
         setInputsError(null);
       } catch (e) {
         setInputsError(`Global-coordinate picks not saved: ${calibrationFailure(sourcePathIdx, e)}`);
