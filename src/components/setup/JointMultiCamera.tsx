@@ -40,6 +40,8 @@ interface JointMultiCameraProps {
   board: "charuco" | "dotboard";
   cameraOptions: number[];
   sourcePathIdx: number;
+  // The directory the source index resolves to (the loaded one): an in-place path edit is a new source.
+  sourcePath: string;
   // View count when known (entered or validated); null = auto, resolved by the backend.
   numImages: number | null;
   imageFormat: string;
@@ -54,8 +56,8 @@ interface JointMultiCameraProps {
   // own ad-hoc `joint-...` string, so it never hit an entry the parent's warmup
   // had already fetched and every frame it showed was a cold decode.
   viewerRefreshKey: string;
-  // Datum frame (1-based) inherited from the page's "Datum Frame" setting — the joint wizard does
-  // not re-ask for it.
+  // Datum frame (1-based) from the page's "Datum Frame" setting: the ChArUco joint solve's datum
+  // view. A dot board's datum view is its saved global coordinates' instead (useJointGridSpec).
   datumFrame?: number;
   // Inter-frame dt (seconds) from the page's Δt field. Generate stamps it into the model
   // record; null (unset) is omitted so the backend falls to the saved rig.dt or fails loudly.
@@ -155,6 +157,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   board,
   cameraOptions,
   sourcePathIdx,
+  sourcePath,
   numImages,
   imageFormat,
   imageType,
@@ -248,6 +251,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
   const grid = useJointGridSpec({
     cameras,
     sourcePathIdx,
+    sourcePath,
     imageFormat,
     imageType,
     snapTo,
@@ -261,19 +265,6 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
       setViewerCamera(cameras[0]);
     }
   }, [cameras, viewerCamera]);
-
-  // Inherit the datum frame from the page's "Datum Frame" setting — the wizard does not re-ask.
-  // The initial value is adopted silently (the hook restores datum_view from config); only a later
-  // user change drives setDatumView (which resets the spec, since the datum moved).
-  const datumFrameRef = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (!isDotboard || datumFrame == null) return;
-    if (datumFrameRef.current === undefined) { datumFrameRef.current = datumFrame; return; }
-    if (datumFrame === datumFrameRef.current) return;
-    datumFrameRef.current = datumFrame;
-    const target = datumFrame - 1;
-    if (target >= 0 && target !== grid.datumView) grid.setDatumView(target);
-  }, [isDotboard, datumFrame, grid.datumView, grid.setDatumView]);
 
   // The grid resolution is only valid for the spec it was computed from — drop it when the inputs
   // that feed the spec change, so the overlay never shows a stale grid.
@@ -689,6 +680,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               <Button
                 size="sm"
                 onClick={handleSetGlobalCoords}
+                disabled={grid.inputsLoad !== "loaded"}
                 className="bg-blue-600 hover:bg-blue-700 text-white"
                 title="One guided flow: world frame (origin/+X/+Y), then the shared dots across every camera and frame — auto-advances"
               >
@@ -699,6 +691,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={grid.inputsLoad !== "loaded"}
                 onClick={() => {
                   if (
                     window.confirm(
@@ -750,6 +743,23 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
             <div role="alert" className="text-sm text-red-600 flex items-center gap-1">
               <AlertTriangle className="h-4 w-4" />
               The saved joint model cannot be used: {model.error}
+            </div>
+          )}
+          {/* The current source's saved global coordinates: picks wait for them, so a save is
+              never made against a block that is not yet known. */}
+          {isDotboard && grid.inputsLoad === "loading" && (
+            <div className="text-sm text-muted-foreground flex items-center gap-1">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading the saved global coordinates; picks wait until they have loaded.
+            </div>
+          )}
+          {isDotboard && grid.inputsLoad === "failed" && (
+            <div role="alert" className="text-sm text-red-600 flex items-center gap-2 flex-wrap">
+              <AlertTriangle className="h-4 w-4" />
+              <span>{grid.inputsLoadError} Picks stay off until they load.</span>
+              <Button variant="outline" size="sm" onClick={grid.retryInputsLoad}>
+                Retry
+              </Button>
             </div>
           )}
           {isDotboard && grid.inputsError && (
@@ -825,7 +835,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
             </Alert>
           )}
 
-          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} />}
+          {!isDotboard && <CharucoOriginInput sourcePathIdx={sourcePathIdx} sourcePath={sourcePath} />}
 
           {/* ChArUco datum guard — the anchor view must have detected, else the solve has nothing
               to anchor on. Clear message instead of a bare run_joint ValueError. */}
@@ -919,6 +929,7 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
                         variant="outline"
                         size="sm"
                         className="h-auto flex-col items-start gap-0.5 py-2 text-left max-w-[20rem] whitespace-normal"
+                        disabled={grid.inputsLoad !== "loaded"}
                         onClick={() => grid.setCameraExtend(camera, cand.extend)}
                       >
                         <span className="font-medium">{headline}</span>
@@ -1117,8 +1128,8 @@ const DotboardGridWizard: React.FC<{
 
       <p className="text-xs text-muted-foreground">
         Press <strong>Set Global Coordinates</strong> for one guided flow on Camera{" "}
-        <strong>{grid.datumCamera}</strong>, frame <strong>{grid.datumView + 1}</strong> (the datum,
-        from the settings above):
+        <strong>{grid.datumCamera}</strong>, frame <strong>{grid.datumView + 1}</strong> (the datum: the
+        frame of the saved global coordinates, or frame 1 when none are saved):
       </p>
       <ol className="list-decimal pl-9 text-xs text-muted-foreground space-y-0.5">
         <li>World frame — click <strong>Origin → +X → +Y</strong>.</li>
@@ -1146,6 +1157,7 @@ const DotboardGridWizard: React.FC<{
           inputMode="numeric"
           value={grid.wf.originMmX}
           onChange={(e) => grid.wf.setOriginMmX(e.target.value)}
+          disabled={grid.inputsLoad !== "loaded"}
           className="w-14 h-6 text-xs border rounded px-1"
         />
         <span className="text-muted-foreground">Y</span>
@@ -1154,6 +1166,7 @@ const DotboardGridWizard: React.FC<{
           inputMode="numeric"
           value={grid.wf.originMmY}
           onChange={(e) => grid.wf.setOriginMmY(e.target.value)}
+          disabled={grid.inputsLoad !== "loaded"}
           className="w-14 h-6 text-xs border rounded px-1"
         />
         <span className="text-muted-foreground">mm</span>
@@ -1595,8 +1608,8 @@ const JointModelResults: React.FC<{
  * datum view shows it, stored with the joint inputs and read by the next solve. Both boxes blank
  * store (0, 0).
  */
-const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx }) => {
-  const origin = useJointCharucoOrigin(sourcePathIdx, true);
+const CharucoOriginInput: React.FC<{ sourcePathIdx: number; sourcePath: string }> = ({ sourcePathIdx, sourcePath }) => {
+  const origin = useJointCharucoOrigin(sourcePathIdx, sourcePath, true);
   const [x, setX] = useState("");
   const [y, setY] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -1638,7 +1651,19 @@ const CharucoOriginInput: React.FC<{ sourcePathIdx: number }> = ({ sourcePathIdx
         one nearest image-up. Blank is (0, 0). The next joint solve uses the saved origin.
       </p>
       {problem && <p role="alert" className="text-xs text-red-700">{problem}</p>}
-      {origin.error && <p role="alert" className="text-xs text-red-700">{origin.error}</p>}
+      {!origin.loaded && !origin.loadError && (
+        <p className="text-xs text-muted-foreground flex items-center gap-1">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Loading the saved origin; it can be changed once it has loaded.
+        </p>
+      )}
+      {origin.loadError && (
+        <div role="alert" className="text-xs text-red-700 flex items-center gap-2 flex-wrap">
+          <span>{origin.loadError}</span>
+          <Button size="sm" variant="outline" onClick={origin.retry}>Retry</Button>
+        </div>
+      )}
+      {origin.saveError && <p role="alert" className="text-xs text-red-700">{origin.saveError}</p>}
     </div>
   );
 };

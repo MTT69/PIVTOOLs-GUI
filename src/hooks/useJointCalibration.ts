@@ -411,19 +411,31 @@ const JOINT_METHOD = "planar";
  * nearest image-right and +Y the one nearest image-up. A dot board's origin is the datum clicks'
  * origin_mm instead (useJointGridSpec).
  */
-export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
+export function useJointCharucoOrigin(sourcePathIdx: number, sourcePath: string, enabled: boolean) {
   const calibrationFailure = useCalibrationFailure();
+  // The source the origin belongs to: its index and the directory that index resolves to (an
+  // in-place path edit is a new source).
+  const sourceKey = JSON.stringify([sourcePathIdx, sourcePath]);
   const [stored, setStored] = useState<[number, number] | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Bumped by Retry, to read the current source's origin again after a failed read.
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  // The source on screen now: a save's reply for another source must not show as this one's.
+  const sourceRef = useRef(sourceKey);
+  useEffect(() => { sourceRef.current = sourceKey; }, [sourceKey]);
 
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    // Another source's origin is not this one's: nothing is shown until this source's reads.
+    // Another source's origin is not this one's: nothing is shown, and nothing can be saved,
+    // until this source's reads.
     setStored(null);
     setLoaded(false);
+    setLoadError(null);
+    setSaveError(null);
     (async () => {
       try {
         const data = await fetchJson<{ origin_mm?: unknown }>(
@@ -437,32 +449,37 @@ export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
         }
         setStored(o as [number, number] | null);
         setLoaded(true);
-        setError(null);
       } catch (e) {
-        if (live) setError(`The ChArUco origin could not be read: ${calibrationFailure(sourcePathIdx, e)}`);
+        if (live) setLoadError(`The ChArUco origin could not be read: ${calibrationFailure(sourcePathIdx, e)}`);
       }
     })();
     return () => { live = false; };
-  }, [enabled, sourcePathIdx, calibrationFailure]);
+  }, [enabled, sourceKey, sourcePathIdx, loadAttempt, calibrationFailure]);
+
+  /** Read the current source's origin again (after a failed read). */
+  const retry = useCallback(() => setLoadAttempt((n) => n + 1), []);
 
   /** Store `originMm` ([X, Y] mm, or null for (0, 0)); resolves whether it was stored. */
   const save = useCallback(async (originMm: [number, number] | null): Promise<boolean> => {
+    const savedFor = sourceKey;
     setSaving(true);
-    setError(null);
+    setSaveError(null);
     try {
       const data = await postJson(`${BASE}/joint/inputs/save`, {
         method: JOINT_METHOD, source_path_idx: sourcePathIdx, origin_mm: originMm,
       });
       if (!data.success) throw new Error(backendError(data.error, "joint/inputs/save answered success false"));
-      setStored(originMm);
+      // Stored in the source it was saved for; shown only while that source is still on screen.
+      if (sourceRef.current === savedFor) setStored(originMm);
       return true;
     } catch (e) {
-      setError(`The ChArUco origin was not saved: ${calibrationFailure(sourcePathIdx, e)}`);
+      // Named by its folder: a reply that lands after a source switch shows on the new source.
+      setSaveError(`The ChArUco origin for ${sourcePath} was not saved: ${calibrationFailure(sourcePathIdx, e)}`);
       return false;
     } finally {
       setSaving(false);
     }
-  }, [sourcePathIdx, calibrationFailure]);
+  }, [sourceKey, sourcePathIdx, sourcePath, calibrationFailure]);
 
-  return { stored, loaded, error, saving, save };
+  return { stored, loaded, loadError, saveError, saving, save, retry };
 }
