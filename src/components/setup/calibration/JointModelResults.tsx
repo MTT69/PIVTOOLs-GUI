@@ -144,6 +144,12 @@ export const JointModelResults: React.FC<{
                   fits, so neither is shown: the overall RMS is the quality number. */}
             </div>
             <ExcludedViewsLine views={model.excluded_views} />
+            {model.k2_fixed_cameras && model.k2_fixed_cameras.length > 0 && (
+              <div className="text-sm text-muted-foreground">
+                Radial k2 held fixed, not fitted, for {model.k2_fixed_cameras.length === 1 ? "camera" : "cameras"}{" "}
+                {model.k2_fixed_cameras.join(", ")}: too few labelled images to fit it (the fix-k2 setting).
+              </div>
+            )}
 
             {/* Per-camera intrinsics and extrinsics (camera position and rotation relative to the
                 board). Focal length is px only: mm would need the sensor pixel size. */}
@@ -177,7 +183,10 @@ export const JointModelResults: React.FC<{
                       value={`${p.fx.toFixed(2)} px${Math.abs(p.fx - p.fy) > 1e-6 ? ` (fy ${p.fy.toFixed(2)})` : ""}`}
                     />
                     <ParamRow label="Principal point" value={`(${p.cx.toFixed(2)}, ${p.cy.toFixed(2)}) px`} />
-                    <ParamRow label="Radial k1, k2" value={`${p.dist[0].toExponential(3)}, ${p.dist[1].toExponential(3)}`} />
+                    <ParamRow
+                      label="Radial k1, k2"
+                      value={`${p.dist[0].toExponential(3)}, ${p.dist[1].toExponential(3)}${model.k2_fixed_cameras?.includes(cam) ? " (k2 fixed)" : ""}`}
+                    />
                     <ParamRow label="Tangential p1, p2" value={`${p.dist[2].toExponential(3)}, ${p.dist[3].toExponential(3)}`} />
                     {k3 !== undefined && Math.abs(k3) > 0 && <ParamRow label="Radial k3" value={k3.toExponential(3)} />}
                     <ParamRow label="Position rel. board" value={`(${p.position_mm.map((x) => x.toFixed(1)).join(", ")}) mm`} />
