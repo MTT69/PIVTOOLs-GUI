@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { NumberField, NumberInput } from "@/components/shared/NumberField";
 import { PathPicker } from "@/components/shared/PathPicker";
-import { CameraSelectItem } from "@/components/shared/CameraName";
+import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
 import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ValidationAlert } from "@/components/setup/ValidationAlert";
@@ -20,9 +20,13 @@ import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
 import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
-import { JointMultiCamera } from "@/components/setup/JointMultiCamera";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
-import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
+import { type RowStatus, ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
+import { CharucoLinkPanel } from "@/components/setup/calibration/CharucoLinkPanel";
+import { JointGridViewer } from "@/components/setup/calibration/JointGridViewer";
+import { JointJobProgress } from "@/components/setup/calibration/JointJobProgress";
+import { JointModelResults } from "@/components/setup/calibration/JointModelResults";
+import { JointOriginInput } from "@/components/setup/calibration/JointOriginInput";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
@@ -31,7 +35,8 @@ import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
-import { viewKey, type ViewState } from "@/lib/calibrationClicks";
+import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
+import { labelledByText } from "@/lib/jointCalibration";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
@@ -107,7 +112,11 @@ export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
             )}
           </CardContent>
         </Card>
-        {core.formReady && !planar.joint && <ModelResults planar={planar} />}
+        {core.formReady && (planar.multiCamera
+          ? core.jointModel && (
+            <JointModelResults model={core.jointModel} cameraOptions={core.cameraOptions} sourcePathIdx={core.sourcePathIdx} />
+          )
+          : <ModelResults planar={planar} />)}
       </div>
     </CameraIdentityProvider>
   );
@@ -170,39 +179,16 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
     <>
       <ImagesSection planar={planar} config={config} />
       <BoardSection planar={planar} />
-      {planar.joint && core.board && (planar.backend === "dotboard" || planar.backend === "charuco") ? (
+      {core.board ? (
         <>
-          <ModelSection planar={planar} />
-          <JointMultiCamera
-            board={planar.backend}
-            cameraOptions={core.cameraOptions}
-            sourcePathIdx={core.sourcePathIdx}
-            sourcePath={core.loadedSourcePath}
-            numImages={core.frameCount}
-            imageFormat={core.imageFormat}
-            imageType={core.imageType}
-            settingsEpoch={core.sourceEpoch}
-            validationValid={!!core.validation?.valid}
-            viewerRefreshKey={core.viewerRefreshKey}
-            datumFrame={datumFrame}
-            dt={numOrNull(core.dt)}
-            calibrateVectors={core.startApply}
-            applyJobs={core.applyJobs}
-            isVectorCalibrating={core.applyRunning}
-            onCancelApply={core.cancelApply}
-            basePaths={basePaths}
-            defaultDatasetIdx={defaultDatasetIdx(config)}
-            pivType={pivType}
-            onPivTypeChange={core.setPivType}
-            setActiveControl={setActive}
-          />
-        </>
-      ) : core.board ? (
-        <>
-          <DetectSection planar={planar} camera={camera} datumFrame={datumFrame} />
+          {planar.multiCamera
+            ? <RigDetectSection planar={planar} datumFrame={datumFrame} />
+            : <DetectSection planar={planar} camera={camera} datumFrame={datumFrame} />}
           <div className="border-t pt-4 space-y-2">
             <h3 className="text-sm font-semibold">Frame</h3>
-            {core.loadedWorldFrame ? (
+            {planar.multiCamera ? (
+              <RigFrame planar={planar} datumFrame={datumFrame} />
+            ) : core.loadedWorldFrame ? (
               <FramePanel
                 frame={core.loadedWorldFrame}
                 sourcePathIdx={core.sourcePathIdx}
@@ -415,6 +401,183 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
   );
 }
 
+/**
+ * Detect on a multi-camera rig: the datum view (camera 1's image there holds the world frame),
+ * Detect for every camera, one status list per camera saying how each image is labelled, the
+ * click panel for camera 1's datum view, and the rig's images with the live global grid.
+ */
+function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFrame: number }) {
+  const { core, clicks } = planar;
+  const frameCamera = core.cameras[0];
+  const [shownCamera, setShownCamera] = useState<number>(frameCamera);
+  const shown = core.cameras.includes(shownCamera) ? shownCamera : frameCamera;
+  const [currentFrame, setCurrentFrame] = useState<number>(datumFrame);
+
+  const datumField = useNumberField({ value: datumFrame, rule: FRAME_NUMBER, onCommit: (v) => { core.setDatumFrame(v); return true; } });
+  const target = clicks.target;
+  const onTarget = !!target && target.camera === shown && target.frame === currentFrame;
+  const activeKey = target ? viewKey(target.camera, target.frame) : null;
+  const charuco = planar.backend === "charuco";
+  const detectLabel = charuco ? "Detect markers" : "Detect dots";
+  const pointNoun = charuco ? "corner" : "dot";
+  const resolve = core.jointResolve;
+
+  const imageAt = useMemo(
+    () => new Map((resolve?.images ?? []).map((im) => [viewKey(im.camera, im.frame), im])),
+    [resolve],
+  );
+  /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
+  const describe = useCallback((v: ViewState): RowStatus | null => {
+    const im = imageAt.get(viewKey(v.camera, v.frame));
+    // A refused image (and one the resolve does not name) reads as its detection says.
+    if (!im || im.status === "refused") return null;
+    const points = `${im.n} ${pointNoun}s`;
+    switch (im.labelledBy) {
+      case "fiducials":
+        return { text: `${points} labelled by ${charuco ? "their corner ids" : "the fiducials"}`, tone: "labelled" };
+      case "datum_clicks":
+        return { text: `${points} labelled by its clicks, which set the world frame`, tone: "labelled" };
+      case "pairing":
+        return {
+          text: `${points}, ${labelledByText(im.labelledBy, im.partner)}${im.movedBoard ? " (moved-board link)" : ""}`,
+          tone: "labelled",
+        };
+      case "skipped":
+        return { text: "skipped, left out of the solve", tone: "skipped" };
+      case "unlabelled":
+        return {
+          text: `not labelled yet${im.reason ? ` (${im.reason})` : ""}: tie it to a labelled image, or skip it`,
+          tone: "waiting",
+        };
+    }
+  }, [imageAt, pointNoun, charuco]);
+
+  const startClicks = (v: ViewState, record: ClickRecord | null) => {
+    setShownCamera(v.camera);
+    clicks.start({ camera: v.camera, frame: v.frame }, record);
+  };
+
+  return (
+    <div className="border-t pt-4 space-y-3">
+      <h3 className="text-sm font-semibold">Detect</h3>
+      <div className="flex items-end gap-4 flex-wrap">
+        <div className="w-40">
+          <Label htmlFor="planar-datum-frame" className="text-sm font-medium">Datum view</Label>
+          <NumberInput id="planar-datum-frame" field={datumField} />
+        </div>
+        <Button variant="outline" size="sm" disabled={planar.detecting || !core.validation?.valid} onClick={() => void planar.detect()}>
+          {planar.detecting && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}{detectLabel} on every camera
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face), on
+        camera {frameCamera}. Only camera {frameCamera} must see the board there.
+      </p>
+      {planar.detectError && (
+        <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
+      )}
+      <ClicksIgnoredNote sentence={planar.clicksIgnored} />
+      {resolve && resolve.errors.length > 0 && (
+        <div role="alert" className="text-sm text-red-700 space-y-0.5">
+          {resolve.errors.map((e) => <p key={e}>{e}</p>)}
+        </div>
+      )}
+      {planar.skipError && <p role="alert" className="text-sm text-red-700">{planar.skipError}</p>}
+      {core.cameras.map((cam) => {
+        const camViews = planar.views.filter((v) => v.camera === cam);
+        return camViews.length === 0 ? null : (
+          <div key={cam} className="space-y-1">
+            <h4 className="text-sm font-medium flex items-center gap-1">
+              <CameraName camera={cam} />{cam === frameCamera ? " (camera 1: the world frame)" : ""}
+            </h4>
+            <ViewStatusList
+              views={camViews}
+              stored={planar.storedClicks}
+              answers={planar.answers}
+              skipped={planar.skipped}
+              activeKey={activeKey}
+              canClick={planar.canClick}
+              canSkip={planar.canSkip}
+              describe={describe}
+              frameKey={viewKey(frameCamera, datumFrame)}
+              pointNoun={pointNoun}
+              onClick={startClicks}
+              onSkip={planar.skip}
+              onUnskip={planar.unskip}
+              onClearClicks={(v: ViewState) => void clicks.removeClicks({ camera: v.camera, frame: v.frame })}
+              disabled={clicks.busy || planar.detecting || planar.skipSaving}
+            />
+          </div>
+        );
+      })}
+      <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === frameCamera && target.frame === datumFrame}
+        pointNoun={pointNoun} sameDotsAs={null} />
+      {charuco && resolve && <CharucoLinkPanel images={resolve.images} />}
+      {/* The pairing walk goes here, between the status lists and the rig viewer: it ties each
+          image the board does not label to a labelled one (from `core.jointResolve.walk`). */}
+      {core.validation?.valid && (
+        <JointGridViewer
+          sourcePathIdx={core.sourcePathIdx}
+          cameras={core.cameras}
+          camera={shown}
+          onCameraChange={setShownCamera}
+          numImages={core.frameCount}
+          refreshKey={core.viewerRefreshKey}
+          detections={core.detections}
+          showOverlay={core.showOverlay}
+          onShowOverlayChange={core.setShowOverlay}
+          onFrameChange={setCurrentFrame}
+          externalFrame={target?.frame}
+          pointSelectMode={onTarget && clicks.role !== null}
+          onPointSelect={(px, py) => { if (onTarget) void clicks.handlePoint(px, py); }}
+          markers={onTarget ? clicks.markers : []}
+          loading={core.modelLoading || planar.detecting}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The world frame of a multi-camera rig: the board's own frame on camera 1's datum view (a dot
+ * board's drawing, a ChArUco board's image default) unless that view is clicked; with no clicks,
+ * the typed origin places it.
+ */
+function RigFrame({ planar, datumFrame }: { planar: PlanarState; datumFrame: number }) {
+  const { core } = planar;
+  const frameCamera = core.cameras[0];
+  if (planar.datumClicked) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Camera {frameCamera}&apos;s clicks on datum view {datumFrame} set the world frame (origin, +X, +Y). Remove them
+        in the Detect section to use the board&apos;s own frame.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">
+        The world frame is the board&apos;s own on camera {frameCamera}&apos;s datum view {datumFrame}
+        {planar.backend === "charuco" ? " (the image default)" : " (its drawing)"}. Click that view&apos;s row in the
+        Detect section to set origin, +X and +Y yourself.
+      </p>
+      <JointOriginInput
+        charuco={planar.backend === "charuco"}
+        originX={planar.originX}
+        setOriginX={planar.setOriginX}
+        originY={planar.originY}
+        setOriginY={planar.setOriginY}
+        typed={planar.typedOrigin}
+        unsaved={planar.originUnsaved}
+        saving={planar.originSaving}
+        saveError={planar.originSaveError}
+        onSave={() => void planar.saveOrigin()}
+        loading={core.modelLoading}
+      />
+    </div>
+  );
+}
+
 /** Model: polynomial or pinhole, and for a pinhole fit of one or two views whether k2 is pinned. */
 function ModelSection({ planar }: { planar: PlanarState }) {
   const { core } = planar;
@@ -441,11 +604,16 @@ function ModelSection({ planar }: { planar: PlanarState }) {
   );
 }
 
-/** Calibrate: Δt, the typed origin when camera 1's datum has no clicks, and Calibrate. */
+/**
+ * Calibrate: Δt, the typed origin when camera 1's datum has no clicks (a multi-camera rig's is in
+ * the Frame section, stored with the joint inputs), and Calibrate. A multi-camera rig's solve runs
+ * as a job whose progress and outcome show below the button.
+ */
 function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: number }) {
   const { core } = planar;
   const dtField = useNumberField({ value: numOrNull(core.dt), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { core.setDt(numberFieldText(v)); return true; } });
   const blocked = planar.generateBlocked;
+  const multi = planar.multiCamera;
 
   return (
     <div className="border-t pt-4 space-y-3">
@@ -456,7 +624,7 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
           <NumberInput id="planar-dt" field={dtField} />
           <p className="text-xs text-muted-foreground mt-1">Time between the two frames of a pair, stamped into the model.</p>
         </div>
-        {!planar.datumClicked && (
+        {!multi && !planar.datumClicked && (
           <div className="md:col-span-2">
             <Label className="text-sm font-medium">Origin (mm)</Label>
             <div className="flex gap-2">
@@ -476,11 +644,14 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
           title={blocked ?? undefined}
           className="bg-blue-600 hover:bg-blue-700 text-white"
         >
-          {planar.generating ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Calibrating…</> : `Calibrate camera ${camera}`}
+          {planar.generating
+            ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Calibrating…</>
+            : multi ? `Calibrate cameras ${core.cameras.join(", ")}` : `Calibrate camera ${camera}`}
         </Button>
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
       <ChangedSinceGenerate fields={core.changedSinceGenerate} />
+      {multi && <JointJobProgress jobStatus={planar.jointJob} />}
       {planar.generateError && (
         <div role="alert" className="text-sm text-red-700 bg-red-50 border rounded p-2 flex items-center gap-1">
           <AlertTriangle className="h-4 w-4" />Calibration failed: {planar.generateError}

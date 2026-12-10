@@ -23,8 +23,11 @@ export interface UseViewClicksOptions {
    * with the reason when the click is refused (e.g. off every dot).
    */
   snap: (target: ClickTarget, px: number, py: number) => Promise<SnapAnswer | null>;
-  /** Save one view's clicks, or null to remove them; resolves the view's answer, throws on failure. */
-  save: (target: ClickTarget, request: ClickRequest | null) => Promise<ViewClickAnswer>;
+  /**
+   * Save one view's clicks, or null to remove them; resolves the view's answer, or null where the
+   * route answers no per-view status (a multi-camera rig's datum clicks), and throws on failure.
+   */
+  save: (target: ClickTarget, request: ClickRequest | null) => Promise<ViewClickAnswer | null>;
 }
 
 /** The origin's world mm from its two boxes: both blank is null (the world origin on the dot). */
@@ -136,7 +139,7 @@ export function useViewClicks({ stepped, snap, save }: UseViewClicksOptions) {
     setError(null);
     try {
       const answer = await save(target, request);
-      if (answer.status === 'refused') {
+      if (answer?.status === 'refused') {
         setError(`The clicks were refused: ${answer.reason}`);
         return;
       }

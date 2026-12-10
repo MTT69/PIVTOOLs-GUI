@@ -6,6 +6,7 @@ import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } 
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
 import { useSteppedPlanar } from './useSteppedPlanar';
+import { useJointSolve } from './useJointSolve';
 
 /** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
 export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
@@ -24,13 +25,16 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
 };
 
 /**
- * The Planar tab: one camera's model from views of a board, on the shared core (mono).
+ * The Planar tab: one camera's model from views of a board, or a multi-camera rig's joint model,
+ * on the shared core (mono).
  *
  * The board decides the route. A dot or ChArUco board uses the flat routes for a single
- * camera, and the joint solve (embedded, not this hook) for a multi-camera rig. A stepped
- * board uses the stepped routes, one camera at a time on any rig (the joint solve takes no
- * stepped board). Every view is detected and shown with its status; the views that need
- * clicks are clicked or skipped, and camera 1's datum view may be clicked to set the frame.
+ * camera, and the joint routes for a multi-camera rig (`core.multiCamera`: the core then holds
+ * every rig camera). A stepped board uses the stepped routes, one camera at a time on any rig
+ * (the joint solve takes no stepped board). Every view is detected and shown with its status;
+ * camera 1's datum view may be clicked to set the frame. Single camera: the views that need
+ * clicks are clicked or skipped. Multi-camera: an image the board does not label is tied to a
+ * labelled one by a pairing, or skipped.
  */
 export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
   const calibrationFailure = useCalibrationFailure();
@@ -70,14 +74,15 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   };
 
   const core = useCalibrationCore({ adapter, mode: 'mono', cameraOptions, refetchConfig });
-  const { camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method } = core;
   const {
-    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews,
+    camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method, multiCamera,
+  } = core;
+  const {
+    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews, flushSettings, loadModel,
+    restoreDetections,
   } = core;
   const backend = board ? boardBackend(board) : null;
   const isStepped = backend === 'stepped';
-  /** A dot or ChArUco board on a multi-camera rig: the joint solve, embedded in the tab. */
-  const joint = (backend === 'dotboard' || backend === 'charuco') && cameraOptions.length >= 2;
   const dtValue = numOrNull(core.dt);
 
   const stepped = useSteppedPlanar({
@@ -98,9 +103,22 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   // ---------- Generate ----------
   const [generateState, setGenerateState] = useState<GenerateState | null>(null);
   useEffect(() => { setGenerateState(null); }, [selectionKey]);
+  const jointSolve = useJointSolve(selectionKey);
+  const { generate: jointGenerate } = jointSolve;
 
   const generate = useCallback(async () => {
     if (camera == null || generateBlocked !== null) return;
+    if (multiCamera) {
+      // The joint generate reads the settings file, so a pending edit lands first.
+      await flushSettings();
+      const token = beginGenerate();
+      await jointGenerate({ method, source_path_idx: sourcePathIdx }, () => {
+        if (!isGenerateCurrent(token)) return;
+        void loadModel();
+        void restoreDetections();
+      });
+      return;
+    }
     if (isStepped) {
       setGenerateState({ status: 'running' });
       await steppedGenerate(generateOrigin);
@@ -129,7 +147,8 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
-  }, [camera, generateBlocked, generateOrigin, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
+  }, [camera, generateBlocked, multiCamera, flushSettings, jointGenerate, loadModel, restoreDetections,
+      generateOrigin, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
       setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
       calibrationFailure]);
 
@@ -140,7 +159,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   }, [isStepped, steppedDetect, detectAllViews]);
 
   return {
-    core, backend, isStepped, joint,
+    core, backend, isStepped, multiCamera,
     modelType, setModelType, minCorners, setMinCorners,
     ...boardClicks, overlay,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
@@ -149,7 +168,10 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     redetect: isStepped ? stepped.redetect : core.redetect,
     loadPose: stepped.loadPose,
     generate,
-    generating: isStepped ? stepped.generating : generateState?.status === 'running',
+    // A multi-camera solve's progress, completion and failure are its job's (`jointJob`).
+    jointJob: jointSolve.jobStatus,
+    generating: multiCamera ? jointSolve.generating
+      : isStepped ? stepped.generating : generateState?.status === 'running',
     generateError: isStepped ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
     generated: !isStepped && generateState?.status === 'completed',
   };

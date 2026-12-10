@@ -1,0 +1,416 @@
+/**
+ * The multi-camera (joint) solve's routes as the Planar tab reads them. Pure module.
+ *
+ * A rig of two or more cameras on a dot or ChArUco board is solved jointly: every camera is tied
+ * to one shared board through a global dot (or corner) index. Each (camera, image) is labelled
+ * one of four ways: by the board's own fiducials or corner ids, by three clicks on camera 1's
+ * datum image (which then set the world frame), by a pairing with an image already labelled
+ * (the same three dots clicked in both), or not at all (skipped, or still waiting). The backend
+ * computes the order in which the unlabelled images are tied (the walk); the GUI only shows it.
+ *
+ * Every reader checks the reply field by field and throws an error naming the route and the
+ * field, so a broken reply is shown, never read as a default.
+ */
+
+import type { FrameDetection } from '@/hooks/calibration/shared';
+import { backendError } from '@/lib/api';
+import { type BoardBlock, boardBackend } from '@/lib/calibrationBoard';
+import { type ClickRecord, type Pixel, type ViewStatus, readClicksIgnored, readPixelOrNull, readViewStatus } from '@/lib/calibrationClicks';
+
+/** The fewest cameras a joint solve ties together. */
+export const JOINT_MIN_CAMERAS = 2;
+
+/**
+ * Whether the Planar tab solves the rig jointly: two or more cameras on a dot or ChArUco board.
+ * A stepped board is calibrated one camera at a time on any rig.
+ */
+export function isJointRig(board: BoardBlock | null, cameraCount: number): boolean {
+  return board != null && boardBackend(board) !== 'stepped' && cameraCount >= JOINT_MIN_CAMERAS;
+}
+
+/** How an image of the rig got its global labels. */
+export type LabelledBy = 'fiducials' | 'datum_clicks' | 'pairing' | 'skipped' | 'unlabelled';
+const LABELLED_BY: readonly LabelledBy[] = ['fiducials', 'datum_clicks', 'pairing', 'skipped', 'unlabelled'];
+
+/** A (camera, 1-based frame) pair naming one image of the rig. */
+export type ImageRef = [number, number];
+
+/** One (camera, image) of a resolve_grid reply. */
+export interface JointImage {
+  camera: number;
+  /** 1-based image (frame) number: the board position. */
+  frame: number;
+  /** The detection's own outcome for the image, before any pairing. */
+  status: ViewStatus;
+  labelledBy: LabelledBy;
+  /** The image a pairing tied this one to, null when it is not tied by a pairing. */
+  partner: ImageRef | null;
+  /** Whether the pairing is a moved-board link: the same camera at another board position. */
+  movedBoard: boolean;
+  n: number;
+  points: Pixel[];
+  /** Per point, its global (gx, gy) index; null while the image is not labelled. */
+  globalIndex: [number, number][] | null;
+  /** Why the image is not labelled or not usable, null when there is nothing to say. */
+  reason: string | null;
+}
+
+/** What one walk step ties: the datum, a camera at the same board position, or the same camera across positions. */
+export type WalkKind = 'datum' | 'same_position' | 'moved_board';
+const WALK_KINDS: readonly WalkKind[] = ['datum', 'same_position', 'moved_board'];
+
+/** One step of the walk that ties every unlabelled image, in the order the backend gives. */
+export interface JointWalkStep {
+  step: number;
+  image: ImageRef;
+  kind: WalkKind;
+  /** The partner the walk proposes, null when it proposes none (the datum step). */
+  partner: ImageRef | null;
+  /** Every eligible partner: labelled or tied images at the same position, and the same camera at other positions. */
+  candidates: ImageRef[];
+}
+
+/** A resolve_grid reply that succeeded. */
+export interface JointResolve {
+  images: JointImage[];
+  walk: JointWalkStep[];
+  /** Whole-rig problems the resolve found (the overlay still shows the dots). */
+  errors: string[];
+  /** Why a Detect did not use the stored joint inputs, null when it did (`readClicksIgnored`). */
+  clicksIgnored: string | null;
+}
+
+/** What a resolve_grid call answered. */
+export type JointResolveAnswer =
+  | { kind: 'resolved'; resolve: JointResolve }
+  /** A cached-only read found nothing detected: quiet, the Detect button is the remedy. */
+  | { kind: 'not_detected' }
+  | { kind: 'failed'; error: string };
+
+/** The reason a cached-only resolve answers when nothing is detected yet. */
+const NO_CACHED_DETECTIONS = 'no_cached_detections';
+
+const RESOLVE = 'resolve_grid';
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function wholeNumber(v: unknown, where: string): number {
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a whole number`);
+  return v;
+}
+
+function flag(v: unknown, where: string): boolean {
+  if (typeof v !== 'boolean') throw new Error(`${where} is ${JSON.stringify(v)}, not true or false`);
+  return v;
+}
+
+function imageRef(v: unknown, where: string): ImageRef {
+  if (!Array.isArray(v) || v.length !== 2 || !v.every((x) => typeof x === 'number' && Number.isInteger(x))) {
+    throw new Error(`${where} is ${JSON.stringify(v)}, not [camera, image]`);
+  }
+  return [v[0], v[1]];
+}
+
+function imageRefOrNull(v: unknown, where: string): ImageRef | null {
+  return v === null ? null : imageRef(v, where);
+}
+
+function pairList(v: unknown, where: string): [number, number][] {
+  if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list of pairs`);
+  return v.map((p, i) => {
+    const read = readPixelOrNull(p, `${where}[${i}]`);
+    if (read === null) throw new Error(`${where}[${i}] is null, not a pair`);
+    return read;
+  });
+}
+
+function labelledBy(v: unknown, where: string): LabelledBy {
+  if (LABELLED_BY.includes(v as LabelledBy)) return v as LabelledBy;
+  throw new Error(`${where} is ${JSON.stringify(v)}, not one of ${LABELLED_BY.join(', ')}`);
+}
+
+/** The text of a field that is a sentence or null. */
+function textOrNull(v: unknown, where: string): string | null {
+  if (v === null || typeof v === 'string') return v;
+  throw new Error(`${where} is ${JSON.stringify(v)}, not a sentence or null`);
+}
+
+function readJointImage(v: unknown, i: number): JointImage {
+  const where = `${RESOLVE}: images[${i}]`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not an image`);
+  const camera = wholeNumber(v.camera, `${where}.camera`);
+  const frame = wholeNumber(v.frame, `${where}.frame`);
+  const at = `${RESOLVE}: camera ${camera}, image ${frame}`;
+  const points = pairList(v.points, `${at}: points`);
+  const globalIndex = v.global_index === null ? null : pairList(v.global_index, `${at}: global_index`);
+  if (globalIndex !== null && globalIndex.length !== points.length) {
+    throw new Error(`${at} has ${globalIndex.length} global indices for ${points.length} points`);
+  }
+  return {
+    camera,
+    frame,
+    status: readViewStatus(v.status, at),
+    labelledBy: labelledBy(v.labelled_by, `${at}: labelled_by`),
+    partner: imageRefOrNull(v.partner, `${at}: partner`),
+    movedBoard: flag(v.moved_board, `${at}: moved_board`),
+    n: wholeNumber(v.n, `${at}: n`),
+    points,
+    globalIndex,
+    reason: textOrNull(v.reason, `${at}: reason`),
+  };
+}
+
+function readWalkStep(v: unknown, i: number): JointWalkStep {
+  const where = `${RESOLVE}: walk[${i}]`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a walk step`);
+  if (!WALK_KINDS.includes(v.kind as WalkKind)) {
+    throw new Error(`${where}.kind is ${JSON.stringify(v.kind)}, not one of ${WALK_KINDS.join(', ')}`);
+  }
+  if (!Array.isArray(v.candidates)) throw new Error(`${where}.candidates is ${JSON.stringify(v.candidates)}, not a list`);
+  return {
+    step: wholeNumber(v.step, `${where}.step`),
+    image: imageRef(v.image, `${where}.image`),
+    kind: v.kind as WalkKind,
+    partner: imageRefOrNull(v.partner, `${where}.partner`),
+    candidates: v.candidates.map((c, k) => imageRef(c, `${where}.candidates[${k}]`)),
+  };
+}
+
+/**
+ * A resolve_grid reply. A cached-only read that found nothing detected answers `not_detected`;
+ * any other `success: false` names its error. A success carries every image, the walk and the
+ * errors list; a reply missing one of them throws naming the field.
+ */
+export function readJointResolve(data: unknown): JointResolveAnswer {
+  if (!isRecord(data)) throw new Error(`${RESOLVE} answered ${JSON.stringify(data)}, not a reply`);
+  const success = flag(data.success, `${RESOLVE}: success`);
+  if (!success) {
+    if (data.reason === NO_CACHED_DETECTIONS) return { kind: 'not_detected' };
+    if (typeof data.error !== 'string' || data.error === '') {
+      throw new Error(`${RESOLVE} answered success false with neither an error nor a reason (${JSON.stringify(data.reason)})`);
+    }
+    return { kind: 'failed', error: data.error };
+  }
+  if (!Array.isArray(data.images)) throw new Error(`${RESOLVE}: images is ${JSON.stringify(data.images)}, not a list`);
+  if (!Array.isArray(data.walk)) throw new Error(`${RESOLVE}: walk is ${JSON.stringify(data.walk)}, not a list`);
+  if (!Array.isArray(data.errors) || !data.errors.every((e) => typeof e === 'string')) {
+    throw new Error(`${RESOLVE}: errors is ${JSON.stringify(data.errors)}, not a list of sentences`);
+  }
+  return {
+    kind: 'resolved',
+    resolve: {
+      images: data.images.map(readJointImage),
+      walk: data.walk.map(readWalkStep),
+      errors: data.errors,
+      clicksIgnored: readClicksIgnored(data.clicks_ignored, RESOLVE),
+    },
+  };
+}
+
+/**
+ * The reply of a joint write (`joint/datum/save`, `joint/skip`): nothing on success; a refusal
+ * throws its sentence, and a reply that is neither throws naming the route.
+ */
+export function readJointWrite(data: unknown, route: string): void {
+  const success = isRecord(data) ? data.success : undefined;
+  if (success === true) return;
+  if (success === false) throw new Error(backendError((data as Record<string, unknown>).error, `${route} answered success false`));
+  throw new Error(`${route}'s success is ${JSON.stringify(success)}, not true or false`);
+}
+
+/**
+ * One camera's images as the viewer's overlay, by 1-based frame: the detected points, and once an
+ * image is labelled its global indices, from which the viewer draws the global grid's mesh.
+ */
+export function jointOverlay(images: readonly JointImage[], camera: number): Record<number, FrameDetection> {
+  const out: Record<number, FrameDetection> = {};
+  for (const im of images) {
+    if (im.camera !== camera || im.points.length === 0) continue;
+    out[im.frame] = im.globalIndex
+      ? { grid_points: im.points, grid_indices: im.globalIndex }
+      : { grid_points: im.points };
+  }
+  return out;
+}
+
+/** The text of how an image was labelled, for the status lists and the results table. */
+export function labelledByText(labelled: LabelledBy, partner: ImageRef | null): string {
+  switch (labelled) {
+    case 'fiducials': return 'fiducials';
+    case 'datum_clicks': return 'datum clicks';
+    case 'pairing': return partner ? `tied to camera ${partner[0]} image ${partner[1]}` : 'tied by a pairing';
+    case 'skipped': return 'skipped';
+    case 'unlabelled': return 'not labelled';
+  }
+}
+
+// ---------- The saved joint model (GET /calibration/joint/model) ----------
+
+const MODEL = 'joint/model';
+
+/** One image of the saved joint solve, as the results table shows it. */
+export interface JointModelImage {
+  camera: number;
+  frame: number;
+  labelledBy: LabelledBy;
+  partner: ImageRef | null;
+  movedBoard: boolean;
+  /** Dots (or corners) the image gave the solve. */
+  n: number;
+  /** The image's reprojection RMS in px; null for an image outside the solve (a skipped one). */
+  rmsPx: number | null;
+}
+
+function readModelImage(v: unknown, i: number): JointModelImage {
+  const where = `${MODEL}: images[${i}]`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not an image`);
+  const camera = wholeNumber(v.camera, `${where}.camera`);
+  const frame = wholeNumber(v.frame, `${where}.frame`);
+  const at = `${MODEL}: camera ${camera}, image ${frame}`;
+  if (v.rms_px !== null && (typeof v.rms_px !== 'number' || !Number.isFinite(v.rms_px))) {
+    throw new Error(`${at}: rms_px is ${JSON.stringify(v.rms_px)}, not a number or null`);
+  }
+  return {
+    camera,
+    frame,
+    labelledBy: labelledBy(v.labelled_by, `${at}: labelled_by`),
+    partner: imageRefOrNull(v.partner, `${at}: partner`),
+    movedBoard: flag(v.moved_board, `${at}: moved_board`),
+    n: wholeNumber(v.n, `${at}: n`),
+    rmsPx: v.rms_px as number | null,
+  };
+}
+
+/**
+ * Pose-diversity diagnostic from the joint pinhole solve (a detector, not a grade). `null`
+ * on the model payload means the record predates the diagnostic -- show nothing, never an
+ * all-clear. Metric maps are keyed by camera number as a string; NaN arrives as null.
+ */
+export interface JointPoseDiversity {
+  degenerate: boolean;
+  cameras: number[];
+  flag_low_tilt: Record<string, boolean>;
+  flag_single_azimuth: Record<string, boolean>;
+  flag_constant_standoff: Record<string, boolean>;
+  tilt_deg_median: Record<string, number | null>;
+  tilt_anisotropy: Record<string, number | null>;
+  standoff_range_fraction: Record<string, number | null>;
+  /** [camera, view] pairs whose rms exceeds 2x their camera's median. */
+  flagged_views: [number, number][];
+  view_rms_px: Record<string, number | null>;
+  board_planarity_rms_mm: number | null;
+  /** The CLI's plain-text report, verbatim. */
+  report: string;
+}
+
+/** Per-camera polynomial parameters for the joint results panel (the actual fitted cubic). */
+export interface JointPolynomialParams {
+  model_type: 'polynomial';
+  /** 10-term cubic coefficients, basis [1, s, s², s³, t, t², t³, s·t, s²·t, s·t²]. */
+  coeffs_x: number[];
+  coeffs_y: number[];
+  /** Pixel normalisation: s = (x - x0) / sx, t = (y - y0) / sy. */
+  x0: number;
+  sx: number;
+  y0: number;
+  sy: number;
+  rms_x_mm: number;
+  rms_y_mm: number;
+  image_width: number;
+  image_height: number;
+}
+
+/** Per-camera pinhole parameters for the joint results panel (intrinsics + extrinsics). */
+export interface JointCameraParams {
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  /** [k1, k2, p1, p2, k3] */
+  dist: number[];
+  image_size: [number, number];
+  rms_px: number;
+  /** Camera centre in the world/board frame, mm (C = -R^T t). */
+  position_mm: [number, number, number];
+  /** World->camera orientation, Tait-Bryan euler degrees (cv2.RQDecomp3x3). */
+  rotation_deg: [number, number, number];
+}
+
+/** A saved joint model that exists, as the results card shows it. */
+export interface JointModel {
+  model_type?: 'pinhole' | 'polynomial';
+  board?: string;
+  cameras?: number[];
+  // Pinhole
+  per_camera_rms?: Record<string, number>;
+  rms_px?: number;
+  spacing_mm?: number;
+  board_release?: string;
+  converged?: boolean;
+  cross_camera_board_agreement_mm?: number;
+  n_board_dots?: number;
+  image_sizes?: Record<string, [number, number]>;
+  /** Pinhole: full per-camera intrinsics + extrinsics. Polynomial: fitted cubic + per-axis mm RMS. */
+  per_camera?: Record<string, JointCameraParams | JointPolynomialParams>;
+  /** Pinhole only: pairwise camera-centre distances, keyed "a-b". */
+  baselines_mm?: Record<string, number>;
+  /** Pinhole only. null = record predates the diagnostic; absent for polynomial. */
+  pose_diversity?: JointPoseDiversity | null;
+  /** [camera, 1-based frame] views outside the solve (no detection, or not labelled). */
+  excluded_views?: [number, number][];
+  /** Polynomial only: configured cameras with no saved per-camera record (model is partial). */
+  missing_cameras?: number[];
+  /** Every image of the solve with how it was labelled and its reprojection RMS. */
+  images: JointModelImage[];
+}
+
+/** What GET joint/model answered: the stored datum clicks and typed origin, and the model when one exists. */
+export interface JointModelAnswer {
+  /** The saved model, null when none is saved. */
+  model: JointModel | null;
+  /** Why a saved model is there but refused (made by an older PIVTOOLs, unreadable), else null. */
+  refused: string | null;
+  /** Camera 1's datum clicks stored in the joint inputs, null when none are stored. */
+  datumClicks: ClickRecord | null;
+  /** The typed world X, Y (mm) of the origin of a datum without clicks, null when none is stored. */
+  originMm: Pixel | null;
+}
+
+/** The stored datum clicks of a joint/model reply: a record with the three clicks, or null. */
+function readDatumClicks(v: unknown): ClickRecord | null {
+  if (v === null) return null;
+  const where = `${MODEL}: datum_clicks`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a click record or null`);
+  for (const role of ['origin', 'x_axis', 'y_axis'] as const) {
+    const click = v[role];
+    if (!isRecord(click) || readPixelOrNull(click.px, `${where}.${role}.px`) === null) {
+      throw new Error(`${where}.${role} is ${JSON.stringify(click)}, not a click with its pixel`);
+    }
+  }
+  readPixelOrNull(v.origin_mm, `${where}.origin_mm`);
+  return v as unknown as ClickRecord;
+}
+
+/**
+ * A joint/model reply. Every reply carries the stored datum clicks and typed origin (the joint
+ * inputs may hold them with no model saved yet); a reply with a model carries its geometry and
+ * its per-image rows. Any of them missing throws naming the field.
+ */
+export function readJointModel(data: unknown): JointModelAnswer {
+  if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
+  if (!('datum_clicks' in data)) throw new Error(`${MODEL}: the reply carries no datum_clicks`);
+  if (!('origin_mm' in data)) throw new Error(`${MODEL}: the reply carries no origin_mm`);
+  const datumClicks = readDatumClicks(data.datum_clicks);
+  const originMm = readPixelOrNull(data.origin_mm, `${MODEL}: origin_mm`);
+  if (typeof data.error === 'string') return { model: null, refused: data.error, datumClicks, originMm };
+  const exists = flag(data.exists, `${MODEL}: exists`);
+  if (!exists) return { model: null, refused: null, datumClicks, originMm };
+  if (!isRecord(data.geometry)) {
+    throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
+  }
+  if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
+  const model = { ...data, images: data.images.map(readModelImage) } as unknown as JointModel;
+  return { model, refused: null, datumClicks, originMm };
+}
