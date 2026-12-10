@@ -427,7 +427,10 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
     [resolve],
   );
   /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
+  const datumMismatch = planar.datumMismatch;
   const describe = useCallback((v: ViewState): RowStatus | null => {
+    // Datum clicks made on another image are refused on the datum row, never moved to it.
+    if (datumMismatch && v.camera === frameCamera && v.frame === datumFrame) return { text: datumMismatch, tone: "refused" };
     const im = imageAt.get(viewKey(v.camera, v.frame));
     // A refused image (and one the resolve does not name) reads as its detection says.
     if (!im || im.status === "refused") return null;
@@ -450,7 +453,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
           tone: "waiting",
         };
     }
-  }, [imageAt, pointNoun, charuco]);
+  }, [datumMismatch, frameCamera, datumFrame, imageAt, pointNoun, charuco]);
 
   const startClicks = (v: ViewState, record: ClickRecord | null) => {
     setShownCamera(v.camera);
@@ -473,6 +476,16 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
         The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face), on
         camera {frameCamera}. Only camera {frameCamera} must see the board there.
       </p>
+      {datumMismatch && (
+        // Shown here as well as on the datum row: the rig's resolve may refuse to answer at all
+        // while the mismatch stands, and then there are no rows.
+        <div role="alert" className="text-sm text-red-700 flex items-center gap-2 flex-wrap">
+          <AlertTriangle className="h-4 w-4" />{datumMismatch}
+          <Button variant="outline" size="sm" disabled={clicks.busy} onClick={planar.clearDatumClicks}>
+            Clear the datum clicks
+          </Button>
+        </div>
+      )}
       {planar.detectError && (
         <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
       )}
@@ -546,6 +559,9 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
 function RigFrame({ planar, datumFrame }: { planar: PlanarState; datumFrame: number }) {
   const { core } = planar;
   const frameCamera = core.cameras[0];
+  if (planar.datumMismatch) {
+    return <p role="alert" className="text-xs text-red-700">{planar.datumMismatch}</p>;
+  }
   if (planar.datumClicked) {
     return (
       <p className="text-xs text-muted-foreground">

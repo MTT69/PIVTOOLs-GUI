@@ -366,23 +366,48 @@ export interface JointModel {
   images: JointModelImage[];
 }
 
-/** What GET joint/model answered: the stored datum clicks and typed origin, and the model when one exists. */
+/** Camera 1's stored datum clicks and the 1-based image they were clicked on. */
+export interface JointDatumClicks {
+  frame: number;
+  record: ClickRecord;
+}
+
+/** One side of a stored pairing: an image and the three dots clicked on it. */
+export interface JointPairingSide {
+  camera: number;
+  frame: number;
+  clicks: ClickRecord;
+}
+
+/** A stored pairing: the same three dots clicked on two images, tying one to the other's labels. */
+export interface JointPairing {
+  a: JointPairingSide;
+  b: JointPairingSide;
+}
+
+/** The joint inputs as stored, read from every joint/model reply, model or none. */
+export interface JointInputs {
+  /** Camera 1's datum clicks, null when none are stored. */
+  datumClicks: JointDatumClicks | null;
+  /** The typed world X, Y (mm) of the origin of a datum without clicks, null when none is stored. */
+  originMm: Pixel | null;
+  pairings: JointPairing[];
+  /** [camera, 1-based frame] images left out of the solve by the user. */
+  skipped: ImageRef[];
+}
+
+/** What GET joint/model answered: the stored joint inputs, and the model when one exists. */
 export interface JointModelAnswer {
   /** The saved model, null when none is saved. */
   model: JointModel | null;
   /** Why a saved model is there but refused (made by an older PIVTOOLs, unreadable), else null. */
   refused: string | null;
-  /** Camera 1's datum clicks stored in the joint inputs, null when none are stored. */
-  datumClicks: ClickRecord | null;
-  /** The typed world X, Y (mm) of the origin of a datum without clicks, null when none is stored. */
-  originMm: Pixel | null;
+  inputs: JointInputs;
 }
 
-/** The stored datum clicks of a joint/model reply: a record with the three clicks, or null. */
-function readDatumClicks(v: unknown): ClickRecord | null {
-  if (v === null) return null;
-  const where = `${MODEL}: datum_clicks`;
-  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a click record or null`);
+/** A stored click record: the three clicks with their pixels, and the origin's world X, Y. */
+function readClickRecord(v: unknown, where: string): ClickRecord {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a click record`);
   for (const role of ['origin', 'x_axis', 'y_axis'] as const) {
     const click = v[role];
     if (!isRecord(click) || readPixelOrNull(click.px, `${where}.${role}.px`) === null) {
@@ -393,24 +418,73 @@ function readDatumClicks(v: unknown): ClickRecord | null {
   return v as unknown as ClickRecord;
 }
 
+/** The stored datum clicks of a joint/model reply: the record and the image it was clicked on, or null. */
+function readDatumClicks(v: unknown): JointDatumClicks | null {
+  if (v === null) return null;
+  const where = `${MODEL}: datum_clicks`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a click record or null`);
+  const frame = wholeNumber(v.frame, `${where}.frame`);
+  if (frame < 1) throw new Error(`${where}.frame is ${frame}, not a 1-based image number`);
+  return { frame, record: readClickRecord(v, where) };
+}
+
+function readPairingSide(v: unknown, where: string): JointPairingSide {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not {camera, frame, clicks}`);
+  return {
+    camera: wholeNumber(v.camera, `${where}.camera`),
+    frame: wholeNumber(v.frame, `${where}.frame`),
+    clicks: readClickRecord(v.clicks, `${where}.clicks`),
+  };
+}
+
+function readPairings(v: unknown): JointPairing[] {
+  const where = `${MODEL}: pairings`;
+  if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list`);
+  return v.map((p, i) => {
+    if (!isRecord(p)) throw new Error(`${where}[${i}] is ${JSON.stringify(p)}, not {a, b}`);
+    return { a: readPairingSide(p.a, `${where}[${i}].a`), b: readPairingSide(p.b, `${where}[${i}].b`) };
+  });
+}
+
+function readSkipped(v: unknown): ImageRef[] {
+  const where = `${MODEL}: skipped`;
+  if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list of [camera, image]`);
+  return v.map((s, i) => imageRef(s, `${where}[${i}]`));
+}
+
 /**
- * A joint/model reply. Every reply carries the stored datum clicks and typed origin (the joint
- * inputs may hold them with no model saved yet); a reply with a model carries its geometry and
- * its per-image rows. Any of them missing throws naming the field.
+ * A joint/model reply. Every reply carries the stored joint inputs (datum clicks, typed origin,
+ * pairings, skips; they may be stored with no model saved yet); a reply with a model carries its
+ * geometry and its per-image rows. Any of them missing throws naming the field.
  */
 export function readJointModel(data: unknown): JointModelAnswer {
   if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
-  if (!('datum_clicks' in data)) throw new Error(`${MODEL}: the reply carries no datum_clicks`);
-  if (!('origin_mm' in data)) throw new Error(`${MODEL}: the reply carries no origin_mm`);
-  const datumClicks = readDatumClicks(data.datum_clicks);
-  const originMm = readPixelOrNull(data.origin_mm, `${MODEL}: origin_mm`);
-  if (typeof data.error === 'string') return { model: null, refused: data.error, datumClicks, originMm };
+  for (const key of ['datum_clicks', 'origin_mm', 'pairings', 'skipped']) {
+    if (!(key in data)) throw new Error(`${MODEL}: the reply carries no ${key}`);
+  }
+  const inputs: JointInputs = {
+    datumClicks: readDatumClicks(data.datum_clicks),
+    originMm: readPixelOrNull(data.origin_mm, `${MODEL}: origin_mm`),
+    pairings: readPairings(data.pairings),
+    skipped: readSkipped(data.skipped),
+  };
+  if (typeof data.error === 'string') return { model: null, refused: data.error, inputs };
   const exists = flag(data.exists, `${MODEL}: exists`);
-  if (!exists) return { model: null, refused: null, datumClicks, originMm };
+  if (!exists) return { model: null, refused: null, inputs };
   if (!isRecord(data.geometry)) {
     throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
   }
   if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
   const model = { ...data, images: data.images.map(readModelImage) } as unknown as JointModel;
-  return { model, refused: null, datumClicks, originMm };
+  return { model, refused: null, inputs };
+}
+
+/**
+ * Why camera 1's stored datum clicks do not apply, null when they do (or none are stored): they
+ * were clicked on another image than the Datum view now names. They are never moved to the new
+ * image; the user clears them or clicks the new one.
+ */
+export function datumClicksMismatch(datum: JointDatumClicks | null, datumFrame: number | null): string | null {
+  if (datum == null || datumFrame == null || datum.frame === datumFrame) return null;
+  return `The datum clicks were made on image ${datum.frame}, the Datum view is now ${datumFrame}: clear them or click again.`;
 }

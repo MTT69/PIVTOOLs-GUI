@@ -23,11 +23,11 @@ import { useRequestSeq } from './useRequestSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
-  type ClickRecord, type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
+  type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
   readPixelOrNull, readViewStatus, readWorldFrame,
 } from '@/lib/calibrationClicks';
 import {
-  type JointModel, type JointResolve, isJointRig, jointOverlay, readJointModel, readJointResolve,
+  type JointInputs, type JointModel, type JointResolve, isJointRig, jointOverlay, readJointModel, readJointResolve,
 } from '@/lib/jointCalibration';
 import {
   RefusedField, putBack, putBackChoice, putBackNumber, putBackNumberText, putBackRefusedSave, putBackThroughLoader,
@@ -266,9 +266,9 @@ export function useCalibrationCore({
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   // The world X, Y (mm) typed for the origin of a datum without clicks (inputs.mat), or null.
   const [storedOriginMm, setStoredOriginMm] = useState<Pixel | null>(null);
-  // Multi-camera: camera 1's datum clicks stored in the joint inputs (null when none), and the
-  // saved joint model as the results card reads it (null without one).
-  const [jointDatumClicks, setJointDatumClicks] = useState<ClickRecord | null>(null);
+  // Multi-camera: the stored joint inputs (camera 1's datum clicks, the typed origin, pairings,
+  // skips; null until read), and the saved joint model as the results card reads it (null without one).
+  const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
   // Multi-camera: the last resolve of the rig (every image, the walk); null until one is read.
   const [jointResolve, setJointResolve] = useState<JointResolve | null>(null);
@@ -836,7 +836,7 @@ export function useCalibrationCore({
       setLoadedWorldFrame(null);
       setStoredClicks({});
       setStoredOriginMm(null);
-      setJointDatumClicks(null);
+      setJointInputs(null);
       setJointModel(null);
     };
     if (modelUrl == null) {
@@ -853,8 +853,8 @@ export function useCalibrationCore({
         // saved yet, so both come with every answer; a refused model is shown with its reason.
         const joint = readJointModel(data);
         clear();
-        setJointDatumClicks(joint.datumClicks);
-        setStoredOriginMm(joint.originMm);
+        setJointInputs(joint.inputs);
+        setStoredOriginMm(joint.inputs.originMm);
         if (joint.refused) {
           setModelLoadError(`The saved joint model cannot be used: ${joint.refused}`);
           return null;
@@ -1384,12 +1384,14 @@ export function useCalibrationCore({
     (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
 
   // ---------- Stored clicks the tab shows ----------
-  // A joint rig's only stored click record is camera 1's datum clicks, at the datum view.
+  // A joint rig's datum click record is camera 1's, shown on the image it was clicked on (which
+  // may no longer be the Datum view: that mismatch is refused, never moved to the new image).
+  const jointDatum = jointInputs?.datumClicks ?? null;
   const shownStoredClicks = useMemo((): StoredClicks => {
     if (!multiCamera) return storedClicks;
-    if (jointDatumClicks == null || cameras.length === 0 || datumFrame == null) return {};
-    return { [String(cameras[0])]: { [String(datumFrame)]: jointDatumClicks } };
-  }, [multiCamera, storedClicks, jointDatumClicks, cameras, datumFrame]);
+    if (jointDatum == null || cameras.length === 0) return {};
+    return { [String(cameras[0])]: { [String(jointDatum.frame)]: jointDatum.record } };
+  }, [multiCamera, storedClicks, jointDatum, cameras]);
 
   /** Land a pending settings save now: a route that reads the settings file (the joint generate) waits for it. */
   const flushSettings = settingsSave.flush;
@@ -1416,7 +1418,7 @@ export function useCalibrationCore({
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,
-    storedClicks: shownStoredClicks, storedOriginMm, jointModel, flushSettings,
+    storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, flushSettings,
     modelLoading, loadModel, changedSinceGenerate,
     detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,
