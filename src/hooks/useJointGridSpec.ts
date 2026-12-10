@@ -29,10 +29,9 @@ const PLANAR_METHOD = "planar";
  * (passed in as `snapTo`) — no extra snap route. The backend re-snaps on solve, so the snap
  * here is purely so the marker lands on the dot the user meant.
  *
- * HONEST LIMIT (C2): this resolves each camera's DATUM view into the shared frame. Non-datum
- * views stay unresolved (flagged in the overlay) until C3's auto-resolve fills them in. That is
- * enough for a full polynomial joint solve (datum-view only) but gives pinhole few views per
- * camera — C3 is the click-reducer that adds the rest.
+ * LIMIT: the guide places each camera's DATUM view in the shared frame. A non-datum view the
+ * clicks do not place stays unresolved (flagged in the overlay). That is enough for a polynomial
+ * joint solve (datum views only), but leaves a pinhole fit few views per camera.
  */
 
 export interface DatumClicks {
