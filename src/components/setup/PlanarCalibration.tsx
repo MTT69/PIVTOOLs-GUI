@@ -428,9 +428,14 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
   );
   /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
   const datumMismatch = planar.datumMismatch;
+  /** Camera 1's datum row while the datum clicks were made on another image: refused, with Remove clicks. */
+  const isRefusedDatumRow = useCallback(
+    (v: ViewState) => datumMismatch != null && v.camera === frameCamera && v.frame === datumFrame,
+    [datumMismatch, frameCamera, datumFrame],
+  );
   const describe = useCallback((v: ViewState): RowStatus | null => {
     // Datum clicks made on another image are refused on the datum row, never moved to it.
-    if (datumMismatch && v.camera === frameCamera && v.frame === datumFrame) return { text: datumMismatch, tone: "refused" };
+    if (datumMismatch && isRefusedDatumRow(v)) return { text: datumMismatch, tone: "refused" };
     const im = imageAt.get(viewKey(v.camera, v.frame));
     // A refused image (and one the resolve does not name) reads as its detection says.
     if (!im || im.status === "refused") return null;
@@ -453,7 +458,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
           tone: "waiting",
         };
     }
-  }, [datumMismatch, frameCamera, datumFrame, imageAt, pointNoun, charuco]);
+  }, [datumMismatch, isRefusedDatumRow, imageAt, pointNoun, charuco]);
 
   const startClicks = (v: ViewState, record: ClickRecord | null) => {
     setShownCamera(v.camera);
@@ -512,12 +517,16 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
               canClick={planar.canClick}
               canSkip={planar.canSkip}
               describe={describe}
+              clearsElsewhere={isRefusedDatumRow}
               frameKey={viewKey(frameCamera, datumFrame)}
               pointNoun={pointNoun}
               onClick={startClicks}
               onSkip={planar.skip}
               onUnskip={planar.unskip}
-              onClearClicks={(v: ViewState) => void clicks.removeClicks({ camera: v.camera, frame: v.frame })}
+              onClearClicks={(v: ViewState) => {
+                if (isRefusedDatumRow(v)) planar.clearDatumClicks();
+                else void clicks.removeClicks({ camera: v.camera, frame: v.frame });
+              }}
               disabled={clicks.busy || planar.detecting || planar.skipSaving}
             />
           </div>

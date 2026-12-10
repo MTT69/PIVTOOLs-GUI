@@ -50,6 +50,12 @@ export interface ViewStatusListProps {
    * image, labelled by fiducials, datum clicks or a pairing), null to read it as usual.
    */
   describe?: (view: ViewState) => RowStatus | null;
+  /**
+   * Whether a row with no clicks of its own offers Remove clicks for clicks stored on another
+   * image that it refuses (a multi-camera datum row whose datum clicks were made elsewhere);
+   * `onClearClicks` then removes those.
+   */
+  clearsElsewhere?: (view: ViewState) => boolean;
   onClick: (view: ViewState, record: ClickRecord | null) => void;
   onSkip: (view: ViewState) => void;
   onUnskip: (view: ViewState) => void;
@@ -88,8 +94,8 @@ function statusText(
  * view's row.
  */
 export function ViewStatusList({
-  views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, canSkip, describe, onClick, onSkip,
-  onUnskip, onClearClicks, disabled,
+  views, stored, answers, skipped, activeKey, canClick, frameKey, pointNoun, note, canSkip, describe, clearsElsewhere,
+  onClick, onSkip, onUnskip, onClearClicks, disabled,
 }: ViewStatusListProps) {
   if (views.length === 0) return null;
   const counts = { ok: 0, needs: 0, refused: 0 };
@@ -148,7 +154,7 @@ export function ViewStatusList({
                         {record ? "Re-click" : "Click"}
                       </Button>
                     )}
-                    {record && (
+                    {(record || clearsElsewhere?.(v)) && (
                       <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={disabled}
                         onClick={() => onClearClicks(v)}>
                         Remove clicks
