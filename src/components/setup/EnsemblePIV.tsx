@@ -657,7 +657,6 @@ export default function EnsemblePIV({ config, updateConfig, onGoToSetup }: Ensem
         config={config}
         mode="ensemble"
         showProgressBar={false}
-        showFrameViewer={false}
         showSimpleStatus={true}
         title="Run Ensemble PIV"
       />
