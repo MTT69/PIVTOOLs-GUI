@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { errorMessage, fetchJson, postJson, saveErrorText } from '@/lib/api';
+import { backendError, errorMessage, fetchJson, postJson, saveErrorText } from '@/lib/api';
 import { fetchCalibrationSources } from '@/lib/configBody';
 import { retrySource, settingsFilePointer } from '@/lib/settingsFileRefusal';
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from '@/contexts/SettingsRefusalContext';
@@ -396,12 +396,8 @@ export function useCalibrationCore({
     try {
       const data = await fetchJson(`/backend/calibration/settings?source_path_idx=${idx}`);
       if (!settingsSeq.isCurrent(token)) return null;
-      if (!data.settings) {
-        setFormReady(false);
-        setValidation(null);
-        setSettingsError(`Failed to load calibration settings: ${data.error ?? 'no settings in response'}`);
-        return null;
-      }
+      // Every answer at 2xx carries the settings (a refused file answers 422, thrown above).
+      if (!data.settings) throw new Error(backendError(data.error, 'calibration/settings answered no settings'));
       // A seeded form (no settings.yaml yet) names the model records it could not read.
       const skipped: unknown = data.exists ? [] : data.skipped_records;
       if (!Array.isArray(skipped) || !skipped.every((r) => typeof r === 'string')) {

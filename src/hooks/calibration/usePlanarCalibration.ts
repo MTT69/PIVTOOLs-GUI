@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { postJson } from '@/lib/api';
+import { backendError, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend } from '@/lib/calibrationBoard';
 import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } from './shared';
@@ -119,7 +119,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       });
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       if (!data.success) {
-        setGenerateState({ status: 'failed', error: String(data.error ?? 'the fit gave no reason') });
+        setGenerateState({ status: 'failed', error: backendError(data.error, 'generate_model answered success false') });
         return;
       }
       setGeneratedModel(token, data, 'generate_model');

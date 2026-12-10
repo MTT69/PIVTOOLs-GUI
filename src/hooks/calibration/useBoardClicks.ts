@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { postJson } from '@/lib/api';
+import { backendError, postJson } from '@/lib/api';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { clicksLabelViews } from '@/lib/calibrationBoard';
 import {
@@ -88,9 +88,10 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       const d = await postJson('/backend/calibration/detect_datum', body);
       // A view that needs clicks is cached too (the snap then answers snapped:false, and the
       // click is labelled when it is saved). A refused view, or a reply with no status (the
-      // board could not be resolved), is not.
+      // board could not be resolved), is not; each names why in its error.
       if (d.status !== 'ok' && d.status !== 'needs_clicks') {
-        throw new Error(`camera ${target.camera}'s view ${target.frame} was not detected: ${d.reason || d.error || 'no reason given'}`);
+        const why = backendError(d.error, `detect_datum answered camera ${target.camera}'s view ${target.frame} undetected`);
+        throw new Error(`camera ${target.camera}'s view ${target.frame} was not detected: ${why}`);
       }
       noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
       datumKeysRef.current[target.camera] = cacheKey;

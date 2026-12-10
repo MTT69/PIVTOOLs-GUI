@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { postJson } from '@/lib/api';
+import { backendError, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type BoardBackend, boardBackend } from '@/lib/calibrationBoard';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
@@ -180,7 +180,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       });
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       if (!data.success) {
-        setGenerateState({ status: 'failed', error: String(data.error ?? 'the fit gave no reason') });
+        setGenerateState({ status: 'failed', error: backendError(data.error, 'generate_model answered success false') });
         return;
       }
       // The generate reply is in the pair's order and carries no camera fields or model type

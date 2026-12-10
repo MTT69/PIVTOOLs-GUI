@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchJson, postJson, saveErrorText } from '@/lib/api';
+import { backendError, fetchJson, postJson, saveErrorText } from '@/lib/api';
 import { settingsFilePointer } from '@/lib/settingsFileRefusal';
 import { useCalibrationFailure, useNoteSettingsAnswer } from '@/contexts/SettingsRefusalContext';
 import { ANY_NUMBER, parseNumberPair, type NumberPairErrors } from '@/lib/numberField';
@@ -155,13 +155,10 @@ export function useGlobalCoordinates(
       try {
         const data = await fetchJson(`/backend/calibration/settings?source_path_idx=${sourcePathIdx}`);
         if (seq !== seqRef.current) return;  // superseded by a newer load
-        if (!data.settings) {
-          // Guard stays CLOSED: the form still holds another source's picks and
-          // an open guard would let the debounced save write them into THIS
-          // source's sidecar. Surface the failure instead of console-only.
-          setGlobalError(`Failed to load global coordinates: ${data.error ?? 'no settings in response'}`);
-          return;
-        }
+        // Every answer at 2xx carries the settings (a refused file answers 422, thrown above). The
+        // catch keeps the guard CLOSED: the form still holds another source's picks and an open
+        // guard would let the debounced save write them into THIS source's sidecar.
+        if (!data.settings) throw new Error(backendError(data.error, 'calibration/settings answered no settings'));
         const loaded = readGlobalCoordinates(data.settings);
         setLoadedGC(data.settings.global_coordinates);
         setEnabled(loaded.enabled);
@@ -374,8 +371,9 @@ export function useGlobalCoordinates(
           datum_physical: datumPhysical,
           overlap_pairs: overlapPairs.filter(p => p.pixel_on_a && p.pixel_on_b),
         });
-        if (data.error || !data.success) {
-          setGlobalError(data.error || 'Failed to save global frame');
+        // A refusal answers 200 with its error and no success flag; it saved nothing.
+        if (!data.success) {
+          setGlobalError(backendError(data.error, 'calibration/global/save answered a refusal'));
           return null;
         }
         setSavedShifts(data as GlobalShiftResult);

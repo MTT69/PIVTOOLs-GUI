@@ -39,7 +39,7 @@ import { commitCalibrationPath } from "@/hooks/calibration/commitCalibrationPath
 import { useCalibrationFill } from "@/contexts/SourceFillContext";
 import { CommitKind } from "@/lib/sourceFill";
 import { CalibrationJobFamily, useCalibrationJobs } from "@/contexts/CalibrationJobContext";
-import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { backendError, fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { fetchCalibrationSources } from "@/lib/configBody";
 import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from "@/contexts/SettingsRefusalContext";
@@ -343,14 +343,10 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       try {
         const data = await fetchJson(`/backend/calibration/settings?source_path_idx=${sourcePathIdx}`);
         if (seq !== settingsSeqRef.current) return;  // superseded by a newer load
-        if (!data.settings) {
-          // Guard stays CLOSED: the form still holds another source's values
-          // and an open guard would let the debounced save write them into
-          // THIS source's sidecar.
-          setValidation(null);
-          setSettingsLoadError(`Failed to load calibration settings: ${data.error ?? "no settings in response"}`);
-          return;
-        }
+        // Every answer at 2xx carries the settings (a refused file answers 422, thrown above). The
+        // catch keeps the guard CLOSED: the form still holds another source's values and an open
+        // guard would let the debounced save write them into THIS source's sidecar.
+        if (!data.settings) throw new Error(backendError(data.error, "calibration/settings answered no settings"));
         // Read every field first: the file holds each one (the backend's schema refuses one that
         // does not), so a missing or mistyped value fails the load, naming it, before any field
         // changes.

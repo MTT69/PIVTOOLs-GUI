@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchJson, postJson, errorMessage } from "@/lib/api";
+import { backendError, fetchJson, postJson, errorMessage } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 import { readClicksIgnored } from "@/lib/calibrationClicks";
 import { type FiguresUnwritten, readFiguresUnwritten } from "@/lib/figuresUnwritten";
@@ -137,6 +137,7 @@ export interface JointJobStatus {
    * that could not be written; empty when every one was. Checked when the job completes.
    */
   figures_unwritten?: FiguresUnwritten;
+  /** Why the job failed; every failed status carries it (the poll refuses one that does not). */
   error?: string;
 }
 
@@ -334,18 +335,21 @@ export function useJointCalibration() {
       stopPolling();
       setError(null);
       setJobStatus({ status: "starting", progress: 0 });
-      let start: JointGenerateStart;
+      let jobId: string;
       try {
-        start = await postJson<JointGenerateStart>(`${BASE}/joint/generate`, body);
+        const start = await postJson<JointGenerateStart>(`${BASE}/joint/generate`, body);
+        if (!start.success) {
+          setJobStatus({ status: "failed", error: backendError(start.error, "joint/generate answered success false") });
+          return;
+        }
+        if (typeof start.job_id !== "string" || start.job_id === "") {
+          throw new Error(`joint/generate answered success with job_id ${JSON.stringify(start.job_id)}, not a job`);
+        }
+        jobId = start.job_id;
       } catch (e) {
         setJobStatus({ status: "failed", error: calibrationFailure(body.source_path_idx, e) });
         return;
       }
-      if (!start.success || !start.job_id) {
-        setJobStatus({ status: "failed", error: start.error || "failed to start joint solve" });
-        return;
-      }
-      const jobId = start.job_id;
       // Capture this interval's handle. A status fetch already in flight when the timer is
       // cleared (a newer generate, or unmount) still resolves and would otherwise setJobStatus
       // after its context was superseded — the handle check discards those late writes.
@@ -356,6 +360,8 @@ export function useJointCalibration() {
           if (status.status === "completed") {
             readFiguresUnwritten(status.figures_unwritten, "joint/generate/status");
           }
+          // A failed job names why; one that does not throws here and is shown as the failure.
+          if (status.status === "failed") backendError(status.error, "joint/generate/status answered a failed job");
         } catch (e) {
           status = { status: "failed", error: errorMessage(e) };
         }
@@ -447,12 +453,7 @@ export function useJointCharucoOrigin(sourcePathIdx: number, enabled: boolean) {
       const data = await postJson(`${BASE}/joint/inputs/save`, {
         method: JOINT_METHOD, source_path_idx: sourcePathIdx, origin_mm: originMm,
       });
-      if (!data.success) {
-        if (typeof data.error !== "string" || data.error === "") {
-          throw new Error("joint/inputs/save answered success false without an error");
-        }
-        throw new Error(data.error);
-      }
+      if (!data.success) throw new Error(backendError(data.error, "joint/inputs/save answered success false"));
       setStored(originMm);
       return true;
     } catch (e) {
