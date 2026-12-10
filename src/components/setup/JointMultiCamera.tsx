@@ -1298,6 +1298,33 @@ const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = ({ jobS
         </span>
       )}
       <ExcludedViewsLine views={jobStatus.excluded_views} />
+      <FiguresSkippedLine skipped={jobStatus.figures_skipped} />
+    </div>
+  );
+};
+
+/**
+ * One amber line per camera whose proof figures (detection overlays, dewarp) were not
+ * written because its views could not be read again, with the reason; nothing when every
+ * camera's were. The completed job always says which, so a missing field is a broken answer.
+ */
+const FiguresSkippedLine: React.FC<{ skipped?: Record<string, string> }> = ({ skipped }) => {
+  if (skipped === undefined) {
+    return (
+      <div className="mt-1 text-sm text-red-700">
+        The completed job did not say whether its figures were written (no figures_skipped)
+      </div>
+    );
+  }
+  const cameras = Object.keys(skipped).sort((a, b) => Number(a) - Number(b));
+  if (cameras.length === 0) return null;
+  return (
+    <div className="mt-1 text-sm text-amber-700">
+      {cameras.map((c) => (
+        <div key={c}>
+          Figures not written for Cam {c} (the calibration is unaffected): {skipped[c]}
+        </div>
+      ))}
     </div>
   );
 };

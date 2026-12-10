@@ -402,11 +402,14 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
             const randomIdx = Math.floor(Math.random() * availableFrames.length);
             const frameToShow = availableFrames[randomIdx];
 
+            // The image route reads only the fields of the drawing it makes and
+            // refuses any other by name, so the count's active_paths and job_id stay
+            // off it. The preview follows the dataset being written rather than
+            // always showing the first one, which is finished for most of a multi-run.
             const imageParams = new URLSearchParams(params);
-            // The preview follows the dataset being written rather than always
-            // showing the first one, which is finished for most of a multi-run.
             imageParams.delete('active_paths');
-            imageParams.set('basepath_idx', String(currentDatasetIdx));
+            imageParams.delete('job_id');
+            imageParams.set('base_path_idx', String(currentDatasetIdx));
             imageParams.set('index', String(frameToShow));
             try {
               const data = await fetchJson(`/backend/plot/get_uncalibrated_image?${imageParams.toString()}`);

@@ -98,6 +98,12 @@ export interface JointJobStatus {
   pose_diversity?: JointPoseDiversity | null;
   /** [camera, 1-based frame] views outside the solve (no detection, or not anchored to the global grid). */
   excluded_views?: [number, number][];
+  /**
+   * On completion: camera number (as a string) -> "<Type>: <message>" for each camera whose
+   * views could not be read again for the proof figures, so its detection overlay and dewarp
+   * figures were not written; empty when every camera's were. The calibration is unaffected.
+   */
+  figures_skipped?: Record<string, string>;
   error?: string;
 }
 
