@@ -15,9 +15,9 @@
  *   out_dirs            output directory of each dataset unit.
  *   dt_used / dt_source per unit, aligned with out_dirs: the dt (s) that unit is calibrated with
  *                       and whether it came from the request or the model-stamped dt.
- *   warnings            problems that did not stop the run: pairings applied without a frame
- *                       comparison (from the start), a run config that could not be stamped;
- *                       the vectors were still written. Always a list; required.
+ *   warnings            problems that did not stop the run: stereo frame pairs skipped, a run
+ *                       config that could not be stamped; the vectors were still written. Always
+ *                       a list; required.
  *   n_cameras / cameras the cameras the job calibrates (every camera of a mono rig).
  *
  * A `cancelled` job stopped at the user's request; frames already written stay on disk,
@@ -31,8 +31,8 @@ import { ApiError } from './api';
 export const POLL_INTERVAL_MS = 1000;
 
 /**
- * HTTP status of a job start the backend refused (a `.pivraw` run the reader refuses, a
- * calibration frame mismatch): no job exists, and the body names the camera, image and field.
+ * HTTP status of a job start the backend refused (e.g. a `.pivraw` run the reader refuses): no
+ * job exists, and the body says why.
  */
 export const START_REFUSED_STATUS = 400;
 
@@ -83,8 +83,8 @@ export interface ApplyJobStatus {
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string');
 
 /**
- * The `warnings` list of a calibration job response. Required: a response without one
- * comes from a backend older than this GUI, so it fails loudly instead of hiding them.
+ * The `warnings` list of an apply job status. Required: a status without one comes from a
+ * backend older than this GUI, so it fails loudly instead of hiding them.
  */
 export function parseWarnings(data: any, where: string): string[] {
   if (!isStringArray(data?.warnings)) {
@@ -93,9 +93,9 @@ export function parseWarnings(data: any, where: string): string[] {
   return data.warnings;
 }
 
-/** A calibration job start: the job and its warnings, or why the backend refused it. */
+/** A calibration job start: the job, or why the backend refused it. */
 export type JobStart =
-  | { kind: 'started'; jobId: string; warnings: string[] }
+  | { kind: 'started'; jobId: string }
   | { kind: 'refused'; error: string };
 
 /**
@@ -117,7 +117,7 @@ export function parseJobStart(data: any, where: string): JobStart {
   if (typeof data.job_id !== 'string' || data.job_id === '') {
     throw new Error(`${where} answered success without a job id`);
   }
-  return { kind: 'started', jobId: data.job_id, warnings: parseWarnings(data, where) };
+  return { kind: 'started', jobId: data.job_id };
 }
 const isNumberArray = (v: unknown): v is number[] => Array.isArray(v) && v.every(x => typeof x === 'number');
 

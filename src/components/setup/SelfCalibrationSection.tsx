@@ -8,7 +8,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
-import { WarningLines } from "@/components/shared/WarningLines";
 import { useSelfCalibration } from "@/hooks/useSelfCalibration";
 
 interface SelfCalibrationSectionProps {
@@ -152,8 +151,6 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
             <AlertDescription className="whitespace-pre-wrap break-words">{sc.error}</AlertDescription>
           </Alert>
         )}
-
-        <WarningLines lines={sc.warnings} />
 
         {/* Results */}
         {sc.result && (

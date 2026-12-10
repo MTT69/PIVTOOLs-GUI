@@ -253,8 +253,8 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     try {
       start = parseJobStart(await postJson("/backend/calibration/apply", payload), "calibration apply");
     } catch (e) {
-      // A 400 is a refusal (a .pivraw run the reader refuses, a calibration frame mismatch):
-      // its text names the camera, the image and the field. Anything else failed outright.
+      // A 400 is a refusal (e.g. a .pivraw run the reader refuses): its text says why.
+      // Anything else failed outright.
       setSlot(key, { status: isStartRefusal(e) ? refusedStatus(errorMessage(e)) : failedStatus(errorMessage(e)) });
       return;
     }
@@ -263,10 +263,9 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
       return;
     }
     storeJob(key, start.jobId);
-    // The start response's warnings (frames not compared) show at once; polls replace them.
     setSlot(key, {
       jobId: start.jobId,
-      status: { status: "starting", progress: 0, processed_units: 0, total_units: null, warnings: start.warnings },
+      status: { status: "starting", progress: 0, processed_units: 0, total_units: null },
     });
   }, [setSlot]);
 
