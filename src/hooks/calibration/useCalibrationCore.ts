@@ -897,11 +897,19 @@ export function useCalibrationCore({
     (): { camera: number } | { camera_pair: number[] } => (mode === 'mono' ? { camera: cameras[0] } : { camera_pair: cameras }),
     [mode, cameras]);
 
-  const detectionBody = useCallback(() => ({
+  /**
+   * The body of a restore: what names the stored detections. A restore reads no image, so it takes
+   * no image type (the backend refuses one it would not read).
+   */
+  const storedDetectionsBody = useCallback(() => ({
     method, ...cameraBody,
-    source_path_idx: sourcePathIdx, image_format: imageFormat, image_type: imageType,
-    frame_total: nViews,
-  }), [method, cameraBody, sourcePathIdx, imageFormat, imageType, nViews]);
+    source_path_idx: sourcePathIdx, image_format: imageFormat, frame_total: nViews,
+  }), [method, cameraBody, sourcePathIdx, imageFormat, nViews]);
+
+  /** The body of a detection: the stored detections' names, and the image type to read the views with. */
+  const detectionBody = useCallback(() => ({
+    ...storedDetectionsBody(), image_type: imageType,
+  }), [storedDetectionsBody, imageType]);
 
   /**
    * Put one detect or restore reply into the overlay, the status list, the fitted-view counts and
@@ -941,7 +949,7 @@ export function useCalibrationCore({
   const restoreDetections = useCallback(async () => {
     if (cameras.length === 0 || board == null) return;
     const token = detectionsSeq.next();
-    const body = detectionBody();
+    const body = storedDetectionsBody();
     try {
       const data = await postJson('/backend/calibration/restore_detections', body);
       if (!detectionsSeq.isCurrent(token)) return;
@@ -965,7 +973,7 @@ export function useCalibrationCore({
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [cameras, board, detectionsSeq, detectionBody, takeViews, clearDetections, calibrationFailure]);
+  }, [cameras, board, detectionsSeq, storedDetectionsBody, takeViews, clearDetections, calibrationFailure]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the

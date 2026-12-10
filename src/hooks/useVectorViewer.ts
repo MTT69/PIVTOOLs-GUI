@@ -1341,7 +1341,6 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       const body = {
         base_path: effectiveDir,
         base_path_idx: basePathIdx,
-        run: run,
         x_offset: offsets[0],
         y_offset: offsets[1],
         ...locationOf(viewTypeName),
@@ -1362,7 +1361,6 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       const body = {
         base_path: effectiveDir,
         base_path_idx: basePathIdx,
-        run: run,
         x: x,
         y: y,
         x_offset: offsets[0],
