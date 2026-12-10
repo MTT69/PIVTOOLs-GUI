@@ -56,8 +56,8 @@ interface JointMultiCameraProps {
   // own ad-hoc `joint-...` string, so it never hit an entry the parent's warmup
   // had already fetched and every frame it showed was a cold decode.
   viewerRefreshKey: string;
-  // Datum frame (1-based) inherited from the page's "Datum Frame" setting — the joint wizard does
-  // not re-ask for it.
+  // Datum frame (1-based) from the page's "Datum Frame" setting: the ChArUco joint solve's datum
+  // view. A dot board's datum view is its saved global coordinates' instead (useJointGridSpec).
   datumFrame?: number;
   // Inter-frame dt (seconds) from the page's Δt field. Generate stamps it into the model
   // record; null (unset) is omitted so the backend falls to the saved rig.dt or fails loudly.
@@ -265,19 +265,6 @@ export const JointMultiCamera: React.FC<JointMultiCameraProps> = ({
       setViewerCamera(cameras[0]);
     }
   }, [cameras, viewerCamera]);
-
-  // Inherit the datum frame from the page's "Datum Frame" setting — the wizard does not re-ask.
-  // The initial value is adopted silently (the hook restores datum_view from config); only a later
-  // user change drives setDatumView (which resets the spec, since the datum moved).
-  const datumFrameRef = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (!isDotboard || datumFrame == null) return;
-    if (datumFrameRef.current === undefined) { datumFrameRef.current = datumFrame; return; }
-    if (datumFrame === datumFrameRef.current) return;
-    datumFrameRef.current = datumFrame;
-    const target = datumFrame - 1;
-    if (target >= 0 && target !== grid.datumView) grid.setDatumView(target);
-  }, [isDotboard, datumFrame, grid.datumView, grid.setDatumView]);
 
   // The grid resolution is only valid for the spec it was computed from — drop it when the inputs
   // that feed the spec change, so the overlay never shows a stale grid.
@@ -1141,8 +1128,8 @@ const DotboardGridWizard: React.FC<{
 
       <p className="text-xs text-muted-foreground">
         Press <strong>Set Global Coordinates</strong> for one guided flow on Camera{" "}
-        <strong>{grid.datumCamera}</strong>, frame <strong>{grid.datumView + 1}</strong> (the datum,
-        from the settings above):
+        <strong>{grid.datumCamera}</strong>, frame <strong>{grid.datumView + 1}</strong> (the datum: the
+        frame of the saved global coordinates, or frame 1 when none are saved):
       </p>
       <ol className="list-decimal pl-9 text-xs text-muted-foreground space-y-0.5">
         <li>World frame — click <strong>Origin → +X → +Y</strong>.</li>

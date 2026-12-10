@@ -213,8 +213,8 @@ interface UseJointGridSpecArgs {
 export interface JointGridSpecState {
   /** The rig's first camera: the joint solve's datum is always there. */
   datumCamera: number;
+  /** The datum view: the saved global coordinates' (restored on load), else the first view. */
   datumView: number;
-  setDatumView: (view: number) => void;
   wf: WorldFrameState;
   anchors: Anchor[];
   unlinkedCameras: number[];
@@ -486,28 +486,6 @@ export function useJointGridSpec({
     persist({ datum_camera: datumCamera, datum_view: datumView, datum_clicks: wf.payload });
     onSpecChange();
   }, [inputsReady, wf.payload, datumCamera, datumView, persist, onSpecChange]);
-
-  // ── Changing the datum invalidates every link (anchors reference the datum view) ──
-  const resetSpec = useCallback(
-    (patch: Partial<GlobalGridSpecBlock>) => {
-      setAnchors([]);
-      setCameraExtends({});
-      setLink(null);
-      wf.clear();
-      datumSig.current = "";
-      persist({ anchors: [], camera_extends: {}, datum_clicks: null, ...patch });
-      onSpecChange();
-    },
-    [wf, persist, onSpecChange],
-  );
-  const setDatumView = useCallback(
-    (view: number) => {
-      if (!inputsReady) return;
-      setDatumViewRaw(view);
-      resetSpec({ datum_view: view });
-    },
-    [inputsReady, resetSpec],
-  );
 
   // ── Cross-camera link wizard ──
   const linkedCameras = useMemo(
@@ -873,7 +851,6 @@ export function useJointGridSpec({
   return {
     datumCamera,
     datumView,
-    setDatumView,
     wf,
     anchors,
     unlinkedCameras,
