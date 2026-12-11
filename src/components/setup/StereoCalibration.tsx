@@ -504,7 +504,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     <div className="flex items-center gap-2">
                       <Switch id="stereo-fix-k2" checked={core.fixK2} onCheckedChange={core.setFixK2} />
                       <Label htmlFor="stereo-fix-k2" className="text-sm">
-                        Fix radial k2 = 0 (a camera fits fewer than {s.fewViewLimit} views)
+                        Hold k2 at 0 (the r⁴ radial distortion term)
                       </Label>
                     </div>
                     <p className="text-xs text-muted-foreground ml-10">

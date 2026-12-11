@@ -672,7 +672,7 @@ function ModelSection({ planar }: { planar: PlanarState }) {
       {planar.showFixK2 && (
         <div className="flex items-center gap-2">
           <Switch id="planar-fix-k2" checked={loaded(core.fixK2, "fit.fix_k2")} onCheckedChange={core.setFixK2} />
-          <Label htmlFor="planar-fix-k2" className="text-sm">Pin k2 (the r⁴ radial distortion term)</Label>
+          <Label htmlFor="planar-fix-k2" className="text-sm">Hold k2 at 0 (the r⁴ radial distortion term)</Label>
         </div>
       )}
     </div>
