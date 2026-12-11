@@ -28,8 +28,8 @@ export const PoseDiversityPanel: React.FC<{ pd: JointPoseDiversity }> = ({ pd })
           <div className="flex items-start gap-2 text-red-800">
             <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
             <span>
-              <strong>Pose set is DEGENERATE</strong> -- cam {lowTilt.join(", ")} never tilted
-              the board. The RMS above is not evidence that the intrinsics are identifiable;
+              <strong>Pose set is DEGENERATE.</strong> {lowTilt.length === 1 ? "Camera" : "Cameras"}{" "}
+              {lowTilt.join(", ")} never tilted the board. The RMS above is not evidence that the intrinsics are identifiable;
               every camera&apos;s focal length is suspect. Re-shoot with the board tilted 15&deg;
               or more in several directions.
             </span>

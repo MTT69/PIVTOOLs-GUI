@@ -207,8 +207,8 @@ export const SETTINGS_NOT_SAVED = "the settings on this tab are not all saved to
 export function viewCountMismatch(cameras: readonly number[], counts: readonly number[]): string | null {
   const i = counts.findIndex((n) => n !== counts[0]);
   if (i < 0) return null;
-  return `Camera ${cameras[0]} has ${counts[0]} views, camera ${cameras[i]} has ${counts[i]} -- `
-    + 'calibration pairs views by index, so the counts must match';
+  return `Camera ${cameras[0]} has ${counts[0]} views, camera ${cameras[i]} has ${counts[i]}. `
+    + 'Calibration pairs views by index, so the counts must match.';
 }
 
 /**
