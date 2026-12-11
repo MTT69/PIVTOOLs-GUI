@@ -61,7 +61,7 @@ export function JointTiePanel({ ties, detections, levelled, viewer, pointNoun }:
   const candidates = ties.candidatesOf(image);
   const header = (
     <div className="space-y-2">
-      <div className="text-sm font-medium flex items-center gap-1 flex-wrap">
+      <div className="text-sm font-medium">
         Tie <CameraName camera={target.camera} />, image {target.frame} to a labelled image
       </div>
       {candidates.length === 0 ? (
@@ -135,7 +135,7 @@ export function JointPlacePanel({ ties, detections, levelled, viewer, pointNoun 
   if (ties.mode !== "place" || !target) return null;
   return (
     <div className="border rounded p-3 space-y-3 bg-blue-50/40">
-      <div className="text-sm font-medium flex items-center gap-1 flex-wrap">
+      <div className="text-sm font-medium">
         Place <CameraName camera={target.camera} />, image {target.frame} by its board index
       </div>
       <p className="text-xs text-muted-foreground">

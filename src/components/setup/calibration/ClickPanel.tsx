@@ -94,9 +94,9 @@ export function ClickPanel({ clicks, setsWorldFrame, pointNoun }: {
   if (!target) return clicks.error ? <p role="alert" className="text-xs text-red-700">{clicks.error}</p> : null;
   return (
     <div className="border rounded p-3 space-y-2 bg-blue-50/40">
-      <div className="text-sm font-medium flex items-center gap-1 flex-wrap">
+      <div className="text-sm font-medium">
         Clicking <CameraName camera={target.camera} />, view {target.frame}
-        {setsWorldFrame && <span className="text-xs text-muted-foreground">(these clicks also set the world frame)</span>}
+        {setsWorldFrame && <span className="ml-1 text-xs text-muted-foreground">(these clicks also set the world frame)</span>}
       </div>
       <p className="text-xs text-muted-foreground">
         {clickInstruction(pointNoun)} Each click snaps to its {pointNoun} when the view is labelled.
