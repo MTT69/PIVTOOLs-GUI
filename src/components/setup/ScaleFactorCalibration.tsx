@@ -893,7 +893,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       ...(dtVal !== null ? { dt: dtVal } : {}),
       // Always explicit, so the request states which datasets it applies to.
       active_paths: sorted,
-    });
+    }, postJson);
   }, [jobs, applyFamily, dt, vectorTypeName, sourcePathIdx]);
 
   // --- Set as active ------------------------------------------------------------

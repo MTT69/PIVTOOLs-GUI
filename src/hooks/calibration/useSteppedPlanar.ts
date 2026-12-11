@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
@@ -53,6 +53,11 @@ export interface SteppedPlanarOptions {
   beginGenerate: () => number;
   isGenerateCurrent: (token: number) => boolean;
   setGeneratedModel: (token: number, data: ModelData, route: string) => boolean;
+  /**
+   * POST to a stepped route once the source's settings file holds the tab's form (the core's
+   * `postSettled`): the routes read the board and the stereo configuration from that file.
+   */
+  post: typeof postJson;
 }
 
 /**
@@ -68,7 +73,7 @@ export interface SteppedPlanarOptions {
  */
 export function useSteppedPlanar({
   enabled, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
-  beginGenerate, isGenerateCurrent, setGeneratedModel,
+  beginGenerate, isGenerateCurrent, setGeneratedModel, post,
 }: SteppedPlanarOptions) {
   const calibrationFailure = useCalibrationFailure();
   const [sequenceId, setSequenceId] = useState<string | null>(null);
@@ -208,7 +213,7 @@ export function useSteppedPlanar({
     setClicksIgnored(null);
     const mine = gen.current;
     try {
-      const start = await postJson('/backend/calibration/stepped/detect_sequence', {
+      const start = await post('/backend/calibration/stepped/detect_sequence', {
         method: 'planar', camera, source_path_idx: sourcePathIdx, start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
         image_format: imageFormat, image_type: imageType,
         ...(nViews != null ? { num_frames: nViews } : {}),
@@ -242,7 +247,7 @@ export function useSteppedPlanar({
       if (gen.current === mine) setDetecting(false);
     }
   }, [camera, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   /** Fetch one pose's dots for the overlay (the datum's come with the sequence). */
   const loadPose = useCallback(async (frame: number) => {
@@ -271,10 +276,10 @@ export function useSteppedPlanar({
   const snap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
     if (target.frame !== datumFrame) return null;
     if (sequenceId == null) throw new Error('detect the board first');
-    return postJson('/backend/calibration/stepped/snap_fiducial', {
+    return post('/backend/calibration/stepped/snap_fiducial', {
       sequence_id: sequenceId, camera: target.camera, click_x: px, click_y: py,
     });
-  }, [datumFrame, sequenceId]);
+  }, [datumFrame, sequenceId, post]);
 
   /**
    * Save (or with null, remove) the clicks of poses of one camera; answers each pose's status, in
@@ -286,7 +291,7 @@ export function useSteppedPlanar({
     const cameras = new Set(entries.map((e) => e.camera));
     if (cameras.size !== 1) throw new Error(`a planar click save names one camera, not ${cameras.size}`);
     const mine = gen.current;
-    const data = await postJson('/backend/calibration/stepped/inputs/save', {
+    const data = await post('/backend/calibration/stepped/inputs/save', {
       method: 'planar', camera: entries[0].camera, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: clicksBody(entries),
     });
@@ -304,7 +309,7 @@ export function useSteppedPlanar({
     const read = requireViewAnswers(answers, entries, 'stepped/inputs/save');
     void restore();
     return read;
-  }, [sourcePathIdx, detectionStamp, restore]);
+  }, [sourcePathIdx, detectionStamp, restore, post]);
 
   /**
    * Fit the camera from its saved sequence and clicks (a background job). `originMm` is the
@@ -318,7 +323,7 @@ export function useSteppedPlanar({
     setGenerating(true);
     setGenerateError(null);
     try {
-      const start = await postJson('/backend/calibration/stepped/generate_model', {
+      const start = await post('/backend/calibration/stepped/generate_model', {
         method: 'planar', camera, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
         ...(dt != null ? { dt } : {}),
@@ -342,7 +347,7 @@ export function useSteppedPlanar({
       if (gen.current === mine) setGenerating(false);
     }
   }, [camera, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, pollJob,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   return {
     sequenceId, views, overlay, fitViewCounts, storedClicks, detecting, generating, error, redetect, clicksIgnored,

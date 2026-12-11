@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { backendError, postJson } from '@/lib/api';
+import { backendError } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend } from '@/lib/calibrationBoard';
 import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
@@ -80,7 +80,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method, multiCamera,
   } = core;
   const {
-    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews, flushSettings, loadModel,
+    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews, postSettled, loadModel,
     restoreDetections,
   } = core;
   const backend = board ? boardBackend(board) : null;
@@ -94,7 +94,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   const stepped = useSteppedPlanar({
     enabled: steppedRoutes, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
-    beginGenerate, isGenerateCurrent, setGeneratedModel,
+    beginGenerate, isGenerateCurrent, setGeneratedModel, post: postSettled,
   });
   const { generate: steppedGenerate, detect: steppedDetect } = stepped;
 
@@ -111,14 +111,12 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   // ---------- Generate ----------
   const [generateState, setGenerateState] = useState<GenerateState | null>(null);
   useEffect(() => { setGenerateState(null); }, [selectionKey]);
-  const jointSolve = useJointSolve(selectionKey);
+  const jointSolve = useJointSolve(selectionKey, postSettled);
   const { generate: jointGenerate } = jointSolve;
 
   const generate = useCallback(async () => {
     if (camera == null || generateBlocked !== null) return;
     if (multiCamera) {
-      // The joint generate reads the settings file, so a pending edit lands first.
-      await flushSettings();
       const token = beginGenerate();
       await jointGenerate({ method, source_path_idx: sourcePathIdx }, () => {
         if (!isGenerateCurrent(token)) return;
@@ -136,7 +134,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     const token = beginGenerate();
     setGenerateState({ status: 'running' });
     try {
-      const data = await postJson('/backend/calibration/generate_model', {
+      const data = await postSettled('/backend/calibration/generate_model', {
         method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
         frame_total: nViews, image_format: imageFormat, image_type: imageType,
         // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
@@ -155,7 +153,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
-  }, [camera, generateBlocked, multiCamera, flushSettings, jointGenerate, loadModel, restoreDetections,
+  }, [camera, generateBlocked, multiCamera, postSettled, jointGenerate, loadModel, restoreDetections,
       generateOrigin, steppedRoutes, steppedGenerate, method, beginGenerate, isGenerateCurrent,
       setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
       calibrationFailure]);

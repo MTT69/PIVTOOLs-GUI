@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { WHOLE_NUMBER, parseNumberField } from '@/lib/numberField';
 import type { SnapAnswer } from '@/lib/calibrationClicks';
@@ -56,7 +55,7 @@ function pairingClicksOn(p: JointPairing, image: ImageRef) {
  */
 export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOptions) {
   const calibrationFailure = useCalibrationFailure();
-  const { method, sourcePathIdx, jointInputs, jointResolve, flushSettings, loadModel, restoreDetections } = core;
+  const { method, sourcePathIdx, jointInputs, jointResolve, postSettled, loadModel, restoreDetections } = core;
   const pairings = jointInputs?.pairings;
   const placements = jointInputs?.placements;
 
@@ -130,9 +129,8 @@ export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOpt
     setBusy(true);
     setError(null);
     try {
-      // The route reads the Datum view and the images from the settings file: a pending edit lands first.
-      await flushSettings();
-      readJointWrite(await postJson('/backend/calibration/joint/pairing/save', {
+      // The route reads the Datum view and the images from the settings file (`postSettled`).
+      readJointWrite(await postSettled('/backend/calibration/joint/pairing/save', {
         method, source_path_idx: idx,
         a: { camera: a.camera, frame: a.frame, clicks: tieImage.request },
         b: { camera: b.camera, frame: b.frame, clicks: tiePartner.request },
@@ -144,7 +142,7 @@ export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOpt
     } finally {
       setBusy(false);
     }
-  }, [tieImage.target, tieImage.request, tiePartner.target, tiePartner.request, sourcePathIdx, flushSettings, method,
+  }, [tieImage.target, tieImage.request, tiePartner.target, tiePartner.request, sourcePathIdx, postSettled, method,
       close, reread, calibrationFailure]);
 
   // ---------- Place ----------
@@ -178,8 +176,7 @@ export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOpt
     setBusy(true);
     setError(null);
     try {
-      await flushSettings();
-      readJointWrite(await postJson('/backend/calibration/joint/placement/save', {
+      readJointWrite(await postSettled('/backend/calibration/joint/placement/save', {
         method, source_path_idx: idx, camera: t.camera, frame: t.frame, clicks: place.request, index: typedIndex.value,
       }), 'joint/placement/save');
       close();
@@ -189,7 +186,7 @@ export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOpt
     } finally {
       setBusy(false);
     }
-  }, [place.target, place.request, typedIndex, sourcePathIdx, flushSettings, method, close, reread, calibrationFailure]);
+  }, [place.target, place.request, typedIndex, sourcePathIdx, postSettled, method, close, reread, calibrationFailure]);
 
   // ---------- Remove ----------
   const [removing, setRemoving] = useState(false);
@@ -202,14 +199,14 @@ export function useJointTies({ core, snap, stepped, selectionKey }: JointTiesOpt
     setRemoving(true);
     setRemoveError(null);
     try {
-      readJointWrite(await postJson(`/backend/calibration/${route}`, { method, source_path_idx: idx, ...body }), route);
+      readJointWrite(await postSettled(`/backend/calibration/${route}`, { method, source_path_idx: idx, ...body }), route);
       await reread();
     } catch (e) {
       setRemoveError(`${what} was not removed: ${calibrationFailure(idx, e)}`);
     } finally {
       setRemoving(false);
     }
-  }, [sourcePathIdx, method, reread, calibrationFailure]);
+  }, [sourcePathIdx, method, reread, calibrationFailure, postSettled]);
 
   /** Remove a stored tie (and every tie that held only through it). */
   const removePairing = useCallback((p: JointPairing) => {

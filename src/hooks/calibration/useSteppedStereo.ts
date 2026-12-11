@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
@@ -106,6 +106,11 @@ export interface SteppedStereoOptions {
   beginGenerate: () => number;
   isGenerateCurrent: (token: number) => boolean;
   setGeneratedModel: (token: number, data: ModelData, route: string) => boolean;
+  /**
+   * POST to a stepped route once the source's settings file holds the tab's form (the core's
+   * `postSettled`): the routes read the board and the stereo configuration from that file.
+   */
+  post: typeof postJson;
 }
 
 /**
@@ -123,7 +128,7 @@ export interface SteppedStereoOptions {
  */
 export function useSteppedStereo({
   enabled, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
-  beginGenerate, isGenerateCurrent, setGeneratedModel,
+  beginGenerate, isGenerateCurrent, setGeneratedModel, post,
 }: SteppedStereoOptions) {
   const calibrationFailure = useCalibrationFailure();
   const [sequenceId, setSequenceId] = useState<string | null>(null);
@@ -279,7 +284,7 @@ export function useSteppedStereo({
     setClicksIgnored(null);
     const mine = gen.current;
     try {
-      const start = await postJson('/backend/calibration/stepped/detect_sequence', {
+      const start = await post('/backend/calibration/stepped/detect_sequence', {
         method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
         image_format: imageFormat, image_type: imageType,
@@ -315,7 +320,7 @@ export function useSteppedStereo({
       }
     }
   }, [pair, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   /** Fetch one ok pose's dots for the overlay (each datum's come with the sequence). */
   const loadPose = useCallback(async (camera: number, frame: number) => {
@@ -342,10 +347,10 @@ export function useSteppedStereo({
   const snap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
     if (target.frame !== datumFrame) return null;
     if (sequenceId == null) throw new Error('detect the board first');
-    return postJson('/backend/calibration/stepped/snap_fiducial', {
+    return post('/backend/calibration/stepped/snap_fiducial', {
       sequence_id: sequenceId, camera: target.camera, click_x: px, click_y: py,
     });
-  }, [datumFrame, sequenceId]);
+  }, [datumFrame, sequenceId, post]);
 
   /**
    * Save (or with null, remove) the clicks of poses, one or both cameras' in one request; answers
@@ -356,7 +361,7 @@ export function useSteppedStereo({
   const saveClicks = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
     if (pair == null) throw new Error('the camera pair is not loaded');
     const mine = gen.current;
-    const data = await postJson('/backend/calibration/stepped/inputs/save', {
+    const data = await post('/backend/calibration/stepped/inputs/save', {
       method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: clicksBody(entries),
     });
@@ -374,7 +379,7 @@ export function useSteppedStereo({
     const read = requireViewAnswers(answers, entries, 'stepped/inputs/save');
     void restore();
     return read;
-  }, [pair, sourcePathIdx, detectionStamp, restore]);
+  }, [pair, sourcePathIdx, detectionStamp, restore, post]);
 
   /**
    * Fit the stereo model. `originMm` is the typed origin: [X, Y] mm, null to clear a stored one
@@ -388,7 +393,7 @@ export function useSteppedStereo({
     setGenerateError(null);
     setDatumAnchor(null);
     try {
-      const start = await postJson('/backend/calibration/stepped/generate_model', {
+      const start = await post('/backend/calibration/stepped/generate_model', {
         method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
         ...(dt != null ? { dt } : {}),
@@ -417,7 +422,7 @@ export function useSteppedStereo({
       if (gen.current === mine) setGenerating(false);
     }
   }, [pair, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, pollJob,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   return {
     sequenceId, views, datumLevels, overlay, fitViewCounts, storedClicks, detecting, progress, generating, error, redetect,
