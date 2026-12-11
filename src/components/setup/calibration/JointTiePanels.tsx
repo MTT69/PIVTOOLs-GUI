@@ -8,8 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CameraName } from "@/components/shared/CameraName";
 import type { DetectionsByCamera } from "@/hooks/calibration/shared";
 import type { JointTies } from "@/hooks/calibration/useJointTies";
-import { type ImageRef, imageRefText, pairingImages } from "@/lib/jointCalibration";
-import { ClickedImage, type PairViewerProps, PairSaveRow, SameDotsPair } from "./SameDotsPair";
+import { type ImageRef, type LevelledByCamera, imageRefText, pairingImages } from "@/lib/jointCalibration";
+import { levelledLines, levelledPoints } from "@/lib/steppedOverlay";
+import { ClickedImage, type PairViewerProps, PairSaveRow, SameDotsPair, type SameDotsSide } from "./SameDotsPair";
 import { clickInstruction } from "./ClickPanel";
 
 /** The Select value of an image ref, and back. */
@@ -27,12 +28,26 @@ function candidateText(image: ImageRef, candidate: ImageRef): string {
 }
 
 /**
+ * What a side's viewer draws over its image on a stepped board: the labelled dots in their level
+ * colours and each lattice's grid on its own, while the overlay is shown. Nothing on a flat board
+ * or an image not labelled (its detected points are drawn as they are).
+ */
+function levelOverlay(
+  levelled: LevelledByCamera, camera: number, frame: number, showOverlay: boolean,
+): Pick<SameDotsSide, "overlayPoints" | "overlayLines"> {
+  const dots = showOverlay ? levelled[camera]?.[frame] : undefined;
+  return dots ? { overlayPoints: levelledPoints(dots), overlayLines: levelledLines(dots) } : {};
+}
+
+/**
  * The open tie: the image and the partner chosen from the images labelled now, side by side, the
  * same three dots clicked in each, then Save.
  */
-export function JointTiePanel({ ties, detections, viewer, pointNoun }: {
+export function JointTiePanel({ ties, detections, levelled, viewer, pointNoun }: {
   ties: JointTies;
   detections: DetectionsByCamera;
+  /** On a stepped board, every camera's labelled images with each dot's lattice and level. */
+  levelled: LevelledByCamera;
   viewer: PairViewerProps;
   pointNoun: "dot" | "corner";
 }) {
@@ -80,12 +95,14 @@ export function JointTiePanel({ ties, detections, viewer, pointNoun }: {
         title: <>This image: <CameraName camera={target.camera} />, image {target.frame}</>,
         note: null,
         detections: detections[target.camera],
+        ...levelOverlay(levelled, target.camera, target.frame, viewer.showOverlay),
       }}
       second={partnerTarget ? {
         picks: ties.tiePartner,
         title: <>Partner: <CameraName camera={partnerTarget.camera} />, image {partnerTarget.frame}</>,
         note: null,
         detections: detections[partnerTarget.camera],
+        ...levelOverlay(levelled, partnerTarget.camera, partnerTarget.frame, viewer.showOverlay),
       } : null}
       waiting="Choose the partner to show it here."
       viewer={viewer}
@@ -103,9 +120,11 @@ export function JointTiePanel({ ties, detections, viewer, pointNoun }: {
  * The open placement: three clicks on the image alone, and the board index of the clicked origin
  * dot counted from the world origin dot, then Save.
  */
-export function JointPlacePanel({ ties, detections, viewer, pointNoun }: {
+export function JointPlacePanel({ ties, detections, levelled, viewer, pointNoun }: {
   ties: JointTies;
   detections: DetectionsByCamera;
+  /** On a stepped board, every camera's labelled images with each dot's lattice and level. */
+  levelled: LevelledByCamera;
   viewer: PairViewerProps;
   pointNoun: "dot" | "corner";
 }) {
@@ -123,7 +142,10 @@ export function JointPlacePanel({ ties, detections, viewer, pointNoun }: {
       </p>
       <div className="max-w-xl">
         <ClickedImage
-          side={{ picks: ties.place, title: null, note: null, detections: detections[target.camera] }}
+          side={{
+            picks: ties.place, title: null, note: null, detections: detections[target.camera],
+            ...levelOverlay(levelled, target.camera, target.frame, viewer.showOverlay),
+          }}
           viewer={viewer}
           busy={ties.busy}
           pointNoun={pointNoun}

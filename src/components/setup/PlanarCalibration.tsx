@@ -38,13 +38,19 @@ import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
-import { type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt } from "@/lib/jointCalibration";
+import {
+  type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, jointLevelled, labelledByText, placementAt,
+} from "@/lib/jointCalibration";
+import type { LevelledDots } from "@/lib/steppedOverlay";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
 import {
   PLANAR_MODEL_TYPES, type PlanarCalibration as PlanarState, type PlanarModelType, modelRms, usePlanarCalibration,
 } from "@/hooks/calibration/usePlanarCalibration";
+
+/** A camera with no labelled stepped-board image (and every camera on a flat board): nothing in level colours. */
+const NO_LEVELLED_IMAGES: Record<number, LevelledDots> = {};
 
 /** The `calibration.active` id of this tab, and the `method` its requests name. */
 const PLANAR_METHOD = "planar";
@@ -416,6 +422,8 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
     () => new Map((resolve?.images ?? []).map((im) => [viewKey(im.camera, im.frame), im])),
     [resolve],
   );
+  // A stepped board's labelled images, drawn in their level colours (empty on a flat board).
+  const levelled = useMemo(() => jointLevelled(resolve?.images ?? []), [resolve]);
   /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
   const datumMismatch = planar.datumMismatch;
   /** Camera 1's datum row while the datum clicks were made on another image: refused, with Remove clicks. */
@@ -568,8 +576,8 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
       <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === frameCamera && target.frame === datumFrame}
         pointNoun={pointNoun} />
       {charuco && resolve && <CharucoLinkPanel images={resolve.images} cameras={core.cameras} />}
-      <JointTiePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
-      <JointPlacePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
+      <JointTiePanel ties={ties} detections={core.detections} levelled={levelled} viewer={pairViewer} pointNoun={pointNoun} />
+      <JointPlacePanel ties={ties} detections={core.detections} levelled={levelled} viewer={pairViewer} pointNoun={pointNoun} />
       {!charuco && <JointTiesList ties={ties} disabled={busy} />}
       {core.validation?.valid && (
         <JointGridViewer
@@ -588,6 +596,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
           onPointSelect={(px, py) => { if (onTarget) void clicks.handlePoint(px, py); }}
           markers={onTarget ? clicks.markers : []}
           loading={core.modelLoading || planar.detecting}
+          levelled={levelled[shown] ?? NO_LEVELLED_IMAGES}
         />
       )}
     </div>
