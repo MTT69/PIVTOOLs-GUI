@@ -354,3 +354,9 @@ export function steppedDatumMoved(sequenceDatum: number | null, datumFrame: numb
   return `The detections were made with view ${sequenceDatum} as the datum view, but the Datum view is now view `
     + `${datumFrame}. Detect again before clicking the datum view or calibrating.`;
 }
+
+/** A stepped sequence's id (`sequence_id`), which its snaps, pose reads and fit name. */
+export function readSequenceId(value: unknown, where: string): string {
+  if (typeof value === 'string' && value !== '') return value;
+  throw new Error(`${where}: sequence_id is ${JSON.stringify(value)}, not a sequence id`);
+}

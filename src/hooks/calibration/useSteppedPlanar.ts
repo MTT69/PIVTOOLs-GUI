@@ -3,7 +3,7 @@ import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
-  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum,
+  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum, readSequenceId,
   requireViewAnswers, steppedDatumMoved, viewAnswers,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
@@ -143,9 +143,10 @@ export function useSteppedPlanar({
     }
     const datum = (data.datum_detection as Record<string, PosePayload> | undefined)?.[String(cam)];
     const datumIdx = readSequenceDatum(data.datum_frame_idx, where);
+    const sequenceIdRead = readSequenceId(data.sequence_id, where);
     const datumDots = datum?.status === 'ok' && Array.isArray(datum.image_points) && datum.image_points.length > 0
       ? datum.image_points : null;
-    setSequenceId(String(data.sequence_id));
+    setSequenceId(sequenceIdRead);
     setSequenceDatum(datumIdx);
     setDetectionStamp(stamp);
     setViews(nextViews);

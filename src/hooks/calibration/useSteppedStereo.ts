@@ -3,8 +3,8 @@ import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
-  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum, readViewStatus,
-  requireViewAnswers, steppedDatumMoved, viewAnswers,
+  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum, readSequenceId,
+  readViewStatus, requireViewAnswers, steppedDatumMoved, viewAnswers,
 } from '@/lib/calibrationClicks';
 import type { LevelledDots } from '@/lib/steppedOverlay';
 import type { ClickTarget } from './useViewClicks';
@@ -194,6 +194,7 @@ export function useSteppedStereo({
     const poses = data.poses as Record<string, unknown> | undefined;
     const datum = data.datum_detection as Record<string, PosePayload> | undefined;
     const datumIdx = readSequenceDatum(data.datum_frame_idx, where);
+    const sequenceIdRead = readSequenceId(data.sequence_id, where);
     const nextViews: ViewState[] = [];
     const nextLevels: DatumLevels[] = [];
     const nextOverlay: Record<number, Record<number, SteppedPose>> = {};
@@ -215,7 +216,7 @@ export function useSteppedStereo({
     if (stamp !== null && typeof stamp !== 'string') {
       throw new Error(`${where}: detection_stamp is ${JSON.stringify(stamp)}, not a stamp or null`);
     }
-    setSequenceId(String(data.sequence_id));
+    setSequenceId(sequenceIdRead);
     setSequenceDatum(datumIdx);
     setDetectionStamp(stamp);
     setFitViewCounts(counts);
