@@ -166,7 +166,7 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  * number. Every request names the tab's method (`planar` or `stereo`); the board is the
  * settings file's `board` block, which the core holds and saves whole.
  *
- * A mono tab on a rig of two or more cameras with a dot or ChArUco board holds every rig camera
+ * A mono tab on a rig of two or more cameras holds every rig camera, whatever the board
  * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
  * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
  * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
@@ -232,8 +232,8 @@ export function useCalibrationCore({
   const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
 
   // ---------- The cameras the tab acts on ----------
-  // A Planar tab on a multi-camera rig with a dot or ChArUco board holds every rig camera (the
-  // joint solve); otherwise the mono camera, or the stereo pair.
+  // A Planar tab on a multi-camera rig holds every rig camera (the joint solve, any board);
+  // otherwise the mono camera, or the stereo pair.
   const cameraOptionsKey = cameraOptions.join(',');
   const multiCamera = mode === 'mono' && isJointRig(board, cameraOptions.length);
   const cameras = useMemo((): number[] => {
@@ -345,8 +345,9 @@ export function useCalibrationCore({
   const nViews = positiveIntOrNull(numImages);
   const frameCount: number | null = nViews
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
-  // The flat detection routes serve a dot or ChArUco board; a stepped board has its own routes.
-  const withDetections = board != null && boardBackend(board) !== 'stepped';
+  // The flat detection routes serve a dot or ChArUco board, and the joint routes any board of a
+  // multi-camera rig; a single camera or a stereo pair on a stepped board has the stepped routes.
+  const withDetections = board != null && (multiCamera || boardBackend(board) !== 'stepped');
 
   // ---------- Settings payload (what the sidecar save writes) ----------
   // Only read once the form is hydrated (the save waits for it), so no field is null then.

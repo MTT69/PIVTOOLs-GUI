@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { NumberField, NumberInput } from "@/components/shared/NumberField";
 import { PathPicker } from "@/components/shared/PathPicker";
-import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
+import { CameraName } from "@/components/shared/CameraName";
 import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ValidationAlert } from "@/components/setup/ValidationAlert";
@@ -38,7 +38,7 @@ import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
-import { type ImageRef, labelledByText, placementAt } from "@/lib/jointCalibration";
+import { type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt } from "@/lib/jointCalibration";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
@@ -74,7 +74,7 @@ interface PlanarCalibrationProps {
 
 /**
  * The Planar tab: one camera's model from views of a board (dot, ChArUco or stepped), or the
- * joint solve of a multi-camera rig on a dot or ChArUco board. Sections in order: Images, Board,
+ * joint solve of a multi-camera rig on any of them. Sections in order: Images, Board,
  * Detect, Frame, Model, Calibrate, Apply.
  */
 export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
@@ -309,11 +309,6 @@ function BoardSection({ planar }: { planar: PlanarState }) {
           <p className="text-xs text-muted-foreground mt-1">A view showing fewer ChArUco corners is left out.</p>
         </div>
       )}
-      {planar.isStepped && core.cameraOptions.length > 1 && (
-        <p className="text-xs text-muted-foreground">
-          A stepped board is calibrated one camera at a time: pick the camera in the Detect section.
-        </p>
-      )}
     </div>
   );
 }
@@ -322,11 +317,11 @@ function BoardSection({ planar }: { planar: PlanarState }) {
 function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; camera: number; datumFrame: number }) {
   const { core, clicks } = planar;
   const [currentFrame, setCurrentFrame] = useState<number>(datumFrame);
-  const { isStepped, loadPose } = planar;
+  const { steppedRoutes, loadPose } = planar;
   const handleFrameChange = useCallback((idx: number) => {
     setCurrentFrame(idx);
-    if (isStepped) void loadPose(idx);
-  }, [isStepped, loadPose]);
+    if (steppedRoutes) void loadPose(idx);
+  }, [steppedRoutes, loadPose]);
 
   const datumField = useNumberField({ value: datumFrame, rule: FRAME_NUMBER, onCommit: (v) => { core.setDatumFrame(v); return true; } });
   const target = clicks.target;
@@ -343,15 +338,6 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
           <Label htmlFor="planar-datum-frame" className="text-sm font-medium">Datum view</Label>
           <NumberInput id="planar-datum-frame" field={datumField} />
         </div>
-        {isStepped && core.cameraOptions.length > 1 && (
-          <div className="w-40">
-            <Label className="text-sm font-medium">Camera</Label>
-            <Select value={String(camera)} onValueChange={(v) => core.setCamera(Number(v))}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>{core.cameraOptions.map((c) => <CameraSelectItem key={c} camera={c} />)}</SelectContent>
-            </Select>
-          </div>
-        )}
         <Button variant="outline" size="sm" disabled={planar.detecting || !core.validation?.valid} onClick={() => void planar.detect()}>
           {planar.detecting && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}{detectLabel}
         </Button>
@@ -363,7 +349,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
       {planar.detectError && (
         <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
       )}
-      {!isStepped && core.detectionsStale && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
+      {!steppedRoutes && core.detectionsStale && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
       {core.validation?.valid && (
         <CalibrationImageViewer
           backendUrl="/backend"
@@ -651,21 +637,28 @@ function RigFrame({ planar, datumFrame }: { planar: PlanarState; datumFrame: num
   );
 }
 
-/** Model: polynomial or pinhole, and for a pinhole fit of one or two views whether k2 is pinned. */
+/**
+ * Model: polynomial or pinhole, and for a pinhole fit of few views whether k2 is held. A stepped
+ * board on a multi-camera rig offers the pinhole only; a stored polynomial there shows no choice
+ * and says why, and Calibrate waits for the pinhole to be chosen.
+ */
 function ModelSection({ planar }: { planar: PlanarState }) {
   const { core } = planar;
   const modelType = loaded(planar.modelType, "methods.planar.model_type");
+  const pinholeOnly = planar.multiCamera && planar.isStepped;
+  const offered: readonly PlanarModelType[] = pinholeOnly ? ["pinhole"] : PLANAR_MODEL_TYPES;
   return (
     <div className="border-t pt-4 space-y-3">
       <h3 className="text-sm font-semibold">Model</h3>
       <div className="max-w-md">
         <Label htmlFor="planar-model-type" className="text-sm font-medium">Camera model</Label>
-        <Select value={modelType} onValueChange={(v) => planar.setModelType(v as PlanarModelType)}>
-          <SelectTrigger id="planar-model-type"><SelectValue /></SelectTrigger>
+        <Select value={offered.includes(modelType) ? modelType : ""} onValueChange={(v) => planar.setModelType(v as PlanarModelType)}>
+          <SelectTrigger id="planar-model-type"><SelectValue placeholder="Choose the camera model" /></SelectTrigger>
           <SelectContent>
-            {PLANAR_MODEL_TYPES.map((t) => <SelectItem key={t} value={t}>{MODEL_TYPE_LABEL[t]}</SelectItem>)}
+            {offered.map((t) => <SelectItem key={t} value={t}>{MODEL_TYPE_LABEL[t]}</SelectItem>)}
           </SelectContent>
         </Select>
+        {pinholeOnly && <p className="text-xs text-muted-foreground mt-1">{STEPPED_JOINT_PINHOLE_ONLY}</p>}
       </div>
       {planar.showFixK2 && (
         <div className="flex items-center gap-2">

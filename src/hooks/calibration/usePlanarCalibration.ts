@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { backendError, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend } from '@/lib/calibrationBoard';
+import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
 import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } from './shared';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
@@ -29,10 +30,10 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
  * The Planar tab: one camera's model from views of a board, or a multi-camera rig's joint model,
  * on the shared core (mono).
  *
- * The board decides the route. A dot or ChArUco board uses the flat routes for a single
- * camera, and the joint routes for a multi-camera rig (`core.multiCamera`: the core then holds
- * every rig camera). A stepped board uses the stepped routes, one camera at a time on any rig
- * (the joint solve takes no stepped board). Every view is detected and shown with its status;
+ * The rig and the board decide the route. A multi-camera rig uses the joint routes on any board
+ * (`core.multiCamera`: the core then holds every rig camera; on a stepped board each origin click
+ * names its level and the fit is the pinhole). A single camera uses the flat routes on a dot or
+ * ChArUco board and the stepped routes on a stepped board. Every view is detected and shown with its status;
  * camera 1's datum view may be clicked to set the frame. Single camera: the views that need
  * clicks are clicked or skipped. Multi-camera: an image the board does not label is tied to a
  * labelled one, placed by its board index, or skipped (`ties`).
@@ -84,10 +85,14 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   } = core;
   const backend = board ? boardBackend(board) : null;
   const isStepped = backend === 'stepped';
+  /** Whether the single-camera stepped routes serve the tab: a stepped board on one camera. */
+  const steppedRoutes = isStepped && !multiCamera;
+  /** Why Calibrate cannot run on this model choice, null when it can: a stepped rig's joint solve is pinhole only. */
+  const modelRefused = multiCamera && isStepped && modelType === 'polynomial' ? STEPPED_JOINT_PINHOLE_ONLY : null;
   const dtValue = numOrNull(core.dt);
 
   const stepped = useSteppedPlanar({
-    enabled: isStepped, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
+    enabled: steppedRoutes, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
     beginGenerate, isGenerateCurrent, setGeneratedModel,
   });
@@ -95,10 +100,11 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
 
   // The clicks, skips, typed origin, Calibrate gate and fix_k2 box, shared with the Stereo tab.
   const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: modelType === 'pinhole' });
-  const { generateBlocked, generateOrigin, selectionKey } = boardClicks;
+  const { generateOrigin, selectionKey } = boardClicks;
+  const generateBlocked = modelRefused ?? boardClicks.generateBlocked;
   const ties = useJointTies({ core, snap: boardClicks.snap, stepped: isStepped, selectionKey });
 
-  const overlay: Record<number, FrameDetection> = isStepped
+  const overlay: Record<number, FrameDetection> = steppedRoutes
     ? stepped.overlay
     : (camera != null ? core.detections[camera] ?? {} : {});
 
@@ -121,7 +127,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       });
       return;
     }
-    if (isStepped) {
+    if (steppedRoutes) {
       setGenerateState({ status: 'running' });
       await steppedGenerate(generateOrigin);
       setGenerateState(null);
@@ -150,32 +156,32 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
   }, [camera, generateBlocked, multiCamera, flushSettings, jointGenerate, loadModel, restoreDetections,
-      generateOrigin, isStepped, steppedGenerate, method, beginGenerate, isGenerateCurrent,
+      generateOrigin, steppedRoutes, steppedGenerate, method, beginGenerate, isGenerateCurrent,
       setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
       calibrationFailure]);
 
   /** Detect every view again, with the route the board uses. */
   const detect = useCallback(async () => {
-    if (isStepped) await steppedDetect();
+    if (steppedRoutes) await steppedDetect();
     else await detectAllViews();
-  }, [isStepped, steppedDetect, detectAllViews]);
+  }, [steppedRoutes, steppedDetect, detectAllViews]);
 
   return {
-    core, backend, isStepped, multiCamera,
-    modelType, setModelType, minCorners, setMinCorners,
-    ...boardClicks, overlay, ties,
-    detect, detecting: isStepped ? stepped.detecting : core.detecting,
-    detectError: isStepped ? stepped.error : core.detectError,
-    clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: isStepped ? stepped.redetect : core.redetect,
+    core, backend, isStepped, steppedRoutes, multiCamera,
+    modelType, setModelType, minCorners, setMinCorners, modelRefused,
+    ...boardClicks, generateBlocked, overlay, ties,
+    detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
+    detectError: steppedRoutes ? stepped.error : core.detectError,
+    clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
+    redetect: steppedRoutes ? stepped.redetect : core.redetect,
     loadPose: stepped.loadPose,
     generate,
     // A multi-camera solve's progress, completion and failure are its job's (`jointJob`).
     jointJob: jointSolve.jobStatus,
     generating: multiCamera ? jointSolve.generating
-      : isStepped ? stepped.generating : generateState?.status === 'running',
-    generateError: isStepped ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
-    generated: !isStepped && generateState?.status === 'completed',
+      : steppedRoutes ? stepped.generating : generateState?.status === 'running',
+    generateError: steppedRoutes ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
+    generated: !steppedRoutes && generateState?.status === 'completed',
   };
 }
 

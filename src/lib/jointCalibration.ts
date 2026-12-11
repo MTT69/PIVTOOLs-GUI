@@ -1,8 +1,9 @@
 /**
  * The multi-camera (joint) solve's routes as the Planar tab reads them. Pure module.
  *
- * A rig of two or more cameras on a dot or ChArUco board is solved jointly: every camera is tied
- * to one shared board through a global dot (or corner) index. Each (camera, image) is labelled
+ * A rig of two or more cameras on a dot, ChArUco or stepped board is solved jointly: every camera
+ * is tied to one shared board through a global dot (or corner) index (on a stepped board, each
+ * dot's index within its own level's lattice). Each (camera, image) is labelled
  * one of five ways: by the board's own fiducials or corner ids, by three clicks on camera 1's
  * datum image (which then set the world frame), by a pairing with an image already labelled
  * (the same three dots clicked in both: a tie), by three clicks and the typed board index of the
@@ -16,19 +17,26 @@
 
 import type { FrameDetection } from '@/hooks/calibration/shared';
 import { backendError } from '@/lib/api';
-import { type BoardBlock, boardBackend } from '@/lib/calibrationBoard';
+import type { BoardBlock } from '@/lib/calibrationBoard';
 import { type ClickRecord, type Pixel, type ViewStatus, readClicksIgnored, readPixelOrNull, readViewStatus } from '@/lib/calibrationClicks';
 
 /** The fewest cameras a joint solve ties together. */
 export const JOINT_MIN_CAMERAS = 2;
 
 /**
- * Whether the Planar tab solves the rig jointly: two or more cameras on a dot or ChArUco board.
- * A stepped board is calibrated one camera at a time on any rig.
+ * Whether the Planar tab solves the rig jointly: two or more cameras on any board (dot, ChArUco
+ * or stepped). A single camera is calibrated on its own.
  */
 export function isJointRig(board: BoardBlock | null, cameraCount: number): boolean {
-  return board != null && boardBackend(board) !== 'stepped' && cameraCount >= JOINT_MIN_CAMERAS;
+  return board != null && cameraCount >= JOINT_MIN_CAMERAS;
 }
+
+/**
+ * Why the multi-camera solve on a stepped board takes only the pinhole model (the backend refuses
+ * the polynomial there by the same reason).
+ */
+export const STEPPED_JOINT_PINHOLE_ONLY = 'A stepped board on two or more cameras is calibrated with the pinhole model '
+  + 'only: the multi-camera polynomial maps one plane per camera, and a stepped board\'s dots lie on two levels.';
 
 /** How an image of the rig got its global labels. */
 export type LabelledBy = 'fiducials' | 'datum_clicks' | 'pairing' | 'placed' | 'skipped' | 'unlabelled';
@@ -206,6 +214,18 @@ export function readJointWrite(data: unknown, route: string): void {
   throw new Error(`${route}'s success is ${JSON.stringify(success)}, not true or false`);
 }
 
+/** How an image is labelled when it enters the solve: every way but skipped or not labelled. */
+const LABELS_THE_IMAGE: readonly LabelledBy[] = ['fiducials', 'datum_clicks', 'pairing', 'placed'];
+
+/** Per camera, the images of a resolve that enter the solve labelled (the few-view k2 rule's count). */
+export function labelledImageCounts(images: readonly JointImage[]): Record<number, number> {
+  const out: Record<number, number> = {};
+  for (const im of images) {
+    if (LABELS_THE_IMAGE.includes(im.labelledBy)) out[im.camera] = (out[im.camera] ?? 0) + 1;
+  }
+  return out;
+}
+
 /**
  * One camera's images as the viewer's overlay, by 1-based frame: the detected points, and once an
  * image is labelled its global indices, from which the viewer draws the global grid's mesh.
@@ -365,8 +385,8 @@ export interface JointModel {
   /** Every image of the solve with how it was labelled and its reprojection RMS. */
   images: JointModelImage[];
   /**
-   * Pinhole: the cameras whose radial k2 the solve held fixed (`fit.fix_k2`, a camera with few
-   * labelled images) instead of fitting it. Absent from a reply that does not state it.
+   * Pinhole only (required there): the cameras whose radial k2 the solve held fixed
+   * (`fit.fix_k2`, a camera with few labelled images) instead of fitting it. Absent for polynomial.
    */
   k2_fixed_cameras?: number[];
 }
@@ -497,20 +517,20 @@ function readSkipped(v: unknown): ImageRef[] {
 
 /**
  * A joint/model reply. Every reply carries the stored joint inputs (datum clicks, typed origin,
- * pairings, skips; they may be stored with no model saved yet); a reply with a model carries its
- * geometry and its per-image rows. Any of them missing throws naming the field. A reply without
- * `placements` answers none stored.
+ * pairings, placements, skips; they may be stored with no model saved yet); a reply with a model
+ * carries its geometry and its per-image rows, and a pinhole model the cameras whose k2 it held
+ * fixed. Any of them missing throws naming the field.
  */
 export function readJointModel(data: unknown): JointModelAnswer {
   if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
-  for (const key of ['datum_clicks', 'origin_mm', 'pairings', 'skipped']) {
+  for (const key of ['datum_clicks', 'origin_mm', 'pairings', 'placements', 'skipped']) {
     if (!(key in data)) throw new Error(`${MODEL}: the reply carries no ${key}`);
   }
   const inputs: JointInputs = {
     datumClicks: readDatumClicks(data.datum_clicks),
     originMm: readPixelOrNull(data.origin_mm, `${MODEL}: origin_mm`),
     pairings: readPairings(data.pairings),
-    placements: 'placements' in data ? readPlacements(data.placements) : [],
+    placements: readPlacements(data.placements),
     skipped: readSkipped(data.skipped),
   };
   if (typeof data.error === 'string') return { model: null, refused: data.error, inputs };
@@ -520,7 +540,8 @@ export function readJointModel(data: unknown): JointModelAnswer {
     throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
   }
   if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
-  if ('k2_fixed_cameras' in data) {
+  if (data.model_type === 'pinhole') {
+    if (!('k2_fixed_cameras' in data)) throw new Error(`${MODEL}: the pinhole model carries no k2_fixed_cameras`);
     const k2 = data.k2_fixed_cameras;
     if (!Array.isArray(k2)) throw new Error(`${MODEL}: k2_fixed_cameras is ${JSON.stringify(k2)}, not a list of cameras`);
     k2.forEach((c, i) => wholeNumber(c, `${MODEL}: k2_fixed_cameras[${i}]`));

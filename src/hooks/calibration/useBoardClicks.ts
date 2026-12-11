@@ -3,7 +3,7 @@ import { backendError, errorMessage, postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { clicksLabelViews } from '@/lib/calibrationBoard';
-import { datumClicksMismatch, readJointWrite } from '@/lib/jointCalibration';
+import { datumClicksMismatch, labelledImageCounts, readJointWrite } from '@/lib/jointCalibration';
 import {
   type ClickRecord, type ClickRequest, type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer,
   type ViewClickEntry, type ViewSave, type ViewState, clicksBody, readClicksIgnored, requireViewAnswers,
@@ -33,7 +33,11 @@ export interface SteppedClickRoutes {
 
 export interface BoardClicksOptions {
   core: CalibrationCore;
-  /** Whether the board is stepped: the stepped routes then serve the views and the clicks. */
+  /**
+   * Whether the board is stepped: each origin click then names its level, and the stepped routes
+   * serve the views and the clicks of a single camera or a stereo pair (a multi-camera rig's are
+   * the joint routes, any board).
+   */
   isStepped: boolean;
   stepped: SteppedClickRoutes;
   /** Whether the tab's fit is a pinhole fit, the only one `fit.fix_k2` acts on. */
@@ -63,8 +67,9 @@ function readSavedStamp(value: unknown): string | null {
  * asks for a detection (`core.redetect`). A stereo pair's two views at a view tied by clicks are
  * clicked side by side and saved together (`sameDots`).
  *
- * On a multi-camera rig (`core.multiCamera`) only camera 1's datum view takes clicks here, saved
- * through `joint/datum/save`; the other images are tied by pairings. A skip is saved through
+ * On a multi-camera rig (`core.multiCamera`, any board) only camera 1's datum view takes clicks
+ * here, saved through `joint/datum/save` and snapped through the flat routes (on a stepped board
+ * the origin names its level); the other images are tied by pairings. A skip is saved through
  * `joint/skip` and any image but the datum may be skipped, as the rig's resolve shows; the typed
  * origin is saved on its own (`saveOrigin`), since the joint generate reads it from the stored
  * inputs.
@@ -79,6 +84,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   } = core;
   /** The camera whose datum view sets the world frame. */
   const frameCamera = cameras[0] ?? null;
+  /** Whether the stepped routes serve the views and clicks: a stepped board, not on a multi-camera rig. */
+  const steppedRoutes = isStepped && !multiCamera;
 
   // ---------- Flat routes: datum snap and click save ----------
   // The datum detection the backend caches for snapping, per camera, by everything it depends on.
@@ -185,14 +192,14 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
 
   /** Save views' clicks with the route the board uses (single camera and stereo), keeping each view's answer. */
   const saveViews = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
-    const answers = await (isStepped ? steppedSave : flatSave)(entries);
+    const answers = await (steppedRoutes ? steppedSave : flatSave)(entries);
     setAnswers((prev) => {
       const next = { ...prev };
       entries.forEach((e, i) => { next[viewKey(e.camera, e.frame)] = { answer: answers[i], removal: e.request === null }; });
       return next;
     });
     return answers;
-  }, [isStepped, steppedSave, flatSave]);
+  }, [steppedRoutes, steppedSave, flatSave]);
 
   const save = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<ViewClickAnswer | null> => {
     if (multiCamera) return jointDatumSave(target, request);
@@ -201,11 +208,11 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   }, [multiCamera, jointDatumSave, saveViews]);
 
   /** Snap a click to its labelled dot with the route the board uses (`useClickPicks.snap`). */
-  const snap = isStepped ? stepped.snap : flatSnap;
+  const snap = steppedRoutes ? stepped.snap : flatSnap;
   const clicks = useViewClicks({ stepped: isStepped, snap, save });
 
-  const views: ViewState[] = isStepped ? stepped.views : core.views;
-  const storedClicks = isStepped ? stepped.storedClicks : core.storedClicks;
+  const views: ViewState[] = steppedRoutes ? stepped.views : core.views;
+  const storedClicks = steppedRoutes ? stepped.storedClicks : core.storedClicks;
 
   // Another set of views (another camera, pair, source or view count) starts with no skips and
   // no answers; a status change within the set (a view clicked) keeps the others'.
@@ -528,14 +535,24 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   // ---------- fix_k2 ----------
   /**
    * The fix_k2 box shows where it acts: a pinhole fit in which some camera fits fewer views than
-   * the backend's few-view limit. The counts are the views a generate from the stored detections
-   * fits; none is shown until a detection reports them, or while the defaults have not loaded.
+   * the backend's few-view limit. Single camera and stereo: the counts are the views a generate
+   * from the stored detections fits. Multi-camera: only a stepped board's solve holds k2 (a flat
+   * board's needs at least the limit's images per camera), for a camera with at least one and
+   * fewer than the limit's labelled images in the rig's resolve. None is shown until a detection
+   * reports the counts, or while the defaults have not loaded.
    */
-  const fitViewCounts = isStepped ? stepped.fitViewCounts : core.fitViewCounts;
+  const fitViewCounts = steppedRoutes ? stepped.fitViewCounts : core.fitViewCounts;
   const fewViewLimit = defaults?.few_view_limit ?? null;
-  // The counts are dropped with the cameras they belong to (a camera or pair change clears them).
-  const showFixK2 = pinholeFit && fewViewLimit != null && fitViewCounts != null
-    && cameras.some((c) => c in fitViewCounts && fitViewCounts[c] < fewViewLimit);
+  const showFixK2 = useMemo((): boolean => {
+    if (!pinholeFit || fewViewLimit == null) return false;
+    if (multiCamera) {
+      if (!isStepped || jointResolve == null) return false;
+      const counts = labelledImageCounts(jointResolve.images);
+      return cameras.some((c) => (counts[c] ?? 0) >= 1 && (counts[c] ?? 0) < fewViewLimit);
+    }
+    // The counts are dropped with the cameras they belong to (a camera or pair change clears them).
+    return fitViewCounts != null && cameras.some((c) => c in fitViewCounts && fitViewCounts[c] < fewViewLimit);
+  }, [pinholeFit, fewViewLimit, multiCamera, isStepped, jointResolve, cameras, fitViewCounts]);
 
   return {
     selectionKey, frameCamera,
