@@ -3,6 +3,7 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { readFiguresUnwritten } from "@/lib/figuresUnwritten";
+import { readJointCameraRms } from "@/lib/jointCalibration";
 import type { JointJobStatus } from "@/hooks/calibration/useJointSolve";
 import { ExcludedViewsLine } from "./ExcludedViewsLine";
 import { FiguresUnwrittenLines } from "./FiguresUnwrittenLines";
@@ -78,9 +79,8 @@ export const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = 
   // shown: its strict 1e-4 px stopping tolerance reads "did not converge" on excellent sub-pixel fits.
   // The poll refused a completed status without its units (`readCompleted`), so they are stated.
   const unit = jobStatus.rms_units;
-  const perCam = (jobStatus.cameras ?? [])
-    .map((c) => jobStatus.per_camera_rms?.[String(c)])
-    .filter((v): v is number => typeof v === "number");
+  // The poll checked every camera's RMS when the job completed, so this read does not throw.
+  const perCam = readJointCameraRms(jobStatus.cameras, jobStatus.per_camera_rms, "joint/generate/status");
   const overall = jobStatus.rms_px;
   return (
     <div className="p-3 border rounded bg-green-50 text-green-700 text-sm">
@@ -89,11 +89,9 @@ export const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = 
       {typeof overall === "number" && Number.isFinite(overall) && (
         <span className="ml-2">— reprojection RMS {overall.toFixed(2)} {unit}</span>
       )}
-      {perCam.length > 0 && (
-        <span className="ml-1 text-green-600">
-          (per camera: {perCam.map((v) => v.toFixed(2)).join(" / ")} {unit})
-        </span>
-      )}
+      <span className="ml-1 text-green-600">
+        (per camera: {perCam.map(({ camera, rms }) => `camera ${camera} ${rms.toFixed(2)}`).join(", ")} {unit})
+      </span>
       <ExcludedViewsLine views={jobStatus.excluded_views} />
       {jobStatus.persist_skipped && (
         <div className="mt-1 text-sm text-amber-700">

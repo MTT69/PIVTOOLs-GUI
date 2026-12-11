@@ -34,7 +34,8 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
  * (`core.multiCamera`: the core then holds every rig camera; on a stepped board each origin click
  * names its level and the fit is the pinhole). A single camera uses the flat routes on a dot or
  * ChArUco board and the stepped routes on a stepped board. Every view is detected and shown with its status;
- * camera 1's datum view may be clicked to set the frame. Single camera: the views that need
+ * the frame camera's datum view (the single camera, or the rig's lowest-numbered camera) may be
+ * clicked to set the frame. Single camera: the views that need
  * clicks are clicked or skipped. Multi-camera: an image the board does not label is tied to a
  * labelled one, placed by its board index, or skipped (`ties`).
  */
@@ -171,7 +172,8 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
     detectError: steppedRoutes ? stepped.error : core.detectError,
     clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: steppedRoutes ? stepped.redetect : core.redetect,
+    // A stepped sequence detected with another datum view is a reason to detect again, too.
+    redetect: steppedRoutes ? (stepped.redetect ?? stepped.datumMoved) : core.redetect,
     loadPose: stepped.loadPose,
     generate,
     // A multi-camera solve's progress, completion and failure are its job's (`jointJob`).

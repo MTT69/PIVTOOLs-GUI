@@ -4,8 +4,8 @@
  * A rig of two or more cameras on a dot, ChArUco or stepped board is solved jointly: every camera
  * is tied to one shared board through a global dot (or corner) index (on a stepped board, each
  * dot's index within its own level's lattice). Each (camera, image) is labelled
- * one of five ways: by the board's own fiducials or corner ids, by three clicks on camera 1's
- * datum image (which then set the world frame), by a pairing with an image already labelled
+ * one of five ways: by the board's own fiducials or corner ids, by three clicks on the datum
+ * image of the rig's lowest-numbered camera (which then set the world frame), by a pairing with an image already labelled
  * (the same three dots clicked in both: a tie), by three clicks and the typed board index of the
  * clicked origin dot (a placement), or not at all (skipped, or still waiting). The user picks
  * which image to tie or place, in any order, and the partner of each tie from the images the
@@ -515,7 +515,7 @@ export interface JointPlacement {
 
 /** The joint inputs as stored, read from every joint/model reply, model or none. */
 export interface JointInputs {
-  /** Camera 1's datum clicks, null when none are stored. */
+  /** The datum clicks (made on the rig's lowest-numbered camera), null when none are stored. */
   datumClicks: JointDatumClicks | null;
   /** The typed world X, Y (mm) of the origin of a datum without clicks, null when none is stored. */
   originMm: Pixel | null;
@@ -805,4 +805,28 @@ export function datumClicksMismatch(
   }
   if (datum.frame === datumFrame) return null;
   return `The datum clicks were made on image ${datum.frame}, the Datum view is now ${datumFrame}: clear them or click again.`;
+}
+
+/** One camera's reprojection RMS of a completed joint solve, in the job's `rms_units`. */
+export interface JointCameraRms {
+  camera: number;
+  rms: number;
+}
+
+/**
+ * A completed joint solve's per-camera RMS (`cameras`, `per_camera_rms` of the job status), in
+ * the order of `cameras`. Every camera solved has a finite RMS (the backend writes a non-finite
+ * one as null); a camera without one, a null, or a malformed field throws naming it, so no
+ * camera's line is left out of the result.
+ */
+export function readJointCameraRms(cameras: unknown, perCameraRms: unknown, where: string): JointCameraRms[] {
+  const cams = wholeNumbers(cameras, `${where}: cameras`);
+  if (cams.length === 0) throw new Error(`${where}: cameras is [], not the cameras solved`);
+  if (!isRecord(perCameraRms)) {
+    throw new Error(`${where}: per_camera_rms is ${JSON.stringify(perCameraRms)}, not a table by camera`);
+  }
+  return cams.map((camera) => {
+    if (!(String(camera) in perCameraRms)) throw new Error(`${where}: per_camera_rms has no entry for camera ${camera}`);
+    return { camera, rms: finite(perCameraRms[String(camera)], `${where}: per_camera_rms.${camera}`) };
+  });
 }

@@ -29,6 +29,11 @@ export interface SteppedClickRoutes {
   snap: (target: ClickTarget, px: number, py: number) => Promise<SnapAnswer | null>;
   /** Save the clicks of one view, or of both cameras' views at one view of a stereo pair, in one request. */
   saveClicks: (entries: readonly ViewClickEntry[]) => Promise<ViewClickAnswer[]>;
+  /**
+   * Why the shown sequence cannot take datum clicks or a fit: it was detected with another datum
+   * view than the form's (its snaps and fit use its own); null when they agree or none is shown.
+   */
+  datumMoved: string | null;
 }
 
 export interface BoardClicksOptions {
@@ -67,7 +72,8 @@ function readSavedStamp(value: unknown): string | null {
  * asks for a detection (`core.redetect`). A stereo pair's two views at a view tied by clicks are
  * clicked side by side and saved together (`sameDots`).
  *
- * On a multi-camera rig (`core.multiCamera`, any board) only camera 1's datum view takes clicks
+ * On a multi-camera rig (`core.multiCamera`, any board) only the frame camera's (the rig's
+ * lowest-numbered camera's) datum view takes clicks
  * here, saved through `joint/datum/save` and snapped through the flat routes (on a stepped board
  * the origin names its level); the other images are tied by pairings. A skip is saved through
  * `joint/skip` and any image but the datum may be skipped, as the rig's resolve shows; the typed
@@ -86,6 +92,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const frameCamera = cameras[0] ?? null;
   /** Whether the stepped routes serve the views and clicks: a stepped board, not on a multi-camera rig. */
   const steppedRoutes = isStepped && !multiCamera;
+  /** Stepped routes: why the sequence's datum is not the Datum view (datum clicks and Calibrate wait for a Detect). */
+  const steppedDatumMoved = steppedRoutes ? stepped.datumMoved : null;
 
   // ---------- Flat routes: datum snap and click save ----------
   // The datum detection the backend caches for snapping, per camera, by everything it depends on.
@@ -365,10 +373,12 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
    */
   const canClick = useCallback((v: ViewState): boolean => {
     if (board == null || v.status === 'refused') return false;
+    // A stepped sequence detected with another datum view snaps the datum against that one.
+    if (steppedDatumMoved !== null && v.frame === datumFrame) return false;
     const frameView = v.camera === frameCamera && v.frame === datumFrame;
     if (multiCamera || !clicksLabelViews(board)) return frameView;
     return v.status === 'needs_clicks' || frameView || tiedByClicks(v.frame);
-  }, [board, frameCamera, datumFrame, multiCamera, tiedByClicks]);
+  }, [board, steppedDatumMoved, frameCamera, datumFrame, multiCamera, tiedByClicks]);
 
   /**
    * A view the user may skip. Single camera and stereo: one that needs clicks and holds none.
@@ -498,7 +508,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     if (!core.validation?.valid) return 'Validate the calibration images first';
     if (views.length === 0) return 'Detect the views first';
     if (multiCamera) {
-      // Only camera 1 must label the datum view; the solver checks that the rest of the rig connects.
+      // Only the frame camera must label the datum view; the solver checks that the rest of the rig connects.
       if (frameCamera == null) return 'No rig cameras are configured';
       if (datumMismatch) return datumMismatch;
       const state = datumState(frameCamera);
@@ -514,6 +524,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       if (!typedOrigin.ok) return typedOrigin.error;
       return originUnsaved ? 'Save the typed origin first' : null;
     }
+    // A stepped fit uses its sequence's datum, which is not the Datum view the form shows.
+    if (steppedDatumMoved !== null) return steppedDatumMoved;
     const pair = cameras.length > 1;
     const name = (camera: number) => (pair ? `Camera ${camera}'s datum view` : 'The datum view');
     for (const camera of cameras) {
@@ -534,8 +546,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       return `Click or skip ${named.join(', ')} first`;
     }
     return typedOrigin.ok ? null : typedOrigin.error;
-  }, [core.validation?.valid, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, cameras, datumState,
-      datumFrame, storedClicks, skipped, typedOrigin]);
+  }, [core.validation?.valid, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, steppedDatumMoved,
+      cameras, datumState, datumFrame, storedClicks, skipped, typedOrigin]);
 
   // ---------- fix_k2 ----------
   /**

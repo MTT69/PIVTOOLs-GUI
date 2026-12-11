@@ -192,6 +192,18 @@ const VIEW_COUNT_SOURCE_TEXT: Record<string, string | null> = {
 };
 
 /**
+ * Why cameras' auto-counted views cannot be paired by index, null when every count matches the
+ * first camera's. The backend's sentence for the same refusal (`_pair_frame_total`), word for
+ * word: the first camera against the first camera whose count differs.
+ */
+export function viewCountMismatch(cameras: readonly number[], counts: readonly number[]): string | null {
+  const i = counts.findIndex((n) => n !== counts[0]);
+  if (i < 0) return null;
+  return `Camera ${cameras[0]} has ${counts[0]} views, camera ${cameras[i]} has ${counts[i]} -- `
+    + 'calibration pairs views by index, so the counts must match';
+}
+
+/**
  * Helper text under a blank n_views field: "auto: N (from <source>)", or null when there is
  * nothing auto to report. A source this table does not know is shown verbatim, not hidden.
  */

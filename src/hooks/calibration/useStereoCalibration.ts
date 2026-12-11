@@ -226,7 +226,8 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     detectProgress: isStepped ? stepped.progress : null,
     detectError: isStepped ? stepped.error : core.detectError,
     clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: isStepped ? stepped.redetect : core.redetect,
+    // A stepped sequence detected with another datum view is a reason to detect again, too.
+    redetect: isStepped ? (stepped.redetect ?? stepped.datumMoved) : core.redetect,
     steppedOverlay: stepped.overlay,
     loadPose: stepped.loadPose,
     generate,

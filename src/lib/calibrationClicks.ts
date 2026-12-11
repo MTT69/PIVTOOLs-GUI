@@ -299,3 +299,58 @@ export function readFitViewCounts(value: unknown, cameras: readonly number[], wh
   }
   return out;
 }
+
+/** A reply's whole-number field at least `min`, or a throw naming it. */
+function readWhole(value: unknown, field: string, min: number, where: string): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= min) return value;
+  throw new Error(`${where}: ${field} is ${JSON.stringify(value)}, not a whole number from ${min}`);
+}
+
+/** A reply's reason text (`field`), which the GUI shows inside its own sentence; anything but non-empty text throws naming it. */
+export function readReasonText(value: unknown, field: string, where: string): string {
+  if (typeof value === 'string' && value !== '') return value;
+  throw new Error(`${where}: ${field} is ${JSON.stringify(value)}, not a reason`);
+}
+
+/** One pose of a stepped sequence (`_summarize_sequence`): its status row, and its dots on the near and far levels. */
+export interface PoseSummary {
+  view: ViewState;
+  nNear: number;
+  nFar: number;
+}
+
+/**
+ * One pose summary of a stepped detect or restore reply (`poses[camera][i]`), every field
+ * checked: a missing or malformed one throws naming it, the camera and the view.
+ */
+export function readPoseSummary(value: unknown, camera: number, where: string): PoseSummary {
+  const p = (value ?? {}) as Record<string, unknown>;
+  const frame = readWhole(p.frame_idx, 'a pose\'s frame_idx', 1, `${where}: camera ${camera}`);
+  const at = `${where}: camera ${camera}, view ${frame}`;
+  if (typeof p.reason !== 'string') throw new Error(`${at}: reason is ${JSON.stringify(p.reason)}, not text`);
+  return {
+    view: {
+      camera, frame,
+      status: readViewStatus(p.status, at),
+      reason: p.reason,
+      nPoints: readWhole(p.n_points, 'n_points', 0, at),
+    },
+    nNear: readWhole(p.n_near, 'n_near', 0, at),
+    nFar: readWhole(p.n_far, 'n_far', 0, at),
+  };
+}
+
+/** A stepped sequence's datum view (`datum_frame_idx`), the view its datum snaps and fits use. */
+export function readSequenceDatum(value: unknown, where: string): number {
+  return readWhole(value, 'datum_frame_idx', 1, where);
+}
+
+/**
+ * Why a stepped sequence cannot take datum clicks or a fit: it was detected with another datum
+ * view than the form's Datum view (snaps and fits use the sequence's). Null when they agree.
+ */
+export function steppedDatumMoved(sequenceDatum: number | null, datumFrame: number | null): string | null {
+  if (sequenceDatum == null || datumFrame == null || sequenceDatum === datumFrame) return null;
+  return `The detections were made with view ${sequenceDatum} as the datum view, but the Datum view is now view `
+    + `${datumFrame}. Detect again before clicking the datum view or calibrating.`;
+}

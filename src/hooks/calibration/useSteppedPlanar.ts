@@ -3,7 +3,8 @@ import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
-  clicksBody, readClicksIgnored, readFitViewCounts, readViewStatus, requireViewAnswers, viewAnswers,
+  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum,
+  requireViewAnswers, steppedDatumMoved, viewAnswers,
 } from '@/lib/calibrationClicks';
 import type { ClickTarget } from './useViewClicks';
 import type { FrameDetection, ModelData } from './shared';
@@ -19,14 +20,6 @@ const FIRST_POSE = 1;
 
 /** A stepped job's status reply: `complete_job`'s fields at top level once completed. */
 type JobReply = { status: 'starting' | 'running' | 'completed' | 'failed'; error?: string } & Record<string, unknown>;
-
-/** One pose of a detected or restored sequence, as `_summarize_sequence` answers it. */
-interface PoseSummary {
-  frame_idx: number;
-  status: unknown;
-  reason: string;
-  n_points: number;
-}
 
 /** A pose's overlay payload (`_detection_payload`): dots only when the pose is labelled. */
 interface PosePayload {
@@ -77,6 +70,8 @@ export function useSteppedPlanar({
 }: SteppedPlanarOptions) {
   const calibrationFailure = useCalibrationFailure();
   const [sequenceId, setSequenceId] = useState<string | null>(null);
+  // The datum view the shown sequence was detected with: its datum snaps and its fit use this one.
+  const [sequenceDatum, setSequenceDatum] = useState<number | null>(null);
   const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
   const [views, setViews] = useState<ViewState[]>([]);
   const [overlay, setOverlay] = useState<Record<number, FrameDetection>>({});
@@ -97,6 +92,7 @@ export function useSteppedPlanar({
   const clear = useCallback(() => {
     gen.current += 1;
     setSequenceId(null);
+    setSequenceDatum(null);
     setDetectionStamp(null);
     setViews([]);
     setOverlay({});
@@ -137,25 +133,20 @@ export function useSteppedPlanar({
    * not labelled).
    */
   const takeSequence = useCallback((data: Record<string, unknown>, cam: number, where: string): string | null => {
-    const poses = (data.poses as Record<string, PoseSummary[]> | undefined)?.[String(cam)];
+    const poses = (data.poses as Record<string, unknown> | undefined)?.[String(cam)];
     if (!Array.isArray(poses)) throw new Error(`${where}: the reply has no poses for camera ${cam}`);
-    const nextViews: ViewState[] = poses.map((p) => ({
-      camera: cam,
-      frame: p.frame_idx,
-      status: readViewStatus(p.status, `${where}: camera ${cam}, view ${p.frame_idx}`),
-      reason: p.reason,
-      nPoints: p.n_points,
-    }));
+    const nextViews: ViewState[] = poses.map((p) => readPoseSummary(p, cam, where).view);
     const counts = readFitViewCounts(data.n_fit_views, [cam], where);
     const stamp = data.detection_stamp;
     if (stamp !== null && typeof stamp !== 'string') {
       throw new Error(`${where}: detection_stamp is ${JSON.stringify(stamp)}, not a stamp or null`);
     }
     const datum = (data.datum_detection as Record<string, PosePayload> | undefined)?.[String(cam)];
-    const datumIdx = Number(data.datum_frame_idx);
+    const datumIdx = readSequenceDatum(data.datum_frame_idx, where);
     const datumDots = datum?.status === 'ok' && Array.isArray(datum.image_points) && datum.image_points.length > 0
       ? datum.image_points : null;
     setSequenceId(String(data.sequence_id));
+    setSequenceDatum(datumIdx);
     setDetectionStamp(stamp);
     setViews(nextViews);
     setFitViewCounts(counts);
@@ -176,6 +167,7 @@ export function useSteppedPlanar({
       if (gen.current !== mine) return;
       if (!data.exists) {
         setSequenceId(null);
+        setSequenceDatum(null);
         setDetectionStamp(null);
         setViews([]);
         setOverlay({});
@@ -227,14 +219,14 @@ export function useSteppedPlanar({
       if (typeof done.persisted !== 'boolean') {
         throw new Error(`the detect reply's persisted is ${JSON.stringify(done.persisted)}, not true or false`);
       }
+      const notSaved = done.persisted ? null : readReasonText(done.persist_skipped, 'persist_skipped', 'detect_sequence');
       const dotsProblem = takeSequence(done, camera, 'detect_sequence');
       setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
-      if (!done.persisted) {
+      if (notSaved !== null) {
         // The saved sequence is an older one: reading it back would show it as these detections
         // and clear this warning, so the fresh detections stay on screen with it.
-        setError([`Detected, but not saved for Generate: ${String(done.persist_skipped)}`, dotsProblem]
-          .filter(Boolean).join(' '));
+        setError([`Detected, but not saved for Generate: ${notSaved}`, dotsProblem].filter(Boolean).join(' '));
         return;
       }
       setError(dotsProblem);
@@ -272,14 +264,21 @@ export function useSteppedPlanar({
     }
   }, [camera, sequenceId, overlay, views]);
 
-  /** Snap a click on the datum pose to its dot; other poses keep the clicked pixel. */
+  /** Why the shown sequence's datum is not the form's Datum view (detect again), null when it is. */
+  const datumMoved = sequenceId == null ? null : steppedDatumMoved(sequenceDatum, datumFrame);
+
+  /**
+   * Snap a click on the datum pose to its dot; other poses keep the clicked pixel. The route snaps
+   * against the sequence's datum, so a sequence detected with another datum view is refused.
+   */
   const snap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
     if (target.frame !== datumFrame) return null;
     if (sequenceId == null) throw new Error('detect the board first');
+    if (datumMoved !== null) throw new Error(datumMoved);
     return post('/backend/calibration/stepped/snap_fiducial', {
       sequence_id: sequenceId, camera: target.camera, click_x: px, click_y: py,
     });
-  }, [datumFrame, sequenceId, post]);
+  }, [datumFrame, sequenceId, datumMoved, post]);
 
   /**
    * Save (or with null, remove) the clicks of poses of one camera; answers each pose's status, in
@@ -351,7 +350,7 @@ export function useSteppedPlanar({
 
   return {
     sequenceId, views, overlay, fitViewCounts, storedClicks, detecting, generating, error, redetect, clicksIgnored,
-    generateError,
+    generateError, datumMoved,
     detect, loadPose, snap, saveClicks, generate,
   };
 }

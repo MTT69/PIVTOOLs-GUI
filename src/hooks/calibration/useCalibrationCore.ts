@@ -24,7 +24,7 @@ import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwrit
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
-  readPixelOrNull, readViewStatus, readWorldFrame,
+  readPixelOrNull, readReasonText, readViewStatus, readWorldFrame,
 } from '@/lib/calibrationClicks';
 import {
   type JointInputs, type JointModel, type JointResolve, isJointRig, jointOverlay, readJointModel, readJointResolve,
@@ -55,6 +55,7 @@ import {
   loadedWhole,
   numOrNull,
   positiveIntOrNull,
+  viewCountMismatch,
 } from './shared';
 
 /** Debounce for persisting form edits (sidecar and config pointer). */
@@ -184,8 +185,9 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
  * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
  * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
- * `jointModel`), and its only stored click record is camera 1's datum clicks. Camera 1 is the
- * rig's first camera; the settings' `rig.camera` is kept as it is.
+ * `jointModel`), and its only stored click record is the frame camera's datum clicks. The frame
+ * camera is the rig's lowest-numbered camera (`cameras[0]`), not always camera 1; the settings'
+ * `rig.camera` is kept as it is.
  *
  * The form holds no defaults: every field is blank (null) until the source's settings file
  * loads (`formReady`), and the file holds every field (the backend's schema refuses one that
@@ -280,7 +282,7 @@ export function useCalibrationCore({
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   // The world X, Y (mm) typed for the origin of a datum without clicks (inputs.mat), or null.
   const [storedOriginMm, setStoredOriginMm] = useState<Pixel | null>(null);
-  // Multi-camera: the stored joint inputs (camera 1's datum clicks, the typed origin, pairings,
+  // Multi-camera: the stored joint inputs (the frame camera's datum clicks, the typed origin, pairings,
   // skips; null until read), and the saved joint model as the results card reads it (null without one).
   const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
@@ -538,16 +540,13 @@ export function useCalibrationCore({
       // pair count), never the smallest of them.
       const counts = results.map(r => r.found_count);
       const countMismatch = cams.length > 1 && effNViews == null && results.every(r => r.valid)
-        && counts.some(n => n !== counts[0]);
+        ? viewCountMismatch(cams, counts) : null;
       const ids = calibrationIdentities(results);
       const result: CalibrationValidation = {
-        valid: results.every(r => r.valid) && !countMismatch && ids.error === undefined,
+        valid: results.every(r => r.valid) && countMismatch === null && ids.error === undefined,
         cameras: byCam,
-        matching_count: countMismatch ? 0 : Math.min(...counts),
-        error: countMismatch
-          ? `${cams.map((c, i) => `Camera ${c} has ${counts[i]} views`).join(', ')} -- `
-            + 'calibration pairs views by index, so the counts must match'
-          : results.find(r => r.error)?.error ?? ids.error,
+        matching_count: countMismatch !== null ? 0 : Math.min(...counts),
+        error: countMismatch ?? results.find(r => r.error)?.error ?? ids.error,
         cameraIdentities: ids.identities,
       };
       setValidation(result);
@@ -892,7 +891,7 @@ export function useCalibrationCore({
       const data = await fetchJson(modelUrl);
       if (!modelSeq.isCurrent(token)) return null;
       if (multiCamera) {
-        // The joint inputs may hold camera 1's datum clicks and the typed origin with no model
+        // The joint inputs may hold the frame camera's datum clicks and the typed origin with no model
         // saved yet, so both come with every answer; a refused model is shown with its reason.
         const joint = readJointModel(data);
         clear();
@@ -1145,8 +1144,10 @@ export function useCalibrationCore({
         return;
       }
       clearDetections();
+      // The backend's reason is a clause ("saved detections were made with different settings").
       setDetectionsStale(data.exists && !data.fresh
-        ? `Saved detections were made with different settings (${data.stale_reason}). Detect again to refresh them.`
+        ? `The saved detections cannot be shown: ${readReasonText(data.stale_reason, 'stale_reason', 'restore_detections')}. `
+          + 'Detect again to refresh them.'
         : null);
       // Nothing to restore because the view count could not be resolved (e.g. unequal
       // per-camera counts): say why rather than show a silently blank overlay.

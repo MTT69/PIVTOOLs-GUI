@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
-import type { JointPoseDiversity } from '@/lib/jointCalibration';
+import { type JointPoseDiversity, readJointCameraRms } from '@/lib/jointCalibration';
 
 /** How often a running joint solve's status is read. */
 const POLL_MS = 700;
@@ -30,7 +30,8 @@ export interface JointJobStatus {
   // Completion fields (pinhole + polynomial)
   model_type?: 'pinhole' | 'polynomial';
   cameras?: number[];
-  per_camera_rms?: Record<string, number>;
+  /** Camera number (as a string) -> RMS in `rms_units`; checked on completion (`readCompleted`). */
+  per_camera_rms?: Record<string, number | null>;
   /** Required on completion (`readCompleted`). */
   rms_units?: (typeof RMS_UNITS)[number];
   rms_px?: number;
@@ -65,13 +66,15 @@ export interface JointJobStatus {
 const STATUS = 'joint/generate/status';
 
 /**
- * Check a completed status's fields the progress card states as facts: the RMS units, the figures
- * not written and whether the detections were saved. A missing or malformed one throws naming it.
+ * Check a completed status's fields the progress card states as facts: the RMS units, each
+ * camera's RMS, the figures not written and whether the detections were saved. A missing or
+ * malformed one throws naming it.
  */
 function readCompleted(status: JointJobStatus): void {
   if (!RMS_UNITS.includes(status.rms_units as (typeof RMS_UNITS)[number])) {
     throw new Error(`${STATUS}: rms_units is ${JSON.stringify(status.rms_units)}, not ${RMS_UNITS.join(' or ')}`);
   }
+  readJointCameraRms(status.cameras, status.per_camera_rms, STATUS);
   readFiguresUnwritten(status.figures_unwritten, STATUS);
   const skipped = status.persist_skipped;
   if (skipped !== null && typeof skipped !== 'string') {

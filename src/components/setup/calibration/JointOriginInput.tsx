@@ -24,9 +24,10 @@ export interface JointOriginInputProps {
 }
 
 /**
- * The world X, Y (mm) of a multi-camera rig's frame origin when camera 1's datum view holds no
- * clicks: stored with the joint inputs, which the joint solve reads. Both boxes blank store
- * none, (0, 0). Clicking camera 1's datum view sets the origin with its clicks instead, and this
+ * The world X, Y (mm) of a multi-camera rig's frame origin when the frame camera's (the rig's
+ * lowest-numbered camera's) datum view holds no clicks: stored with the joint inputs, which the
+ * joint solve reads. Both boxes blank store none, (0, 0). Clicking that datum view sets the
+ * origin with its clicks instead, and this
  * input is then not shown.
  */
 export const JointOriginInput: React.FC<JointOriginInputProps> = ({
