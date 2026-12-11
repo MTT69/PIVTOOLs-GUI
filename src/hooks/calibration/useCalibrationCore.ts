@@ -143,6 +143,16 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
   return { overlay, views, nFitViews };
 }
 
+/**
+ * The line a multi-camera resolve answers when its detections were not saved, null when they
+ * were: the single-camera Detect's "not saved" note, naming what reads the saved detections there.
+ */
+function jointNotSaved(resolve: JointResolve): string | null {
+  return resolve.persistSkipped === null
+    ? null
+    : `Detected, but not saved for ties, placements, skips or Calibrate: ${resolve.persistSkipped}`;
+}
+
 /** A reply's `detection_stamp`: the stamp of the stored detection set, or null when none is stored. */
 function readDetectionStamp(value: unknown, where: string): string | null {
   if (value === null || typeof value === 'string') return value;
@@ -270,6 +280,8 @@ export function useCalibrationCore({
   // skips; null until read), and the saved joint model as the results card reads it (null without one).
   const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
+  // Multi-camera: why the stored joint inputs file could not be read (the model still shows), or null.
+  const [jointInputsError, setJointInputsError] = useState<string | null>(null);
   // Multi-camera: the last resolve of the rig (every image, how it is labelled, its tie candidates); null until one is read.
   const [jointResolve, setJointResolve] = useState<JointResolve | null>(null);
   const [modelLoading, setModelLoading] = useState(false);
@@ -839,6 +851,7 @@ export function useCalibrationCore({
       setStoredOriginMm(null);
       setJointInputs(null);
       setJointModel(null);
+      setJointInputsError(null);
     };
     if (modelUrl == null) {
       clear();
@@ -856,6 +869,9 @@ export function useCalibrationCore({
         clear();
         setJointInputs(joint.inputs);
         setStoredOriginMm(joint.inputs.originMm);
+        setJointInputsError(joint.inputsError
+          ? `The saved multi-camera inputs (inputs.mat in the joint model folder: datum clicks, ties, placements, skips) cannot be read: ${joint.inputsError}`
+          : null);
         if (joint.refused) {
           setModelLoadError(`The saved joint model cannot be used: ${joint.refused}`);
           return null;
@@ -900,6 +916,7 @@ export function useCalibrationCore({
       setModelData(null);
       setLoadedWorldFrame(null);
       setJointModel(null);
+      setJointInputsError(null);
       setModelLoadError(`Failed to load model: ${calibrationFailure(idx, e)}`);
       return null;
     } finally {
@@ -1071,6 +1088,8 @@ export function useCalibrationCore({
         setDetectionsStale(null);
         if (answer.kind === 'resolved') {
           takeJointResolve(answer.resolve);
+          const notSaved = jointNotSaved(answer.resolve);
+          if (notSaved) setDetectError(notSaved);
           return;
         }
         clearDetections();
@@ -1148,7 +1167,7 @@ export function useCalibrationCore({
         takeJointResolve(answer.resolve);
         setClicksIgnored(answer.resolve.clicksIgnored);
         setDetectionsStale(null);
-        setDetectError(null);
+        setDetectError(jointNotSaved(answer.resolve));
       } catch (e) {
         if (!detectionsSeq.isCurrent(token)) return;
         setDetectError(`Detection failed: ${calibrationFailure(sourcePathIdx, e)}`);
@@ -1415,7 +1434,7 @@ export function useCalibrationCore({
     // status
     configLoaded, sourceEpoch,
     // Every load that failed, each its own sentence: one never hides another.
-    loadError: [sourcesError, settingsError, modelLoadError].filter(Boolean).join(' ') || null,
+    loadError: [sourcesError, settingsError, modelLoadError, jointInputsError].filter(Boolean).join(' ') || null,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,

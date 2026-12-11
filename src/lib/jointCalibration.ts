@@ -85,6 +85,11 @@ export interface JointResolve {
   errors: string[];
   /** Why a Detect did not use the stored joint inputs, null when it did (`readClicksIgnored`). */
   clicksIgnored: string | null;
+  /**
+   * Why the detections were not saved (a read-only source), null when they were. Ties,
+   * placements, skips and Calibrate read the saved detections, so each is refused until they are.
+   */
+  persistSkipped: string | null;
 }
 
 /** What a resolve_grid call answered. */
@@ -175,8 +180,9 @@ function readJointImage(v: unknown, i: number): JointImage {
 /**
  * A resolve_grid reply. A cached-only read that found nothing detected answers `not_detected`;
  * any other `success: false` names its error. A success carries every image (each with whether
- * it waits for a tie and its candidate partners) and the errors list; a reply missing one of
- * them throws naming the field.
+ * it waits for a tie and its candidate partners), the errors list and why the detections were
+ * not saved (`persist_skipped`, null when they were); a reply missing one of them throws naming
+ * the field.
  */
 export function readJointResolve(data: unknown): JointResolveAnswer {
   if (!isRecord(data)) throw new Error(`${RESOLVE} answered ${JSON.stringify(data)}, not a reply`);
@@ -192,12 +198,14 @@ export function readJointResolve(data: unknown): JointResolveAnswer {
   if (!Array.isArray(data.errors) || !data.errors.every((e) => typeof e === 'string')) {
     throw new Error(`${RESOLVE}: errors is ${JSON.stringify(data.errors)}, not a list of sentences`);
   }
+  if (!('persist_skipped' in data)) throw new Error(`${RESOLVE}: the reply carries no persist_skipped`);
   return {
     kind: 'resolved',
     resolve: {
       images: data.images.map(readJointImage),
       errors: data.errors,
       clicksIgnored: readClicksIgnored(data.clicks_ignored, RESOLVE),
+      persistSkipped: textOrNull(data.persist_skipped, `${RESOLVE}: persist_skipped`),
     },
   };
 }
@@ -260,6 +268,11 @@ export function labelledByText(labelled: LabelledBy, partner: ImageRef | null, p
 
 const MODEL = 'joint/model';
 
+/** A pinhole camera's distortion holds at least k1, k2, p1, p2. */
+const DIST_MIN_TERMS = 4;
+/** The cubic image-to-world polynomial has ten terms per axis. */
+const POLY_TERMS = 10;
+
 /** One image of the saved joint solve, as the results table shows it. */
 export interface JointModelImage {
   camera: number;
@@ -319,6 +332,7 @@ export interface JointPoseDiversity {
   standoff_range_fraction: Record<string, number | null>;
   /** [camera, view] pairs whose rms exceeds 2x their camera's median. */
   flagged_views: [number, number][];
+  /** Each view's RMS in px, keyed "camera-view"; null where it is not finite. */
   view_rms_px: Record<string, number | null>;
   board_planarity_rms_mm: number | null;
   /** The CLI's plain-text report, verbatim. */
@@ -327,7 +341,6 @@ export interface JointPoseDiversity {
 
 /** Per-camera polynomial parameters for the joint results panel (the actual fitted cubic). */
 export interface JointPolynomialParams {
-  model_type: 'polynomial';
   /** 10-term cubic coefficients, basis [1, s, s², s³, t, t², t³, s·t, s²·t, s·t²]. */
   coeffs_x: number[];
   coeffs_y: number[];
@@ -348,7 +361,7 @@ export interface JointCameraParams {
   fy: number;
   cx: number;
   cy: number;
-  /** [k1, k2, p1, p2, k3] */
+  /** [k1, k2, p1, p2] and k3 when the record holds it. */
   dist: number[];
   image_size: [number, number];
   rms_px: number;
@@ -358,38 +371,45 @@ export interface JointCameraParams {
   rotation_deg: [number, number, number];
 }
 
-/** A saved joint model that exists, as the results card shows it. */
-export interface JointModel {
-  model_type?: 'pinhole' | 'polynomial';
-  board?: string;
-  cameras?: number[];
-  // Pinhole
-  per_camera_rms?: Record<string, number>;
-  rms_px?: number;
-  spacing_mm?: number;
-  board_release?: string;
-  converged?: boolean;
-  cross_camera_board_agreement_mm?: number;
-  n_board_dots?: number;
-  image_sizes?: Record<string, [number, number]>;
-  /** Pinhole: full per-camera intrinsics + extrinsics. Polynomial: fitted cubic + per-axis mm RMS. */
-  per_camera?: Record<string, JointCameraParams | JointPolynomialParams>;
-  /** Pinhole only: pairwise camera-centre distances, keyed "a-b". */
-  baselines_mm?: Record<string, number>;
-  /** Pinhole only. null = record predates the diagnostic; absent for polynomial. */
-  pose_diversity?: JointPoseDiversity | null;
+/** What every saved joint model carries. */
+interface JointModelBase {
+  /** The board the model was solved on (the settings' board backend). */
+  board: string;
+  /** The cameras of the model, each with its own entry in `per_camera`. */
+  cameras: number[];
   /** [camera, 1-based frame] views outside the solve (no detection, or not labelled). */
-  excluded_views?: [number, number][];
-  /** Polynomial only: configured cameras with no saved per-camera record (model is partial). */
-  missing_cameras?: number[];
-  /** Every image of the solve with how it was labelled and its reprojection RMS. */
+  excluded_views: ImageRef[];
+  /** Every image of the solve with how it was labelled and its residual. */
   images: JointModelImage[];
-  /**
-   * Pinhole only (required there): the cameras whose radial k2 the solve held fixed
-   * (`fit.fix_k2`, a camera with few labelled images) instead of fitting it. Absent for polynomial.
-   */
-  k2_fixed_cameras?: number[];
 }
+
+/** A saved pinhole joint model: one released board solved across every camera. */
+export interface JointPinholeModel extends JointModelBase {
+  model_type: 'pinhole';
+  /** The reprojection RMS over every camera, px. */
+  rms_px: number;
+  n_board_dots: number;
+  spacing_mm: number;
+  board_release: string;
+  per_camera: Record<string, JointCameraParams>;
+  /** Pairwise camera-centre distances, keyed "a-b". */
+  baselines_mm: Record<string, number>;
+  /** null: the record predates the diagnostic. */
+  pose_diversity: JointPoseDiversity | null;
+  /** The cameras whose radial k2 the solve held fixed (`fit.fix_k2`, a camera with few labelled images). */
+  k2_fixed_cameras: number[];
+}
+
+/** A saved polynomial joint model: one per-camera cubic map in the shared global frame. */
+export interface JointPolynomialModel extends JointModelBase {
+  model_type: 'polynomial';
+  per_camera: Record<string, JointPolynomialParams>;
+  /** Configured cameras with no saved per-camera record (the model is partial). */
+  missing_cameras: number[];
+}
+
+/** A saved joint model that exists, as the results card shows it. */
+export type JointModel = JointPinholeModel | JointPolynomialModel;
 
 /** Camera 1's stored datum clicks and the 1-based image they were clicked on. */
 export interface JointDatumClicks {
@@ -437,6 +457,8 @@ export interface JointModelAnswer {
   /** Why a saved model is there but refused (made by an older PIVTOOLs, unreadable), else null. */
   refused: string | null;
   inputs: JointInputs;
+  /** Why the stored joint inputs file could not be read (its inputs are then none), else null. */
+  inputsError: string | null;
 }
 
 /** A stored click record: the three clicks with their pixels, and the origin's world X, Y. */
@@ -515,15 +537,162 @@ function readSkipped(v: unknown): ImageRef[] {
   return v.map((s, i) => imageRef(s, `${where}[${i}]`));
 }
 
+/** A finite number, or throw naming where. */
+function finite(v: unknown, where: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a number`);
+  return v;
+}
+
+/** A finite number or null (a non-finite metric), or throw naming where. */
+function finiteOrNull(v: unknown, where: string): number | null {
+  return v === null ? null : finite(v, where);
+}
+
+/** A non-empty sentence, or throw naming where. */
+function text(v: unknown, where: string): string {
+  if (typeof v !== 'string' || v === '') throw new Error(`${where} is ${JSON.stringify(v)}, not text`);
+  return v;
+}
+
+/** A list of `n` finite numbers (`n` null: any length), or throw naming where. */
+function numbers(v: unknown, where: string, n: number | null = null): number[] {
+  if (!Array.isArray(v) || (n !== null && v.length !== n)) {
+    throw new Error(`${where} is ${JSON.stringify(v)}, not ${n === null ? 'a list of' : n} numbers`);
+  }
+  return v.map((x, i) => finite(x, `${where}[${i}]`));
+}
+
+/** A list of whole numbers, or throw naming where. */
+function wholeNumbers(v: unknown, where: string): number[] {
+  if (!Array.isArray(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a list of whole numbers`);
+  return v.map((x, i) => wholeNumber(x, `${where}[${i}]`));
+}
+
+/** A record keyed by text whose every value `read` accepts, or throw naming where. */
+function keyed<T>(v: unknown, where: string, read: (x: unknown, at: string) => T): Record<string, T> {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a table`);
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, read(x, `${where}.${k}`)]));
+}
+
+function readCameraParams(v: unknown, where: string): JointCameraParams {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a camera's pinhole parameters`);
+  const dist = numbers(v.dist, `${where}.dist`);
+  if (dist.length < DIST_MIN_TERMS) throw new Error(`${where}.dist has ${dist.length} terms, not k1, k2, p1, p2`);
+  const [w, h] = numbers(v.image_size, `${where}.image_size`, 2);
+  const [px, py, pz] = numbers(v.position_mm, `${where}.position_mm`, 3);
+  const [rx, ry, rz] = numbers(v.rotation_deg, `${where}.rotation_deg`, 3);
+  return {
+    fx: finite(v.fx, `${where}.fx`),
+    fy: finite(v.fy, `${where}.fy`),
+    cx: finite(v.cx, `${where}.cx`),
+    cy: finite(v.cy, `${where}.cy`),
+    dist,
+    image_size: [w, h],
+    rms_px: finite(v.rms_px, `${where}.rms_px`),
+    position_mm: [px, py, pz],
+    rotation_deg: [rx, ry, rz],
+  };
+}
+
+function readPolynomialParams(v: unknown, where: string): JointPolynomialParams {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a camera's polynomial`);
+  return {
+    coeffs_x: numbers(v.coeffs_x, `${where}.coeffs_x`, POLY_TERMS),
+    coeffs_y: numbers(v.coeffs_y, `${where}.coeffs_y`, POLY_TERMS),
+    x0: finite(v.x0, `${where}.x0`),
+    sx: finite(v.sx, `${where}.sx`),
+    y0: finite(v.y0, `${where}.y0`),
+    sy: finite(v.sy, `${where}.sy`),
+    rms_x_mm: finite(v.rms_x_mm, `${where}.rms_x_mm`),
+    rms_y_mm: finite(v.rms_y_mm, `${where}.rms_y_mm`),
+    image_width: wholeNumber(v.image_width, `${where}.image_width`),
+    image_height: wholeNumber(v.image_height, `${where}.image_height`),
+  };
+}
+
+function readPoseDiversity(v: unknown, where: string): JointPoseDiversity | null {
+  if (v === null) return null;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not the pose-diversity diagnostic or null`);
+  if (!Array.isArray(v.flagged_views)) throw new Error(`${where}.flagged_views is ${JSON.stringify(v.flagged_views)}, not a list`);
+  return {
+    degenerate: flag(v.degenerate, `${where}.degenerate`),
+    cameras: wholeNumbers(v.cameras, `${where}.cameras`),
+    flag_low_tilt: keyed(v.flag_low_tilt, `${where}.flag_low_tilt`, flag),
+    flag_single_azimuth: keyed(v.flag_single_azimuth, `${where}.flag_single_azimuth`, flag),
+    flag_constant_standoff: keyed(v.flag_constant_standoff, `${where}.flag_constant_standoff`, flag),
+    tilt_deg_median: keyed(v.tilt_deg_median, `${where}.tilt_deg_median`, finiteOrNull),
+    tilt_anisotropy: keyed(v.tilt_anisotropy, `${where}.tilt_anisotropy`, finiteOrNull),
+    standoff_range_fraction: keyed(v.standoff_range_fraction, `${where}.standoff_range_fraction`, finiteOrNull),
+    flagged_views: v.flagged_views.map((f, i) => imageRef(f, `${where}.flagged_views[${i}]`)),
+    view_rms_px: keyed(v.view_rms_px, `${where}.view_rms_px`, finiteOrNull),
+    board_planarity_rms_mm: finiteOrNull(v.board_planarity_rms_mm, `${where}.board_planarity_rms_mm`),
+    report: text(v.report, `${where}.report`),
+  };
+}
+
+/** Each camera's entry of `per_camera`, read by `read`; a camera of the model without one throws. */
+function perCamera<T>(v: unknown, cameras: readonly number[], read: (x: unknown, at: string) => T): Record<string, T> {
+  const where = `${MODEL}: per_camera`;
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a table by camera`);
+  return Object.fromEntries(cameras.map((c) => {
+    if (!(String(c) in v)) throw new Error(`${where} has no entry for camera ${c}`);
+    return [String(c), read(v[String(c)], `${where}.${c}`)];
+  }));
+}
+
+/** The model of a reply that answers one: every field the results card shows, read by name. */
+function readModel(data: Record<string, unknown>): JointModel {
+  if (!isRecord(data.geometry)) {
+    throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
+  }
+  if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
+  if (!Array.isArray(data.excluded_views)) {
+    throw new Error(`${MODEL}: excluded_views is ${JSON.stringify(data.excluded_views)}, not a list of [camera, image]`);
+  }
+  const cameras = wholeNumbers(data.cameras, `${MODEL}: cameras`);
+  const base = {
+    board: text(data.board, `${MODEL}: board`),
+    cameras,
+    excluded_views: data.excluded_views.map((e, i) => imageRef(e, `${MODEL}: excluded_views[${i}]`)),
+    images: data.images.map(readModelImage),
+  };
+  if (data.model_type === 'polynomial') {
+    return {
+      ...base,
+      model_type: 'polynomial',
+      per_camera: perCamera(data.per_camera, cameras, readPolynomialParams),
+      missing_cameras: wholeNumbers(data.missing_cameras, `${MODEL}: missing_cameras`),
+    };
+  }
+  if (data.model_type !== 'pinhole') {
+    throw new Error(`${MODEL}: model_type is ${JSON.stringify(data.model_type)}, not pinhole or polynomial`);
+  }
+  if (!('k2_fixed_cameras' in data)) throw new Error(`${MODEL}: the pinhole model carries no k2_fixed_cameras`);
+  if (!('pose_diversity' in data)) throw new Error(`${MODEL}: the pinhole model carries no pose_diversity`);
+  return {
+    ...base,
+    model_type: 'pinhole',
+    rms_px: finite(data.rms_px, `${MODEL}: rms_px`),
+    n_board_dots: wholeNumber(data.n_board_dots, `${MODEL}: n_board_dots`),
+    spacing_mm: finite(data.spacing_mm, `${MODEL}: spacing_mm`),
+    board_release: text(data.board_release, `${MODEL}: board_release`),
+    per_camera: perCamera(data.per_camera, cameras, readCameraParams),
+    baselines_mm: keyed(data.baselines_mm, `${MODEL}: baselines_mm`, finite),
+    pose_diversity: readPoseDiversity(data.pose_diversity, `${MODEL}: pose_diversity`),
+    k2_fixed_cameras: wholeNumbers(data.k2_fixed_cameras, `${MODEL}: k2_fixed_cameras`),
+  };
+}
+
 /**
  * A joint/model reply. Every reply carries the stored joint inputs (datum clicks, typed origin,
- * pairings, placements, skips; they may be stored with no model saved yet); a reply with a model
- * carries its geometry and its per-image rows, and a pinhole model the cameras whose k2 it held
- * fixed. Any of them missing throws naming the field.
+ * pairings, placements, skips; they may be stored with no model saved yet) and `inputs_error`,
+ * why the joint inputs file could not be read (its inputs then come as none stored) or null. A
+ * reply with a model carries its geometry, its per-image rows and every field the results card
+ * shows (`readModel`). Any of them missing or malformed throws naming the field.
  */
 export function readJointModel(data: unknown): JointModelAnswer {
   if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
-  for (const key of ['datum_clicks', 'origin_mm', 'pairings', 'placements', 'skipped']) {
+  for (const key of ['datum_clicks', 'origin_mm', 'pairings', 'placements', 'skipped', 'inputs_error']) {
     if (!(key in data)) throw new Error(`${MODEL}: the reply carries no ${key}`);
   }
   const inputs: JointInputs = {
@@ -533,21 +702,10 @@ export function readJointModel(data: unknown): JointModelAnswer {
     placements: readPlacements(data.placements),
     skipped: readSkipped(data.skipped),
   };
-  if (typeof data.error === 'string') return { model: null, refused: data.error, inputs };
+  const inputsError = textOrNull(data.inputs_error, `${MODEL}: inputs_error`);
+  if (typeof data.error === 'string') return { model: null, refused: data.error, inputs, inputsError };
   const exists = flag(data.exists, `${MODEL}: exists`);
-  if (!exists) return { model: null, refused: null, inputs };
-  if (!isRecord(data.geometry)) {
-    throw new Error(`${MODEL}: geometry is ${JSON.stringify(data.geometry)}, not the board geometry the model was fitted with`);
-  }
-  if (!Array.isArray(data.images)) throw new Error(`${MODEL}: images is ${JSON.stringify(data.images)}, not a list`);
-  if (data.model_type === 'pinhole') {
-    if (!('k2_fixed_cameras' in data)) throw new Error(`${MODEL}: the pinhole model carries no k2_fixed_cameras`);
-    const k2 = data.k2_fixed_cameras;
-    if (!Array.isArray(k2)) throw new Error(`${MODEL}: k2_fixed_cameras is ${JSON.stringify(k2)}, not a list of cameras`);
-    k2.forEach((c, i) => wholeNumber(c, `${MODEL}: k2_fixed_cameras[${i}]`));
-  }
-  const model = { ...data, images: data.images.map(readModelImage) } as unknown as JointModel;
-  return { model, refused: null, inputs };
+  return { model: exists ? readModel(data) : null, refused: null, inputs, inputsError };
 }
 
 /**

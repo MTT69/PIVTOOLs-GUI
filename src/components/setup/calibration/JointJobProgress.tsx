@@ -76,7 +76,8 @@ export const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = 
 
   // Completed: the reprojection RMS is the quality number. The optimizer's convergence flag is not
   // shown: its strict 1e-4 px stopping tolerance reads "did not converge" on excellent sub-pixel fits.
-  const unit = jobStatus.rms_units ?? "px";
+  // The poll refused a completed status without its units (`readCompleted`), so they are stated.
+  const unit = jobStatus.rms_units;
   const perCam = (jobStatus.cameras ?? [])
     .map((c) => jobStatus.per_camera_rms?.[String(c)])
     .filter((v): v is number => typeof v === "number");
@@ -94,6 +95,11 @@ export const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = 
         </span>
       )}
       <ExcludedViewsLine views={jobStatus.excluded_views} />
+      {jobStatus.persist_skipped && (
+        <div className="mt-1 text-sm text-amber-700">
+          The detections this solve made were not saved (the model is): {jobStatus.persist_skipped}
+        </div>
+      )}
       <FiguresSkippedLine skipped={jobStatus.figures_skipped} />
       {/* The poll checked it when the job completed, so this read does not throw. */}
       <FiguresUnwrittenLines unwritten={readFiguresUnwritten(jobStatus.figures_unwritten, "joint/generate/status")} />

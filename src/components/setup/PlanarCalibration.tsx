@@ -116,7 +116,7 @@ export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
         </Card>
         {core.formReady && (planar.multiCamera
           ? core.jointModel && (
-            <JointModelResults model={core.jointModel} cameraOptions={core.cameraOptions} sourcePathIdx={core.sourcePathIdx}
+            <JointModelResults model={core.jointModel} sourcePathIdx={core.sourcePathIdx}
               placements={planar.ties.placements} />
           )
           : <ModelResults planar={planar} />)}
@@ -567,7 +567,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
       })}
       <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === frameCamera && target.frame === datumFrame}
         pointNoun={pointNoun} />
-      {charuco && resolve && <CharucoLinkPanel images={resolve.images} />}
+      {charuco && resolve && <CharucoLinkPanel images={resolve.images} cameras={core.cameras} />}
       <JointTiePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
       <JointPlacePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
       {!charuco && <JointTiesList ties={ties} disabled={busy} />}
