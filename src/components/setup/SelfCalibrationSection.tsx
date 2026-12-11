@@ -15,6 +15,12 @@ import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnw
 
 /** The image pairs correlated: a whole number of at least 1, the settings schema's rule for fit.self_cal_n_images. */
 const IMAGE_COUNT: NumberFieldRule = { kind: 'integer', min: 1 };
+/**
+ * The correlation window sides (px) and overlaps (%) offered. A saved run's value that is not
+ * one of them is offered too, labelled as the saved run's, so the box shows what Run sends.
+ */
+const WINDOW_SIZES = [32, 64, 128];
+const OVERLAPS = [25, 50, 75];
 
 interface SelfCalibrationSectionProps {
   cam1: number;
@@ -128,9 +134,10 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               <Select value={String(sc.windowSize)} onValueChange={(v) => sc.setWindowSize(parseInt(v))}>
                 <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="32">32</SelectItem>
-                  <SelectItem value="64">64</SelectItem>
-                  <SelectItem value="128">128</SelectItem>
+                  {WINDOW_SIZES.map((w) => <SelectItem key={w} value={String(w)}>{w}</SelectItem>)}
+                  {!WINDOW_SIZES.includes(sc.windowSize) && (
+                    <SelectItem value={String(sc.windowSize)}>{sc.windowSize} px (saved run)</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>
@@ -139,9 +146,10 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               <Select value={String(sc.overlap)} onValueChange={(v) => sc.setOverlap(parseFloat(v))}>
                 <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="25">25%</SelectItem>
-                  <SelectItem value="50">50%</SelectItem>
-                  <SelectItem value="75">75%</SelectItem>
+                  {OVERLAPS.map((o) => <SelectItem key={o} value={String(o)}>{o}%</SelectItem>)}
+                  {!OVERLAPS.includes(sc.overlap) && (
+                    <SelectItem value={String(sc.overlap)}>{sc.overlap}% (saved run)</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>
