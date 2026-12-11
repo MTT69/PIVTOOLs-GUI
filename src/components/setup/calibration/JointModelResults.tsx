@@ -171,8 +171,7 @@ export const JointModelResults: React.FC<{
               })}
             </div>
 
-            {/* null: the record predates the diagnostic, so nothing is shown (no fabricated all-clear). */}
-            {model.pose_diversity && <PoseDiversityPanel pd={model.pose_diversity} />}
+            <PoseDiversityPanel pd={model.pose_diversity} />
 
             {Object.keys(model.baselines_mm).length > 0 && (
               <div className="text-sm">

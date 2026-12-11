@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
-import { type JointPoseDiversity, readJointCameraRms } from '@/lib/jointCalibration';
+import { readJointCameraRms } from '@/lib/jointCalibration';
 
 /** How often a running joint solve's status is read. */
 const POLL_MS = 700;
@@ -39,8 +39,6 @@ export interface JointJobStatus {
   cross_camera_board_agreement_mm?: number;
   n_board_dots?: number;
   paths?: string[];
-  /** Pinhole only; null for polynomial. */
-  pose_diversity?: JointPoseDiversity | null;
   /** [camera, 1-based frame] views outside the solve (no detection, or not labelled). */
   excluded_views?: [number, number][];
   /**
