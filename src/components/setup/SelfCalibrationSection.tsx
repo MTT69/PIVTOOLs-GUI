@@ -10,7 +10,11 @@ import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useSelfCalibration } from "@/hooks/useSelfCalibration";
 import { fixedOrNotFinite } from "@/lib/selfCalibration";
+import { type NumberFieldRule, parseNumberField } from "@/lib/numberField";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+
+/** The image pairs correlated: a whole number of at least 1, the settings schema's rule for fit.self_cal_n_images. */
+const IMAGE_COUNT: NumberFieldRule = { kind: 'integer', min: 1 };
 
 interface SelfCalibrationSectionProps {
   cam1: number;
@@ -33,8 +37,17 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
 }) => {
   const sc = useSelfCalibration(cam1, cam2, sourcePathIdx, settingsNImages);
   const [nImagesInput, setNImagesInput] = useState(String(sc.nImages ?? ""));
+  // The entry as typed: a count it reads as is used at once; one it cannot read is refused on
+  // the line and Run waits, never changed to another count.
+  const nImagesRead = parseNumberField(nImagesInput, IMAGE_COUNT);
 
-  React.useEffect(() => { setNImagesInput(String(sc.nImages ?? "")); }, [sc.nImages]);
+  // A count from elsewhere (the settings, a saved run) replaces the text unless the text already reads as it.
+  React.useEffect(() => {
+    setNImagesInput((text) => {
+      const read = parseNumberField(text, IMAGE_COUNT);
+      return read.ok && read.value === sc.nImages ? text : String(sc.nImages ?? "");
+    });
+  }, [sc.nImages]);
 
   if (!hasModel) return null;
 
@@ -101,13 +114,14 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
             <div>
               <Label className="text-xs">Number of Images</Label>
               <Input type="text" inputMode="numeric" value={nImagesInput}
-                onChange={(e) => setNImagesInput(e.target.value)}
-                onBlur={() => {
-                  const n = parseInt(nImagesInput);
-                  if (isNaN(n)) { setNImagesInput(String(sc.nImages ?? "")); return; }
-                  const c = Math.max(5, Math.min(200, n));
-                  sc.setNImages(c); setNImagesInput(String(c));
+                onChange={(e) => {
+                  setNImagesInput(e.target.value);
+                  const read = parseNumberField(e.target.value, IMAGE_COUNT);
+                  if (read.ok) sc.setNImages(read.value);
                 }} className="h-8" />
+              {!nImagesRead.ok && sc.nImages !== null && (
+                <p className="text-xs text-red-600">Number of Images: {nImagesRead.error}</p>
+              )}
             </div>
             <div>
               <Label className="text-xs">Window Size (px)</Label>
@@ -134,7 +148,7 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
           </div>
         </div>
 
-        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning || sc.nImages === null} className="bg-blue-600 hover:bg-blue-700 text-white">
+        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning || sc.nImages === null || !nImagesRead.ok} className="bg-blue-600 hover:bg-blue-700 text-white">
           {sc.isRunning ? (<><Loader2 className="h-4 w-4 mr-2 animate-spin" />Running Self-Calibration...</>) : "Run Self-Calibration"}
         </Button>
 
@@ -221,7 +235,7 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
         {sc.hasSelfCal && sc.status && (
           <div className="p-3 bg-muted rounded text-sm">
             <div className="font-semibold mb-1">
-              Total sheet{sc.status.n_bakes != null ? ` (${sc.status.n_bakes} run${sc.status.n_bakes === 1 ? "" : "s"})` : ""}
+              Total sheet ({sc.status.n_bakes} run{sc.status.n_bakes === 1 ? "" : "s"})
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div>Z-offset: <span className="font-mono">{fixedOrNotFinite(sc.status.z_offset, 4, " mm")}</span></div>

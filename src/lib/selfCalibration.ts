@@ -47,8 +47,8 @@ export interface SC2Status {
   n_images: number;
   window_size: number;
   overlap: number | null;
-  /** Number of bakes the total sheet spans (null for a block that predates the counter). */
-  n_bakes: number | null;
+  /** Number of bakes the total sheet spans. */
+  n_bakes: number;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -120,7 +120,7 @@ export function readSelfCalStatus(data: Record<string, unknown>): SC2Status {
     n_images: wholeNumber(data.n_images, `${RESULT}: n_images`),
     window_size: wholeNumber(data.window_size, `${RESULT}: window_size`),
     overlap: finiteOrNull(data.overlap, `${RESULT}: overlap`),
-    n_bakes: data.n_bakes === null ? null : wholeNumber(data.n_bakes, `${RESULT}: n_bakes`),
+    n_bakes: wholeNumber(data.n_bakes, `${RESULT}: n_bakes`),
   };
 }
 
