@@ -3,6 +3,7 @@ import { fetchJson, postJson, errorMessage } from '@/lib/api';
 import { fetchBasePaths } from '@/lib/configBody';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart } from '@/lib/applyJob';
+import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 
 /**
  * The calibration method the self-calibration routes act on: they read the board from the
@@ -34,6 +35,8 @@ export interface SC2Result {
   final_rms_disparity: number;
   history: SC2IterationRecord[];
   figures: string[];
+  /** Each diagnostic figure (or the figure folder) that could not be written, with why. */
+  figures_unwritten: FiguresUnwritten;
 }
 
 /** The saved self_cal block on the stereo record. */
@@ -160,6 +163,7 @@ export function useSelfCalibration(
         setJobProgress(data.progress ?? 0);
         if (data.status === 'completed') {
           setIsRunning(false);
+          const figuresUnwritten = readFiguresUnwritten(data.figures_unwritten, 'self_cal/status');
           setResult({
             converged: !!data.converged,
             n_iterations: data.n_iterations ?? 0,
@@ -171,6 +175,7 @@ export function useSelfCalibration(
             final_rms_disparity: data.final_rms_disparity ?? 0,
             history: data.history ?? [],
             figures: data.figures ?? [],
+            figures_unwritten: figuresUnwritten,
           });
           if (Array.isArray(data.figures)) setFigures(data.figures);
           checkStatus();
