@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
-import type { JointPoseDiversity } from '@/lib/jointCalibration';
+import { type JointPoseDiversity, readJointCameraRms } from '@/lib/jointCalibration';
 
 /** How often a running joint solve's status is read. */
 const POLL_MS = 700;
@@ -30,7 +30,8 @@ export interface JointJobStatus {
   // Completion fields (pinhole + polynomial)
   model_type?: 'pinhole' | 'polynomial';
   cameras?: number[];
-  per_camera_rms?: Record<string, number>;
+  /** Camera number (as a string) -> RMS in `rms_units`; checked on completion (`readCompleted`). */
+  per_camera_rms?: Record<string, number | null>;
   /** Required on completion (`readCompleted`). */
   rms_units?: (typeof RMS_UNITS)[number];
   rms_px?: number;
@@ -65,13 +66,15 @@ export interface JointJobStatus {
 const STATUS = 'joint/generate/status';
 
 /**
- * Check a completed status's fields the progress card states as facts: the RMS units, the figures
- * not written and whether the detections were saved. A missing or malformed one throws naming it.
+ * Check a completed status's fields the progress card states as facts: the RMS units, each
+ * camera's RMS, the figures not written and whether the detections were saved. A missing or
+ * malformed one throws naming it.
  */
 function readCompleted(status: JointJobStatus): void {
   if (!RMS_UNITS.includes(status.rms_units as (typeof RMS_UNITS)[number])) {
     throw new Error(`${STATUS}: rms_units is ${JSON.stringify(status.rms_units)}, not ${RMS_UNITS.join(' or ')}`);
   }
+  readJointCameraRms(status.cameras, status.per_camera_rms, STATUS);
   readFiguresUnwritten(status.figures_unwritten, STATUS);
   const skipped = status.persist_skipped;
   if (skipped !== null && typeof skipped !== 'string') {
@@ -91,9 +94,11 @@ export interface JointGenerateRequest {
  * cameras or board) and unmount each stop the poll, so a status from another selection is never
  * shown; the saved model is read by the caller in `readSaved`. A status read that fails is
  * retried with a doubling wait; when the job stays unreachable the solve is shown as having lost
- * its connection, and the saved model is read again, since the job may have saved it.
+ * its connection, and the saved model is read again, since the job may have saved it. The
+ * start goes through `post`, the core's `postSettled`: the solve reads the settings file, so a
+ * pending edit lands first, and a form the file does not hold is shown as the solve's failure.
  */
-export function useJointSolve(selectionKey: string) {
+export function useJointSolve(selectionKey: string, post: typeof postJson) {
   const calibrationFailure = useCalibrationFailure();
   const [jobStatus, setJobStatus] = useState<JointJobStatus | null>(null);
   // The pending status read's timer, and the poll it belongs to: a read that resolves after its
@@ -125,7 +130,7 @@ export function useJointSolve(selectionKey: string) {
     setJobStatus({ status: 'starting', progress: 0 });
     let jobId: string;
     try {
-      const start = await postJson('/backend/calibration/joint/generate', body);
+      const start = await post('/backend/calibration/joint/generate', body);
       if (start.success !== true) {
         if (start.success !== false) {
           throw new Error(`joint/generate's success is ${JSON.stringify(start.success)}, not true or false`);
@@ -179,7 +184,7 @@ export function useJointSolve(selectionKey: string) {
       }, waitMs);
     };
     poll(POLL_MS, 0);
-  }, [stopPolling, calibrationFailure]);
+  }, [stopPolling, calibrationFailure, post]);
 
   useEffect(() => () => stopPolling(), [stopPolling]);
 

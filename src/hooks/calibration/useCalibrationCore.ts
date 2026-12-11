@@ -24,7 +24,7 @@ import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwrit
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
-  readPixelOrNull, readViewStatus, readWorldFrame,
+  readPixelOrNull, readReasonText, readViewStatus, readWorldFrame,
 } from '@/lib/calibrationClicks';
 import {
   type JointInputs, type JointModel, type JointResolve, isJointRig, jointOverlay, readJointModel, readJointResolve,
@@ -55,6 +55,8 @@ import {
   loadedWhole,
   numOrNull,
   positiveIntOrNull,
+  SETTINGS_NOT_SAVED,
+  viewCountMismatch,
 } from './shared';
 
 /** Debounce for persisting form edits (sidecar and config pointer). */
@@ -145,12 +147,12 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
 
 /**
  * The line a multi-camera resolve answers when its detections were not saved, null when they
- * were: the single-camera Detect's "not saved" note, naming what reads the saved detections there.
+ * were: what cannot use them, then the backend's clause, which says they were not saved and why.
  */
 function jointNotSaved(resolve: JointResolve): string | null {
   return resolve.persistSkipped === null
     ? null
-    : `Detected, but not saved for ties, placements, skips or Calibrate: ${resolve.persistSkipped}`;
+    : `Detected, but ties, placements, skips and Calibrate cannot use these detections: ${resolve.persistSkipped}`;
 }
 
 /** A reply's `detection_stamp`: the stamp of the stored detection set, or null when none is stored. */
@@ -180,8 +182,9 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
  * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
  * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
- * `jointModel`), and its only stored click record is camera 1's datum clicks. Camera 1 is the
- * rig's first camera; the settings' `rig.camera` is kept as it is.
+ * `jointModel`), and its only stored click record is the frame camera's datum clicks. The frame
+ * camera is the rig's lowest-numbered camera (`cameras[0]`), not always camera 1; the settings'
+ * `rig.camera` is kept as it is.
  *
  * The form holds no defaults: every field is blank (null) until the source's settings file
  * loads (`formReady`), and the file holds every field (the backend's schema refuses one that
@@ -276,7 +279,7 @@ export function useCalibrationCore({
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   // The world X, Y (mm) typed for the origin of a datum without clicks (inputs.mat), or null.
   const [storedOriginMm, setStoredOriginMm] = useState<Pixel | null>(null);
-  // Multi-camera: the stored joint inputs (camera 1's datum clicks, the typed origin, pairings,
+  // Multi-camera: the stored joint inputs (the frame camera's datum clicks, the typed origin, pairings,
   // skips; null until read), and the saved joint model as the results card reads it (null without one).
   const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
@@ -380,6 +383,31 @@ export function useCalibrationCore({
     methods: adapter.methods,
   }), [imageFormat, imageType, nViews, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, mode, camera,
       cam1, cam2, dt, datumFrame, interpolator, pivType, fixK2, board, adapter.methods]);
+  // The form as the last render holds it, for `settled`, which compares it after an await.
+  const settingsPayloadRef = useRef(settingsPayload);
+  settingsPayloadRef.current = settingsPayload;
+
+  // ---------- Requests that read the settings file ----------
+  /**
+   * Wait until the source's settings file holds the form. The calibration routes read the board,
+   * the model type, fix_k2, the stereo configuration and the rig from that file, never from the
+   * request, so a request sent while an edit's debounced save is pending would act on the old
+   * values. Lands the pending save, then throws `SETTINGS_NOT_SAVED` when the file still does
+   * not hold the form (the save failed, or is held during a path edit or an applied fix).
+   */
+  const settled = useCallback(async (): Promise<void> => {
+    await settingsSave.flush();
+    if (settingsPayloadRef.current !== savedPayloadRef.current) throw new Error(SETTINGS_NOT_SAVED);
+  }, [settingsSave]);
+
+  /**
+   * POST to a calibration route once the settings file holds the form (`settled`). Every request
+   * a calibration tab sends, other than the settings save and validation themselves, goes through it.
+   */
+  const postSettled = useCallback<typeof postJson>(async (input, body, init) => {
+    await settled();
+    return postJson(input, body, init);
+  }, [settled]);
 
   // ---------- Hydration ----------
   const applySettings = useCallback((s: SidecarSettings) => {
@@ -509,16 +537,13 @@ export function useCalibrationCore({
       // pair count), never the smallest of them.
       const counts = results.map(r => r.found_count);
       const countMismatch = cams.length > 1 && effNViews == null && results.every(r => r.valid)
-        && counts.some(n => n !== counts[0]);
+        ? viewCountMismatch(cams, counts) : null;
       const ids = calibrationIdentities(results);
       const result: CalibrationValidation = {
-        valid: results.every(r => r.valid) && !countMismatch && ids.error === undefined,
+        valid: results.every(r => r.valid) && countMismatch === null && ids.error === undefined,
         cameras: byCam,
-        matching_count: countMismatch ? 0 : Math.min(...counts),
-        error: countMismatch
-          ? `${cams.map((c, i) => `Camera ${c} has ${counts[i]} views`).join(', ')} -- `
-            + 'calibration pairs views by index, so the counts must match'
-          : results.find(r => r.error)?.error ?? ids.error,
+        matching_count: countMismatch !== null ? 0 : Math.min(...counts),
+        error: countMismatch ?? results.find(r => r.error)?.error ?? ids.error,
         cameraIdentities: ids.identities,
       };
       setValidation(result);
@@ -863,7 +888,7 @@ export function useCalibrationCore({
       const data = await fetchJson(modelUrl);
       if (!modelSeq.isCurrent(token)) return null;
       if (multiCamera) {
-        // The joint inputs may hold camera 1's datum clicks and the typed origin with no model
+        // The joint inputs may hold the frame camera's datum clicks and the typed origin with no model
         // saved yet, so both come with every answer; a refused model is shown with its reason.
         const joint = readJointModel(data);
         clear();
@@ -1081,7 +1106,7 @@ export function useCalibrationCore({
       }
       // A cached-only resolve reads the stored joint detections and detects nothing.
       try {
-        const answer = readJointResolve(await postJson('/backend/calibration/joint/resolve_grid', {
+        const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), cached_only: true,
         }));
         if (!detectionsSeq.isCurrent(token)) return;
@@ -1107,7 +1132,7 @@ export function useCalibrationCore({
     }
     const body = storedDetectionsBody();
     try {
-      const data = await postJson('/backend/calibration/restore_detections', body);
+      const data = await postSettled('/backend/calibration/restore_detections', body);
       if (!detectionsSeq.isCurrent(token)) return;
       if (data.exists) setBackendViewCount(readFrameTotal(data, 'restore_detections'));
       if (data.exists && data.fresh) {
@@ -1116,8 +1141,10 @@ export function useCalibrationCore({
         return;
       }
       clearDetections();
+      // The backend's reason is a clause ("saved detections were made with different settings").
       setDetectionsStale(data.exists && !data.fresh
-        ? `Saved detections were made with different settings (${data.stale_reason}). Detect again to refresh them.`
+        ? `The saved detections cannot be shown: ${readReasonText(data.stale_reason, 'stale_reason', 'restore_detections')}. `
+          + 'Detect again to refresh them.'
         : null);
       // Nothing to restore because the view count could not be resolved (e.g. unequal
       // per-camera counts): say why rather than show a silently blank overlay.
@@ -1130,7 +1157,7 @@ export function useCalibrationCore({
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
   }, [cameras, board, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
-      storedDetectionsBody, takeViews, clearDetections, calibrationFailure]);
+      storedDetectionsBody, takeViews, clearDetections, calibrationFailure, postSettled]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
   // on purpose: it folds in the source path (in-place edits) and orders the probe after the
@@ -1156,7 +1183,7 @@ export function useCalibrationCore({
       // Detect every image of every camera again and resolve the rig; a stored joint inputs file
       // made by an older PIVTOOLs or damaged is replaced, and `clicks_ignored` says why.
       try {
-        const answer = readJointResolve(await postJson('/backend/calibration/joint/resolve_grid', {
+        const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), refresh: true,
         }));
         if (!detectionsSeq.isCurrent(token)) return;
@@ -1181,7 +1208,7 @@ export function useCalibrationCore({
     }
     const body = detectionBody();
     try {
-      const data = await postJson('/backend/calibration/detect_views', body);
+      const data = await postSettled('/backend/calibration/detect_views', body);
       if (!detectionsSeq.isCurrent(token)) return;
       if (typeof data.success !== 'boolean') {
         throw new Error(`the detect reply's success is ${JSON.stringify(data.success)}, not true or false`);
@@ -1212,7 +1239,8 @@ export function useCalibrationCore({
         if (typeof data.persist_skipped !== 'string') {
           throw new Error(`the detect reply was not persisted and says ${JSON.stringify(data.persist_skipped)}, not why`);
         }
-        errs.push(`Detected, but not saved for Generate or clicks: ${data.persist_skipped}`);
+        // The backend's clause says the detections were not saved and why.
+        errs.push(`Detected, but Generate and clicks cannot use these detections: ${data.persist_skipped}`);
       }
       setDetectError(errs.length ? errs.join('; ') : null);
     } catch (e) {
@@ -1222,7 +1250,7 @@ export function useCalibrationCore({
       if (detectionsSeq.isCurrent(token)) setDetecting(false);
     }
   }, [detectionsSeq, multiCamera, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
-      clearDetections, cameras, calibrationFailure]);
+      clearDetections, cameras, calibrationFailure, postSettled]);
 
   /**
    * Record what a generate reply resolved: the view count (`frame_total` + its source) and the
@@ -1400,8 +1428,8 @@ export function useCalibrationCore({
       // Empty dt is omitted: apply falls back to the model-stamped dt.
       ...(dtVal != null ? { dt: dtVal } : {}),
       active_paths: sorted,
-    });
-  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt]);
+    }, postSettled);
+  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt, postSettled]);
 
   const cancelApply = useCallback(
     (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
@@ -1415,9 +1443,6 @@ export function useCalibrationCore({
     if (jointDatum == null) return {};
     return { [String(jointDatum.camera)]: { [String(jointDatum.frame)]: jointDatum.record } };
   }, [multiCamera, storedClicks, jointDatum]);
-
-  /** Land a pending settings save now: a route that reads the settings file (the joint generate) waits for it. */
-  const flushSettings = settingsSave.flush;
 
   return {
     // selection
@@ -1441,7 +1466,7 @@ export function useCalibrationCore({
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,
-    storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, flushSettings,
+    storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, postSettled,
     modelLoading, loadModel, changedSinceGenerate,
     detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,

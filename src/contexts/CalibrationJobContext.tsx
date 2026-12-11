@@ -76,8 +76,12 @@ interface StoredJob {
 interface CalibrationJobContextType {
   /** Every slot of the family that has a status this session, in first-start order. */
   jobsFor: (family: CalibrationJobFamily) => CalibrationFamilyJob[];
-  /** POST `/calibration/apply` with `payload` and poll the job under `slot`. */
-  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>) => Promise<void>;
+  /**
+   * POST `/calibration/apply` with `payload` through `post` and poll the job under `slot`. The
+   * route reads the source's settings file, so a tab whose settings save is debounced passes a
+   * `post` that lands that save first; a `post` that throws is shown as the job's failure.
+   */
+  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson) => Promise<void>;
   /** Ask the backend to stop the slot's running job; polling reports the final state. */
   cancelApply: (slot: CalibrationJobSlot) => Promise<void>;
 }
@@ -239,7 +243,9 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     return out;
   }, [slots]);
 
-  const startApply = useCallback(async (slot: CalibrationJobSlot, payload: Record<string, unknown>) => {
+  const startApply = useCallback(async (
+    slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson,
+  ) => {
     const key = slotKey(slot);
     const current = slotsRef.current[key]?.status;
     if (current && isApplyJobActive(current)) return; // one job per slot; button is disabled too
@@ -251,7 +257,7 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     });
     let start: JobStart;
     try {
-      start = parseJobStart(await postJson("/backend/calibration/apply", payload), "calibration apply");
+      start = parseJobStart(await post("/backend/calibration/apply", payload), "calibration apply");
     } catch (e) {
       // A 400 is a refusal (e.g. a .pivraw run the reader refuses): its text says why.
       // Anything else failed outright.

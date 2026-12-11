@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { backendError, postJson } from '@/lib/api';
+import { backendError } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { type BoardBackend, boardBackend } from '@/lib/calibrationBoard';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
@@ -137,7 +137,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const core = useCalibrationCore({ adapter, mode: 'pair', cameraOptions, refetchConfig });
   const { cam1, cam2, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, viewerRefreshKey, method } = core;
   const {
-    restoreDetections, beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews,
+    restoreDetections, beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews, postSettled,
   } = core;
   const backend: BoardBackend | null = core.board ? boardBackend(core.board) : null;
   const isStepped = backend === 'stepped';
@@ -149,7 +149,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const stepped = useSteppedStereo({
     enabled: isStepped, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
-    beginGenerate, isGenerateCurrent, setGeneratedModel,
+    beginGenerate, isGenerateCurrent, setGeneratedModel, post: postSettled,
   });
   const { generate: steppedGenerate, detect: steppedDetect } = stepped;
 
@@ -171,7 +171,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     const token = beginGenerate();
     setGenerateState({ status: 'running' });
     try {
-      const data = await postJson('/backend/calibration/generate_model', {
+      const data = await postSettled('/backend/calibration/generate_model', {
         method, camera_pair: pair, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
         frame_total: nViews, image_format: imageFormat, image_type: imageType,
         // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
@@ -200,7 +200,7 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     }
   }, [pair, generateBlocked, generateOrigin, isStepped, steppedGenerate, beginGenerate, method,
       sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue, isGenerateCurrent, setGeneratedModel,
-      noteGenerateReply, restoreDetections, calibrationFailure]);
+      noteGenerateReply, restoreDetections, calibrationFailure, postSettled]);
 
   /** Detect every view of both cameras again, with the routes the board uses. */
   const detect = useCallback(async () => {
@@ -226,7 +226,8 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     detectProgress: isStepped ? stepped.progress : null,
     detectError: isStepped ? stepped.error : core.detectError,
     clicksIgnored: isStepped ? stepped.clicksIgnored : core.clicksIgnored,
-    redetect: isStepped ? stepped.redetect : core.redetect,
+    // A stepped sequence detected with another datum view is a reason to detect again, too.
+    redetect: isStepped ? (stepped.redetect ?? stepped.datumMoved) : core.redetect,
     steppedOverlay: stepped.overlay,
     loadPose: stepped.loadPose,
     generate,

@@ -397,9 +397,9 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
 }
 
 /**
- * Detect on a multi-camera rig: the datum view (camera 1's image there holds the world frame),
- * Detect for every camera, one status list per camera saying how each image is labelled, the
- * click panel for camera 1's datum view, Tie and Place on each image nothing labels (with the
+ * Detect on a multi-camera rig: the datum view (the frame camera's image there holds the world
+ * frame; the frame camera is the rig's lowest-numbered), Detect for every camera, one status list
+ * per camera saying how each image is labelled, the click panel for the frame camera's datum view, Tie and Place on each image nothing labels (with the
  * open tie or placement, and the saved ones), and the rig's images with the live global grid.
  */
 function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFrame: number }) {
@@ -426,7 +426,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
   const levelled = useMemo(() => jointLevelled(resolve?.images ?? []), [resolve]);
   /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
   const datumMismatch = planar.datumMismatch;
-  /** Camera 1's datum row while the datum clicks were made on another image: refused, with Remove clicks. */
+  /** The frame camera's datum row while the datum clicks were made on another image: refused, with Remove clicks. */
   const isRefusedDatumRow = useCallback(
     (v: ViewState) => datumMismatch != null && v.camera === frameCamera && v.frame === datumFrame,
     [datumMismatch, frameCamera, datumFrame],
@@ -546,7 +546,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
         return camViews.length === 0 ? null : (
           <div key={cam} className="space-y-1">
             <h4 className="text-sm font-medium flex items-center gap-1">
-              <CameraName camera={cam} />{cam === frameCamera ? " (camera 1: the world frame)" : ""}
+              <CameraName camera={cam} />{cam === frameCamera ? " (the lowest-numbered camera: the world frame)" : ""}
             </h4>
             <ViewStatusList
               views={camViews}
@@ -604,7 +604,8 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
 }
 
 /**
- * The world frame of a multi-camera rig: the board's own frame on camera 1's datum view (a dot
+ * The world frame of a multi-camera rig: the board's own frame on the frame camera's (the rig's
+ * lowest-numbered camera's) datum view (a dot
  * board's drawing, a ChArUco board's image default) unless that view is clicked; with no clicks,
  * the typed origin places it.
  */
@@ -680,7 +681,7 @@ function ModelSection({ planar }: { planar: PlanarState }) {
 }
 
 /**
- * Calibrate: Δt, the typed origin when camera 1's datum has no clicks (a multi-camera rig's is in
+ * Calibrate: Δt, the typed origin when the frame camera's datum has no clicks (a multi-camera rig's is in
  * the Frame section, stored with the joint inputs), and Calibrate. A multi-camera rig's solve runs
  * as a job whose progress and outcome show below the button.
  */

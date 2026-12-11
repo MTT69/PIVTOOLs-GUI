@@ -28,7 +28,7 @@ import { isApplyJobActive } from "@/lib/applyJob";
 import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from "@/lib/sourceDiagnosis";
 import {
   CameraValidationResult, PIV_TYPES, PivType, SidecarSettings, calibrationIdentities, emptyValidation, loaded, loadedChoice,
-  loadedFlag, loadedNumberText, loadedRequired, numOrNull,
+  loadedFlag, loadedNumberText, loadedRequired, numOrNull, SETTINGS_NOT_SAVED,
 } from "@/hooks/calibration/shared";
 import {
   RefusedField, putBack, putBackChoice, putBackNumberText, putBackRefusedSave, restoreFields, storedFlag, storedText, storedTextList,
@@ -412,6 +412,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // so the apply can wait for it instead of racing its POSTs.
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistInFlightRef = useRef<Promise<void>>(Promise.resolve());
+  // Whether the last save wrote the whole form (the source list and the sidecar): false after a
+  // failed write, or a sidecar write held during a path edit or before the settings loaded.
+  const formSavedRef = useRef(false);
   const persist = useCallback(async () => {
     // Both writes report into one line, so a later success cannot hide an earlier failure.
     const failures: string[] = [];
@@ -476,6 +479,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       }
     }
     setSaveError(failures.length ? failures.join("; ") : null);
+    formSavedRef.current = failures.length === 0 && !pathEdited && settingsReadyRef.current;
     if (pathEdited) {
       // The persisted sources list now points elsewhere: drop the stale
       // model/overlay and rehydrate settings + model from the new directory.
@@ -679,6 +683,24 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
     applyingRef.current = true;
   }, [flushPersist]);
 
+  /**
+   * POST once the files hold the form: the generate and the apply read the source from
+   * config.yaml and the rest from the settings file, never from the request alone. A pending
+   * save lands first (one already landed is not repeated); when the last save did not write the
+   * whole form the request is not sent and `SETTINGS_NOT_SAVED` says why.
+   */
+  const postSettled = useCallback<typeof postJson>(async (input, body, init) => {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+      await runPersist();
+    } else {
+      await persistInFlightRef.current;
+    }
+    if (!formSavedRef.current) throw new Error(SETTINGS_NOT_SAVED);
+    return postJson(input, body, init);
+  }, [runPersist]);
+
   // Retry of a refused settings.yaml (the panel above the tabs): land a pending save, then read
   // the source's settings and model again in place (the settings read re-validates).
   const retrySettings = useCallback(() => {
@@ -864,13 +886,13 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       x_dir: axes.x_dir, y_dir: axes.y_dir,
       frame_idx: frameIdx, image_format: imageFormat, image_type: imageType,
       use_image: useImages,
-    });
+    }, postSettled);
     if (answer) {
       setResult(answer.model);
       setGenerated(answer);
     }
   }, [sourcePathSet, originPx, originMm, pxPerMm, dt, axes, frameIdx,
-      imageFormat, imageType, useImages, locator]);
+      imageFormat, imageType, useImages, locator, postSettled]);
 
   // --- Apply (model-agnostic mono apply job) ------------------------------------
   // Jobs live in CalibrationJobContext so they keep polling across tab switches; one slot per
@@ -893,8 +915,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       ...(dtVal !== null ? { dt: dtVal } : {}),
       // Always explicit, so the request states which datasets it applies to.
       active_paths: sorted,
-    });
-  }, [jobs, applyFamily, dt, vectorTypeName, sourcePathIdx]);
+    }, postSettled);
+  }, [jobs, applyFamily, dt, vectorTypeName, sourcePathIdx, postSettled]);
 
   // --- Set as active ------------------------------------------------------------
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { backendError, errorMessage, postJson } from '@/lib/api';
+import { backendError, errorMessage } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
 import { clicksLabelViews } from '@/lib/calibrationBoard';
@@ -29,6 +29,11 @@ export interface SteppedClickRoutes {
   snap: (target: ClickTarget, px: number, py: number) => Promise<SnapAnswer | null>;
   /** Save the clicks of one view, or of both cameras' views at one view of a stereo pair, in one request. */
   saveClicks: (entries: readonly ViewClickEntry[]) => Promise<ViewClickAnswer[]>;
+  /**
+   * Why the shown sequence cannot take datum clicks or a fit: it was detected with another datum
+   * view than the form's (its snaps and fit use its own); null when they agree or none is shown.
+   */
+  datumMoved: string | null;
 }
 
 export interface BoardClicksOptions {
@@ -67,7 +72,8 @@ function readSavedStamp(value: unknown): string | null {
  * asks for a detection (`core.redetect`). A stereo pair's two views at a view tied by clicks are
  * clicked side by side and saved together (`sameDots`).
  *
- * On a multi-camera rig (`core.multiCamera`, any board) only camera 1's datum view takes clicks
+ * On a multi-camera rig (`core.multiCamera`, any board) only the frame camera's (the rig's
+ * lowest-numbered camera's) datum view takes clicks
  * here, saved through `joint/datum/save` and snapped through the flat routes (on a stepped board
  * the origin names its level); the other images are tied by pairings. A skip is saved through
  * `joint/skip` and any image but the datum may be skipped, as the rig's resolve shows; the typed
@@ -80,12 +86,14 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const {
     method, cameras, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, board, viewerRefreshKey,
     detectionStamp, noteSavedStamp, noteRedetect, noteClicksIgnored, loadModel, restoreDetections,
-    multiCamera, jointResolve, jointInputs, flushSettings,
+    multiCamera, jointResolve, jointInputs, postSettled,
   } = core;
   /** The camera whose datum view sets the world frame. */
   const frameCamera = cameras[0] ?? null;
   /** Whether the stepped routes serve the views and clicks: a stepped board, not on a multi-camera rig. */
   const steppedRoutes = isStepped && !multiCamera;
+  /** Stepped routes: why the sequence's datum is not the Datum view (datum clicks and Calibrate wait for a Detect). */
+  const steppedDatumMoved = steppedRoutes ? stepped.datumMoved : null;
 
   // ---------- Flat routes: datum snap and click save ----------
   // The datum detection the backend caches for snapping, per camera, by everything it depends on.
@@ -105,7 +113,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     };
     const cacheKey = `${selectionKey}|${target.frame}`;
     if (datumKeysRef.current[target.camera] !== cacheKey) {
-      const d = await postJson('/backend/calibration/detect_datum', body);
+      const d = await postSettled('/backend/calibration/detect_datum', body);
       // A view that needs clicks is cached too (the snap then answers snapped:false, and the
       // click is labelled when it is saved). A refused view, or a reply with no status (the
       // board could not be resolved), is not; each names why in its error.
@@ -116,8 +124,9 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       noteClicksIgnored(readClicksIgnored(d.clicks_ignored, 'detect_datum'));
       datumKeysRef.current[target.camera] = cacheKey;
     }
-    return postJson('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
-  }, [core.views, method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored]);
+    return postSettled('/backend/calibration/snap_fiducial', { ...body, click_x: px, click_y: py });
+  }, [core.views, method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, selectionKey, noteClicksIgnored,
+      postSettled]);
 
   /**
    * Save (or with null, remove) the clicks of views over the detections they were made on, in one
@@ -127,7 +136,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
    */
   const flatSave = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
     const sentStamp = detectionStamp;
-    const data = await postJson('/backend/calibration/clicks/save', {
+    const data = await postSettled('/backend/calibration/clicks/save', {
       method, ...cameraBody, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       image_format: imageFormat, image_type: imageType, detection_stamp: sentStamp,
       clicks: clicksBody(entries),
@@ -155,7 +164,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     void restoreDetections();
     return read;
   }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, detectionStamp, noteSavedStamp,
-      noteRedetect, loadModel, restoreDetections]);
+      noteRedetect, loadModel, restoreDetections, postSettled]);
 
   // ---------- Multi-camera: the datum clicks (the lowest camera's) ----------
   /** The camera and image the stored datum clicks were made on, null when none are stored. */
@@ -166,8 +175,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
    * Save (or with null, remove) the datum clicks in the joint inputs. Clicks are saved on the
    * frame camera's Datum view only; the stored ones are removed from the camera and image they
    * were made on. The route
-   * stores the clicks with the Datum view the settings name, so a pending settings save lands
-   * first. It answers no per-view status; a refusal throws its sentence. The stored clicks come
+   * stores the clicks with the Datum view the settings name (`postSettled` lands a pending save
+   * first). It answers no per-view status; a refusal throws its sentence. The stored clicks come
    * back with the model reply, and how each image is labelled with the rig's resolve.
    */
   const jointDatumSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<null> => {
@@ -177,15 +186,14 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       throw new Error(`camera ${target.camera}'s view ${target.frame} is not camera ${frameCamera}'s datum view, `
         + 'the only image clicked here on a multi-camera rig');
     }
-    await flushSettings();
     // A typed origin is refused beside the clicks (they name the origin), and none is typed then.
-    readJointWrite(await postJson('/backend/calibration/joint/datum/save', {
+    readJointWrite(await postSettled('/backend/calibration/joint/datum/save', {
       method, source_path_idx: sourcePathIdx, clicks: request, origin_mm: null,
     }), 'joint/datum/save');
     void loadModel();
     void restoreDetections();
     return null;
-  }, [frameCamera, datumFrame, storedDatumCamera, storedDatumFrame, flushSettings, method, sourcePathIdx, loadModel,
+  }, [frameCamera, datumFrame, storedDatumCamera, storedDatumFrame, postSettled, method, sourcePathIdx, loadModel,
       restoreDetections]);
 
   // ---------- Click session and each view's last answer ----------
@@ -248,7 +256,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     setSkipSaving(true);
     setSkipError(null);
     try {
-      readJointWrite(await postJson('/backend/calibration/joint/skip', {
+      readJointWrite(await postSettled('/backend/calibration/joint/skip', {
         method, source_path_idx: idx, camera: v.camera, frame: v.frame, skipped: skip,
       }), 'joint/skip');
       await restoreDetections();
@@ -257,7 +265,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     } finally {
       setSkipSaving(false);
     }
-  }, [sourcePathIdx, method, restoreDetections, calibrationFailure]);
+  }, [sourcePathIdx, method, restoreDetections, calibrationFailure, postSettled]);
 
   const skip = useCallback((v: ViewState) => {
     if (multiCamera) { void saveSkip(v, true); return; }
@@ -365,10 +373,12 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
    */
   const canClick = useCallback((v: ViewState): boolean => {
     if (board == null || v.status === 'refused') return false;
+    // A stepped sequence detected with another datum view snaps the datum against that one.
+    if (steppedDatumMoved !== null && v.frame === datumFrame) return false;
     const frameView = v.camera === frameCamera && v.frame === datumFrame;
     if (multiCamera || !clicksLabelViews(board)) return frameView;
     return v.status === 'needs_clicks' || frameView || tiedByClicks(v.frame);
-  }, [board, frameCamera, datumFrame, multiCamera, tiedByClicks]);
+  }, [board, steppedDatumMoved, frameCamera, datumFrame, multiCamera, tiedByClicks]);
 
   /**
    * A view the user may skip. Single camera and stereo: one that needs clicks and holds none.
@@ -465,7 +475,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     setOriginSaveError(null);
     try {
       // Saved only while the datum holds no clicks (the box is hidden beside them), so none are sent.
-      readJointWrite(await postJson('/backend/calibration/joint/datum/save', {
+      readJointWrite(await postSettled('/backend/calibration/joint/datum/save', {
         method, source_path_idx: idx, clicks: null, origin_mm: typedOrigin.value,
       }), 'joint/datum/save');
       await loadModel();
@@ -474,7 +484,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     } finally {
       setOriginSaving(false);
     }
-  }, [typedOrigin, sourcePathIdx, method, loadModel, calibrationFailure]);
+  }, [typedOrigin, sourcePathIdx, method, loadModel, calibrationFailure, postSettled]);
 
   // ---------- Each camera's datum view ----------
   const datumState = useCallback((camera: number): DatumState => {
@@ -498,7 +508,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     if (!core.validation?.valid) return 'Validate the calibration images first';
     if (views.length === 0) return 'Detect the views first';
     if (multiCamera) {
-      // Only camera 1 must label the datum view; the solver checks that the rest of the rig connects.
+      // Only the frame camera must label the datum view; the solver checks that the rest of the rig connects.
       if (frameCamera == null) return 'No rig cameras are configured';
       if (datumMismatch) return datumMismatch;
       const state = datumState(frameCamera);
@@ -514,6 +524,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       if (!typedOrigin.ok) return typedOrigin.error;
       return originUnsaved ? 'Save the typed origin first' : null;
     }
+    // A stepped fit uses its sequence's datum, which is not the Datum view the form shows.
+    if (steppedDatumMoved !== null) return steppedDatumMoved;
     const pair = cameras.length > 1;
     const name = (camera: number) => (pair ? `Camera ${camera}'s datum view` : 'The datum view');
     for (const camera of cameras) {
@@ -534,8 +546,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       return `Click or skip ${named.join(', ')} first`;
     }
     return typedOrigin.ok ? null : typedOrigin.error;
-  }, [core.validation?.valid, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, cameras, datumState,
-      datumFrame, storedClicks, skipped, typedOrigin]);
+  }, [core.validation?.valid, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, steppedDatumMoved,
+      cameras, datumState, datumFrame, storedClicks, skipped, typedOrigin]);
 
   // ---------- fix_k2 ----------
   /**

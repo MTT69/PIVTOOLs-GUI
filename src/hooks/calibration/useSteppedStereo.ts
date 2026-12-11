@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, backendError, errorMessage, fetchJson, postJson } from '@/lib/api';
+import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
-  clicksBody, readClicksIgnored, readFitViewCounts, readViewStatus, requireViewAnswers, viewAnswers,
+  clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum, readSequenceId,
+  readViewStatus, requireViewAnswers, steppedDatumMoved, viewAnswers,
 } from '@/lib/calibrationClicks';
 import type { LevelledDots } from '@/lib/steppedOverlay';
 import type { ClickTarget } from './useViewClicks';
@@ -47,16 +48,6 @@ interface PosePayload {
   grid_indices?: unknown;
   lattice?: unknown;
   level?: unknown;
-}
-
-/** One pose of a detected or restored sequence (`_summarize_sequence`). */
-interface PoseSummary {
-  frame_idx: number;
-  status: unknown;
-  reason: string;
-  n_points: number;
-  n_near: number;
-  n_far: number;
 }
 
 /** An ok pose's dots, checked: four arrays of one length. Throws naming what is wrong. */
@@ -106,6 +97,11 @@ export interface SteppedStereoOptions {
   beginGenerate: () => number;
   isGenerateCurrent: (token: number) => boolean;
   setGeneratedModel: (token: number, data: ModelData, route: string) => boolean;
+  /**
+   * POST to a stepped route once the source's settings file holds the tab's form (the core's
+   * `postSettled`): the routes read the board and the stereo configuration from that file.
+   */
+  post: typeof postJson;
 }
 
 /**
@@ -123,10 +119,12 @@ export interface SteppedStereoOptions {
  */
 export function useSteppedStereo({
   enabled, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
-  beginGenerate, isGenerateCurrent, setGeneratedModel,
+  beginGenerate, isGenerateCurrent, setGeneratedModel, post,
 }: SteppedStereoOptions) {
   const calibrationFailure = useCalibrationFailure();
   const [sequenceId, setSequenceId] = useState<string | null>(null);
+  // The datum view the shown sequence was detected with: its datum snaps and its fit use this one.
+  const [sequenceDatum, setSequenceDatum] = useState<number | null>(null);
   const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
   const [views, setViews] = useState<ViewState[]>([]);
   const [datumLevels, setDatumLevels] = useState<DatumLevels[]>([]);
@@ -152,6 +150,7 @@ export function useSteppedStereo({
   const clear = useCallback(() => {
     gen.current += 1;
     setSequenceId(null);
+    setSequenceDatum(null);
     setDetectionStamp(null);
     setViews([]);
     setDatumLevels([]);
@@ -192,24 +191,20 @@ export function useSteppedStereo({
 
   /** Take a detected or restored sequence: its id, stamp, both cameras' pose statuses and datum dots. */
   const takeSequence = useCallback((data: Record<string, unknown>, cams: readonly [number, number], where: string) => {
-    const poses = data.poses as Record<string, PoseSummary[]> | undefined;
+    const poses = data.poses as Record<string, unknown> | undefined;
     const datum = data.datum_detection as Record<string, PosePayload> | undefined;
-    const datumIdx = Number(data.datum_frame_idx);
+    const datumIdx = readSequenceDatum(data.datum_frame_idx, where);
+    const sequenceIdRead = readSequenceId(data.sequence_id, where);
     const nextViews: ViewState[] = [];
     const nextLevels: DatumLevels[] = [];
     const nextOverlay: Record<number, Record<number, SteppedPose>> = {};
     for (const cam of cams) {
       const list = poses?.[String(cam)];
       if (!Array.isArray(list)) throw new Error(`${where}: the reply has no poses for camera ${cam}`);
-      for (const p of list) {
-        nextViews.push({
-          camera: cam,
-          frame: p.frame_idx,
-          status: readViewStatus(p.status, `${where}: camera ${cam}, view ${p.frame_idx}`),
-          reason: p.reason,
-          nPoints: p.n_points,
-        });
-        if (p.frame_idx === datumIdx) nextLevels.push({ camera: cam, frame: datumIdx, nNear: p.n_near, nFar: p.n_far });
+      for (const raw of list) {
+        const p = readPoseSummary(raw, cam, where);
+        nextViews.push(p.view);
+        if (p.view.frame === datumIdx) nextLevels.push({ camera: cam, frame: datumIdx, nNear: p.nNear, nFar: p.nFar });
       }
       const d = datum?.[String(cam)];
       if (!d) throw new Error(`${where}: the reply has no datum detection for camera ${cam}`);
@@ -221,7 +216,8 @@ export function useSteppedStereo({
     if (stamp !== null && typeof stamp !== 'string') {
       throw new Error(`${where}: detection_stamp is ${JSON.stringify(stamp)}, not a stamp or null`);
     }
-    setSequenceId(String(data.sequence_id));
+    setSequenceId(sequenceIdRead);
+    setSequenceDatum(datumIdx);
     setDetectionStamp(stamp);
     setFitViewCounts(counts);
     setViews(nextViews);
@@ -240,6 +236,7 @@ export function useSteppedStereo({
       if (gen.current !== mine) return;
       if (!data.exists) {
         setSequenceId(null);
+        setSequenceDatum(null);
         setDetectionStamp(null);
         setViews([]);
         setDatumLevels([]);
@@ -279,7 +276,7 @@ export function useSteppedStereo({
     setClicksIgnored(null);
     const mine = gen.current;
     try {
-      const start = await postJson('/backend/calibration/stepped/detect_sequence', {
+      const start = await post('/backend/calibration/stepped/detect_sequence', {
         method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         start_frame_idx: FIRST_POSE, datum_frame_idx: datumFrame,
         image_format: imageFormat, image_type: imageType,
@@ -294,13 +291,15 @@ export function useSteppedStereo({
       if (typeof done.persisted !== 'boolean') {
         throw new Error(`the detect reply's persisted is ${JSON.stringify(done.persisted)}, not true or false`);
       }
+      const notSaved = done.persisted ? null : readReasonText(done.persist_skipped, 'persist_skipped', 'detect_sequence');
       takeSequence(done, pair, 'detect_sequence');
       setClicksIgnored(readClicksIgnored(done.clicks_ignored, 'detect_sequence'));
       setStoredClicks({});
-      if (!done.persisted) {
+      if (notSaved !== null) {
         // The saved sequence is an older one: reading it back would show it as these detections
         // and clear this warning, so the fresh detections stay on screen with it.
-        setError(`Detected, but not saved for Generate: ${String(done.persist_skipped)}`);
+        // The backend's clause says the detections were not saved and why.
+        setError(`Detected, but Generate cannot use these detections: ${notSaved}.`);
         return;
       }
       // The saved clicks of the earlier set are read back where the stamp still matches.
@@ -315,7 +314,7 @@ export function useSteppedStereo({
       }
     }
   }, [pair, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   /** Fetch one ok pose's dots for the overlay (each datum's come with the sequence). */
   const loadPose = useCallback(async (camera: number, frame: number) => {
@@ -338,14 +337,21 @@ export function useSteppedStereo({
     }
   }, [sequenceId, overlay, views]);
 
-  /** Snap a click on a camera's datum pose to its dot; other poses keep the clicked pixel. */
+  /** Why the shown sequence's datum is not the form's Datum view (detect again), null when it is. */
+  const datumMoved = sequenceId == null ? null : steppedDatumMoved(sequenceDatum, datumFrame);
+
+  /**
+   * Snap a click on a camera's datum pose to its dot; other poses keep the clicked pixel. The
+   * route snaps against the sequence's datum, so a sequence detected with another datum view is refused.
+   */
   const snap = useCallback(async (target: ClickTarget, px: number, py: number): Promise<SnapAnswer | null> => {
     if (target.frame !== datumFrame) return null;
     if (sequenceId == null) throw new Error('detect the board first');
-    return postJson('/backend/calibration/stepped/snap_fiducial', {
+    if (datumMoved !== null) throw new Error(datumMoved);
+    return post('/backend/calibration/stepped/snap_fiducial', {
       sequence_id: sequenceId, camera: target.camera, click_x: px, click_y: py,
     });
-  }, [datumFrame, sequenceId]);
+  }, [datumFrame, sequenceId, datumMoved, post]);
 
   /**
    * Save (or with null, remove) the clicks of poses, one or both cameras' in one request; answers
@@ -356,7 +362,7 @@ export function useSteppedStereo({
   const saveClicks = useCallback(async (entries: readonly ViewClickEntry[]): Promise<ViewClickAnswer[]> => {
     if (pair == null) throw new Error('the camera pair is not loaded');
     const mine = gen.current;
-    const data = await postJson('/backend/calibration/stepped/inputs/save', {
+    const data = await post('/backend/calibration/stepped/inputs/save', {
       method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx, detection_stamp: detectionStamp,
       clicks: clicksBody(entries),
     });
@@ -374,7 +380,7 @@ export function useSteppedStereo({
     const read = requireViewAnswers(answers, entries, 'stepped/inputs/save');
     void restore();
     return read;
-  }, [pair, sourcePathIdx, detectionStamp, restore]);
+  }, [pair, sourcePathIdx, detectionStamp, restore, post]);
 
   /**
    * Fit the stereo model. `originMm` is the typed origin: [X, Y] mm, null to clear a stored one
@@ -388,7 +394,7 @@ export function useSteppedStereo({
     setGenerateError(null);
     setDatumAnchor(null);
     try {
-      const start = await postJson('/backend/calibration/stepped/generate_model', {
+      const start = await post('/backend/calibration/stepped/generate_model', {
         method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
         ...(dt != null ? { dt } : {}),
@@ -417,11 +423,11 @@ export function useSteppedStereo({
       if (gen.current === mine) setGenerating(false);
     }
   }, [pair, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, pollJob,
-      calibrationFailure]);
+      calibrationFailure, post]);
 
   return {
     sequenceId, views, datumLevels, overlay, fitViewCounts, storedClicks, detecting, progress, generating, error, redetect,
-    clicksIgnored, generateError, datumAnchor,
+    clicksIgnored, generateError, datumAnchor, datumMoved,
     detect, loadPose, snap, saveClicks, generate,
   };
 }

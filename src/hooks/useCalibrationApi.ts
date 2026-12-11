@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { backendError, fetchJson, postJson } from "@/lib/api";
+import { backendError, fetchJson, type postJson } from "@/lib/api";
 import { useCalibrationFailure } from "@/contexts/SettingsRefusalContext";
 import { type FiguresUnwritten, readFiguresUnwritten } from "@/lib/figuresUnwritten";
 import type { ModelData } from "@/hooks/calibration/shared";
@@ -38,13 +38,17 @@ export function useCalibrationApi() {
   const [error, setError] = useState<string | null>(null);
   const calibrationFailure = useCalibrationFailure();
 
+  /**
+   * Generate a scale-factor model through `post`, which the tab passes so the request waits for
+   * its pending settings save (the route reads the source and its image settings from the files).
+   */
   const generateScaleFactor = useCallback(async (
-    body: ModelLocator & Record<string, unknown>,
+    body: ModelLocator & Record<string, unknown>, post: typeof postJson,
   ): Promise<ScaleFactorGenerated | null> => {
     setBusy(true);
     setError(null);
     try {
-      const data = await postJson(`${BASE}/scale_factor/generate`, body);
+      const data = await post(`${BASE}/scale_factor/generate`, body);
       if (!data.success) {
         setError(backendError(data.error, "scale_factor/generate answered success false"));
         return null;
