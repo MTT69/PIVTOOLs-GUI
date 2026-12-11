@@ -103,10 +103,17 @@ export type JointResolveAnswer =
   | { kind: 'resolved'; resolve: JointResolve }
   /** A cached-only read found nothing detected: quiet, the Detect button is the remedy. */
   | { kind: 'not_detected' }
+  /**
+   * A cached-only read found detections saved under other settings: `staleReason` is the full
+   * sentence saying what changed, shown as it is. Detect refreshes them.
+   */
+  | { kind: 'stale'; staleReason: string }
   | { kind: 'failed'; error: string };
 
 /** The reason a cached-only resolve answers when nothing is detected yet. */
 const NO_CACHED_DETECTIONS = 'no_cached_detections';
+/** The reason a cached-only resolve answers when the saved detections were made under other settings. */
+const STALE_DETECTIONS = 'stale_detections';
 
 const RESOLVE = 'resolve_grid';
 
@@ -220,7 +227,9 @@ function readJointImage(v: unknown, i: number): JointImage {
 
 /**
  * A resolve_grid reply. A cached-only read that found nothing detected answers `not_detected`;
- * any other `success: false` names its error. A success carries every image (each with whether
+ * one that found detections saved under other settings answers `stale` with the backend's
+ * sentence (`stale_reason`; one without a sentence throws naming it); any other
+ * `success: false` names its error. A success carries every image (each with whether
  * it waits for a tie and its candidate partners), the errors list and why the detections were
  * not saved (`persist_skipped`, null when they were); a reply missing one of them throws naming
  * the field.
@@ -230,6 +239,12 @@ export function readJointResolve(data: unknown): JointResolveAnswer {
   const success = flag(data.success, `${RESOLVE}: success`);
   if (!success) {
     if (data.reason === NO_CACHED_DETECTIONS) return { kind: 'not_detected' };
+    if (data.reason === STALE_DETECTIONS) {
+      if (typeof data.stale_reason !== 'string' || data.stale_reason === '') {
+        throw new Error(`${RESOLVE} answered ${STALE_DETECTIONS} with stale_reason ${JSON.stringify(data.stale_reason)}, not a sentence`);
+      }
+      return { kind: 'stale', staleReason: data.stale_reason };
+    }
     if (typeof data.error !== 'string' || data.error === '') {
       throw new Error(`${RESOLVE} answered success false with neither an error nor a reason (${JSON.stringify(data.reason)})`);
     }
@@ -467,8 +482,12 @@ export interface JointPolynomialModel extends JointModelBase {
 /** A saved joint model that exists, as the results card shows it. */
 export type JointModel = JointPinholeModel | JointPolynomialModel;
 
-/** Camera 1's stored datum clicks and the 1-based image they were clicked on. */
+/**
+ * The stored datum clicks, the camera they were clicked on (the rig's lowest camera when they
+ * were saved) and the 1-based image.
+ */
 export interface JointDatumClicks {
+  camera: number;
   frame: number;
   record: ClickRecord;
 }
@@ -530,14 +549,20 @@ function readClickRecord(v: unknown, where: string): ClickRecord {
   return v as unknown as ClickRecord;
 }
 
-/** The stored datum clicks of a joint/model reply: the record and the image it was clicked on, or null. */
+/**
+ * The stored datum clicks of a joint/model reply: the record, the camera and the image it was
+ * clicked on, or null. A record without its camera or image throws naming the field.
+ */
 function readDatumClicks(v: unknown): JointDatumClicks | null {
   if (v === null) return null;
   const where = `${MODEL}: datum_clicks`;
   if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not a click record or null`);
+  if (!('camera' in v)) throw new Error(`${where} carries no camera`);
+  const camera = wholeNumber(v.camera, `${where}.camera`);
+  if (camera < 1) throw new Error(`${where}.camera is ${camera}, not a camera number`);
   const frame = wholeNumber(v.frame, `${where}.frame`);
   if (frame < 1) throw new Error(`${where}.frame is ${frame}, not a 1-based image number`);
-  return { frame, record: readClickRecord(v, where) };
+  return { camera, frame, record: readClickRecord(v, where) };
 }
 
 function readPairingSide(v: unknown, where: string): JointPairingSide {
@@ -765,11 +790,19 @@ export function readJointModel(data: unknown): JointModelAnswer {
 }
 
 /**
- * Why camera 1's stored datum clicks do not apply, null when they do (or none are stored): they
- * were clicked on another image than the Datum view now names. They are never moved to the new
- * image; the user clears them or clicks the new one.
+ * Why the stored datum clicks do not apply, null when they do (or none are stored): they were
+ * clicked on another camera than the datum camera (the rig's lowest camera, `datumCamera`), or on
+ * another image than the Datum view now names, as the solve refuses them. They are never moved;
+ * the user clears them or clicks the datum image.
  */
-export function datumClicksMismatch(datum: JointDatumClicks | null, datumFrame: number | null): string | null {
-  if (datum == null || datumFrame == null || datum.frame === datumFrame) return null;
+export function datumClicksMismatch(
+  datum: JointDatumClicks | null, datumCamera: number | null, datumFrame: number | null,
+): string | null {
+  if (datum == null || datumCamera == null || datumFrame == null) return null;
+  if (datum.camera !== datumCamera) {
+    return `The datum clicks were made on camera ${datum.camera}, and the datum image is now camera ${datumCamera}'s `
+      + '(the lowest camera calibrated): clear them or click again.';
+  }
+  if (datum.frame === datumFrame) return null;
   return `The datum clicks were made on image ${datum.frame}, the Datum view is now ${datumFrame}: clear them or click again.`;
 }
