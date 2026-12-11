@@ -20,10 +20,13 @@ const refFromValue = (v: string): ImageRef => {
   return [c, f];
 };
 
-/** The text of a candidate partner: its camera and image, and whether the tie is a moved-board one. */
+/**
+ * The text of a candidate partner: its camera and image, and whether the tie is a moved-board one.
+ * A partner at another image number is at another board position, whatever its camera.
+ */
 function candidateText(image: ImageRef, candidate: ImageRef): string {
-  return candidate[0] === image[0]
-    ? `${imageRefText(candidate)} (same camera, another board position: a moved-board tie)`
+  return candidate[1] !== image[1]
+    ? `${imageRefText(candidate)} (another board position: a moved-board tie)`
     : imageRefText(candidate);
 }
 
@@ -185,7 +188,7 @@ export function JointTiesList({ ties, disabled }: { ties: JointTies; disabled: b
           const [a, b] = pairingImages(p);
           return (
             <li key={`tie:${refValue(a)}:${refValue(b)}`} className="flex items-center gap-2">
-              <span>Tie: {imageRefText(a)} and {imageRefText(b)}{a[0] === b[0] ? " (moved board)" : ""}</span>
+              <span>Tie: {imageRefText(a)} and {imageRefText(b)}{a[1] !== b[1] ? " (moved board)" : ""}</span>
               <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={disabled || ties.removing}
                 onClick={() => ties.removePairing(p)}>
                 Remove

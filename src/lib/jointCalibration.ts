@@ -65,7 +65,7 @@ export interface JointImage {
   labelledBy: LabelledBy;
   /** The image a pairing tied this one to, null when it is not tied by a pairing. */
   partner: ImageRef | null;
-  /** Whether the pairing is a moved-board link: the same camera at another board position. */
+  /** Whether the pairing is a moved-board link: the partner is at another board position (image number), any camera. */
   movedBoard: boolean;
   n: number;
   points: Pixel[];

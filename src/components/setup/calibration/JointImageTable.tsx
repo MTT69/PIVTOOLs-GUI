@@ -4,11 +4,11 @@ import React from "react";
 import { CameraName } from "@/components/shared/CameraName";
 import { type JointModelImage, type JointPlacement, labelledByText, placementAt } from "@/lib/jointCalibration";
 
-/** The badge of an image tied to the same camera at another board position. */
+/** The badge of an image tied to an image at another board position (another image number, any camera). */
 export const MovedBoardBadge: React.FC = () => (
   <span
     className="ml-2 inline-block rounded border border-amber-400 bg-amber-50 px-1 text-[10px] text-amber-800"
-    title="Tied to the same camera at another board position, by three dots recognised in both"
+    title="Tied to an image at another board position, by three dots recognised in both"
   >
     moved board
   </span>
@@ -27,7 +27,7 @@ function rmsText(im: JointModelImage): string {
 /**
  * Every image of a saved joint solve, one row each: the camera and image, how the image was
  * labelled (fiducials, datum clicks, tied to another image, placed by its board index, skipped),
- * a badge on a moved-board link (the same camera at another board position), its dots, its
+ * a badge on a moved-board link (a partner at another board position, any camera), its dots, its
  * residual (reprojection RMS in px, or the polynomial's in-plane RMS in mm) and why an image is
  * left out. A wrong same-position tie shows as a high RMS; nothing gates it.
  */
