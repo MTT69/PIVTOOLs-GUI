@@ -18,14 +18,20 @@ const SELF_CAL_METHOD = 'stereo';
  * cameras' extrinsics (the DaVis convention) so 3C reconstruction sits on the true
  * sheet. Seven diagnostic figures are saved into the calibration source folder. To undo
  * a baked correction, regenerate the stereo model and re-run.
+ *
+ * `settingsNImages` is the source settings' `fit.self_cal_n_images` (null until they load).
  */
 export function useSelfCalibration(
   cam1: number,
   cam2: number,
   sourcePathIdx: number,
+  settingsNImages: number | null,
 ) {
-  // Run parameters
-  const [nImages, setNImages] = useState(20);
+  // Run parameters. The image count is the user's entry, else the saved run's, else the
+  // settings' fit.self_cal_n_images; reading a saved run clears the entry, so it shows.
+  const [enteredNImages, setNImages] = useState<number | null>(null);
+  const [savedNImages, setSavedNImages] = useState<number | null>(null);
+  const nImages = enteredNImages ?? savedNImages ?? settingsNImages;
   const [windowSize, setWindowSize] = useState(64);
   const [overlap, setOverlap] = useState(50.0);
   const [applyFilters, setApplyFilters] = useState(true);
@@ -84,6 +90,7 @@ export function useSelfCalibration(
       if (data.success === false) {
         // A stored block that cannot be read (e.g. stale) exists: show why, never "absent".
         setStatus(null);
+        setSavedNImages(null);
         setFigures([]);
         setError(data.error || 'Saved self-calibration could not be read');
         return;
@@ -94,11 +101,13 @@ export function useSelfCalibration(
       if (data.has_self_calibration) {
         const saved = readSelfCalStatus(data);
         setStatus(saved);
-        setNImages(saved.n_images);
+        setSavedNImages(saved.n_images);
+        setNImages(null);
         setWindowSize(saved.window_size);
         if (saved.overlap !== null) setOverlap(saved.overlap);
       } else {
         setStatus(null);
+        setSavedNImages(null);
       }
       setFigures(Array.isArray(data.figures) ? data.figures : []);
     } catch (e) {
@@ -147,6 +156,10 @@ export function useSelfCalibration(
   );
 
   const runSelfCalibration = useCallback(async () => {
+    if (nImages === null) {
+      setError('Self-calibration not started: the calibration settings have not loaded its image count (fit.self_cal_n_images).');
+      return;
+    }
     setError(null);
     setResult(null);
     setIsRunning(true);

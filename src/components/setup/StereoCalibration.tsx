@@ -601,7 +601,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
       )}
 
       {cam1 != null && cam2 != null && (
-        <SelfCalibrationSection cam1={cam1} cam2={cam2} hasModel={hasModel} sourcePathIdx={sourcePathIdx} />
+        <SelfCalibrationSection cam1={cam1} cam2={cam2} hasModel={hasModel} sourcePathIdx={sourcePathIdx}
+          settingsNImages={core.selfCalNImages} />
       )}
     </div>
     </CameraIdentityProvider>

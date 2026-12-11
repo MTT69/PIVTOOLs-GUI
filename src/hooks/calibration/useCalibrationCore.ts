@@ -241,6 +241,9 @@ export function useCalibrationCore({
   const [board, setBoard] = useState<BoardBlock | null>(null);
   // fit.fix_k2: pin the r^4 radial term of a pinhole fit of fewer than FEW_VIEW_LIMIT views.
   const [fixK2, setFixK2] = useState<boolean | null>(null);
+  // fit.self_cal_n_images: the image pairs a stereo self-calibration correlates unless the user
+  // enters another; read on a pair tab only, null until the settings load.
+  const [selfCalNImages, setSelfCalNImages] = useState<number | null>(null);
   // Model records a seeded (not yet saved) settings form could not read, one line each.
   const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
 
@@ -430,6 +433,7 @@ export function useCalibrationCore({
     const mono = mode === 'mono' ? loadedWhole(rig.camera, 'rig.camera') : null;
     const pair = loadedRequired(rig.camera_pair, 'rig.camera_pair');
     const interp = mode === 'pair' ? loadedChoice(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
+    const selfCalN = mode === 'pair' ? loadedWhole(fit.self_cal_n_images, 'fit.self_cal_n_images') : null;
     if (mode === 'pair' && (!Array.isArray(pair) || pair.length !== 2)) {
       throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(pair)}, not two camera numbers`);
     }
@@ -453,6 +457,7 @@ export function useCalibrationCore({
       setCam2(loadedWhole(pair[1], 'rig.camera_pair[1]'));
       setActiveCam(first);
       setInterpolator(interp);
+      setSelfCalNImages(selfCalN);
     }
   }, [mode]);
 
@@ -1457,7 +1462,7 @@ export function useCalibrationCore({
     useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
     dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
-    board, setBoard, fixK2, setFixK2, skippedRecords,
+    board, setBoard, fixK2, setFixK2, selfCalNImages, skippedRecords,
     nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteGenerateReply,
     // status
     configLoaded, sourceEpoch,

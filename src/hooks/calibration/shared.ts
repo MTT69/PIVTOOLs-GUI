@@ -255,6 +255,7 @@ export interface SidecarSettings {
   };
   fit?: {
     fix_k2?: boolean;
+    self_cal_n_images?: number;
   };
   /** The board block (`BoardBlock`), null until one is chosen; read with `readBoardBlock`. */
   board?: unknown;
