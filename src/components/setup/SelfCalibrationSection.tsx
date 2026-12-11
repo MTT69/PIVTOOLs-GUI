@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useSelfCalibration } from "@/hooks/useSelfCalibration";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 
 interface SelfCalibrationSectionProps {
   cam1: number;
@@ -171,6 +172,7 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Iterations</div><div className="text-sm font-semibold">{sc.result.n_iterations}</div></div>
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Converged</div><div className="text-sm font-semibold">{sc.result.converged ? "Yes" : "No"}</div></div>
             </div>
+            <FiguresUnwrittenLines unwritten={sc.result.figures_unwritten} />
 
             {sc.result.history.length > 0 && (
               <details className="border rounded">

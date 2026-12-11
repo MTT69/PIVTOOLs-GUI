@@ -388,9 +388,9 @@ function readModelImage(v: unknown, i: number): JointModelImage {
 }
 
 /**
- * Pose-diversity diagnostic from the joint pinhole solve (a detector, not a grade). `null`
- * on the model payload means the record predates the diagnostic -- show nothing, never an
- * all-clear. Metric maps are keyed by camera number as a string; NaN arrives as null.
+ * Pose-diversity diagnostic from the joint pinhole solve (a detector, not a grade). Every
+ * pinhole joint model carries it; a polynomial one has no poses and none. Metric maps are keyed
+ * by camera number as a string; NaN arrives as null.
  */
 export interface JointPoseDiversity {
   degenerate: boolean;
@@ -465,8 +465,7 @@ export interface JointPinholeModel extends JointModelBase {
   per_camera: Record<string, JointCameraParams>;
   /** Pairwise camera-centre distances, keyed "a-b". */
   baselines_mm: Record<string, number>;
-  /** null: the record predates the diagnostic. */
-  pose_diversity: JointPoseDiversity | null;
+  pose_diversity: JointPoseDiversity;
   /** The cameras whose radial k2 the solve held fixed (`fit.fix_k2`, a camera with few labelled images). */
   k2_fixed_cameras: number[];
 }
@@ -691,9 +690,8 @@ function readPolynomialParams(v: unknown, where: string): JointPolynomialParams 
   };
 }
 
-function readPoseDiversity(v: unknown, where: string): JointPoseDiversity | null {
-  if (v === null) return null;
-  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not the pose-diversity diagnostic or null`);
+function readPoseDiversity(v: unknown, where: string): JointPoseDiversity {
+  if (!isRecord(v)) throw new Error(`${where} is ${JSON.stringify(v)}, not the pose-diversity diagnostic`);
   if (!Array.isArray(v.flagged_views)) throw new Error(`${where}.flagged_views is ${JSON.stringify(v.flagged_views)}, not a list`);
   return {
     degenerate: flag(v.degenerate, `${where}.degenerate`),
