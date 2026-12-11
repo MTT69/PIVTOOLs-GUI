@@ -405,7 +405,8 @@ export function useCalibrationCore({
 
   /**
    * POST to a calibration route once the settings file holds the form (`settled`). Every request
-   * a calibration tab sends, other than the settings save and validation themselves, goes through it.
+   * a calibration tab sends, other than the settings save and validation themselves, goes through it;
+   * the saved-model read (`loadModel`), a GET, waits on `settled` itself.
    */
   const postSettled = useCallback<typeof postJson>(async (input, body, init) => {
     await settled();
@@ -890,11 +891,16 @@ export function useCalibrationCore({
     }
     setModelLoading(true);
     try {
+      // The route reads the board and the model type from the settings file, so the read waits for
+      // a pending save to land (`settled`): a read sent before it would answer for the old board.
+      await settled();
+      if (!modelSeq.isCurrent(token)) return null;
       const data = await fetchJson(modelUrl);
       if (!modelSeq.isCurrent(token)) return null;
       if (multiCamera) {
         // The joint inputs may hold the frame camera's datum clicks and the typed origin with no model
-        // saved yet, so both come with every answer; a refused model is shown with its reason.
+        // saved yet, so both come with every answer. A refused saved model is shown with its reason;
+        // with none saved, the reply's sentence says why these settings have none and shows as it is.
         const joint = readJointModel(data);
         clear();
         setJointInputs(joint.inputs);
@@ -903,7 +909,7 @@ export function useCalibrationCore({
           ? `The saved multi-camera inputs (inputs.mat in the joint model folder: datum clicks, ties, placements, skips) cannot be read: ${joint.inputsError}`
           : null);
         if (joint.refused) {
-          setModelLoadError(`The saved joint model cannot be used: ${joint.refused}`);
+          setModelLoadError(joint.exists ? `The saved joint model cannot be used: ${joint.refused}` : joint.refused);
           return null;
         }
         setJointModel(joint.model);
@@ -952,7 +958,7 @@ export function useCalibrationCore({
     } finally {
       if (modelSeq.isCurrent(token)) setModelLoading(false);
     }
-  }, [modelSeq, modelUrl, multiCamera, sourcePathIdx, calibrationFailure]);
+  }, [modelSeq, modelUrl, multiCamera, sourcePathIdx, calibrationFailure, settled]);
 
   // Read at response time, so a generate that resolves after a selection change reloads the
   // model of the CURRENT selection, never the URL captured when the generate started.
