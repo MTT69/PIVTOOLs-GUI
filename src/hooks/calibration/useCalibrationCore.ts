@@ -55,6 +55,7 @@ import {
   loadedWhole,
   numOrNull,
   positiveIntOrNull,
+  SETTINGS_NOT_SAVED,
   viewCountMismatch,
 } from './shared';
 
@@ -75,10 +76,6 @@ const SOURCES_SETTING = 'Calibration sources';
 const METHODS_SECTION = 'methods';
 /** The board block, which a save replaces whole. */
 const BOARD_SECTION = 'board';
-/** Why a request that reads the settings file was not sent: the file does not hold the form. */
-const SETTINGS_NOT_SAVED = "the settings on this tab are not saved to the source's settings.yaml, which this "
-  + 'request reads, so it was not sent (the save failed or is held while the source path is edited). '
-  + 'Change the setting again, or reload the page, to save it.';
 
 /**
  * What a tab contributes to the shared core: its own fields under `methods`. Callbacks are read
@@ -150,12 +147,12 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
 
 /**
  * The line a multi-camera resolve answers when its detections were not saved, null when they
- * were: the single-camera Detect's "not saved" note, naming what reads the saved detections there.
+ * were: what cannot use them, then the backend's clause, which says they were not saved and why.
  */
 function jointNotSaved(resolve: JointResolve): string | null {
   return resolve.persistSkipped === null
     ? null
-    : `Detected, but not saved for ties, placements, skips or Calibrate: ${resolve.persistSkipped}`;
+    : `Detected, but ties, placements, skips and Calibrate cannot use these detections: ${resolve.persistSkipped}`;
 }
 
 /** A reply's `detection_stamp`: the stamp of the stored detection set, or null when none is stored. */
@@ -1242,7 +1239,8 @@ export function useCalibrationCore({
         if (typeof data.persist_skipped !== 'string') {
           throw new Error(`the detect reply was not persisted and says ${JSON.stringify(data.persist_skipped)}, not why`);
         }
-        errs.push(`Detected, but not saved for Generate or clicks: ${data.persist_skipped}`);
+        // The backend's clause says the detections were not saved and why.
+        errs.push(`Detected, but Generate and clicks cannot use these detections: ${data.persist_skipped}`);
       }
       setDetectError(errs.length ? errs.join('; ') : null);
     } catch (e) {

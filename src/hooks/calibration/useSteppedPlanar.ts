@@ -227,7 +227,8 @@ export function useSteppedPlanar({
       if (notSaved !== null) {
         // The saved sequence is an older one: reading it back would show it as these detections
         // and clear this warning, so the fresh detections stay on screen with it.
-        setError([`Detected, but not saved for Generate: ${notSaved}`, dotsProblem].filter(Boolean).join(' '));
+        // The backend's clause says the detections were not saved and why.
+        setError([`Detected, but Generate cannot use these detections: ${notSaved}.`, dotsProblem].filter(Boolean).join(' '));
         return;
       }
       setError(dotsProblem);

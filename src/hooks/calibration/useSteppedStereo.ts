@@ -298,7 +298,8 @@ export function useSteppedStereo({
       if (notSaved !== null) {
         // The saved sequence is an older one: reading it back would show it as these detections
         // and clear this warning, so the fresh detections stay on screen with it.
-        setError(`Detected, but not saved for Generate: ${notSaved}`);
+        // The backend's clause says the detections were not saved and why.
+        setError(`Detected, but Generate cannot use these detections: ${notSaved}.`);
         return;
       }
       // The saved clicks of the earlier set are read back where the stamp still matches.
