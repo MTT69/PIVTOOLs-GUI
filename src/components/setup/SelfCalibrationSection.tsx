@@ -17,6 +17,8 @@ interface SelfCalibrationSectionProps {
   cam2: number;
   hasModel: boolean;
   sourcePathIdx: number;
+  /** The source settings' fit.self_cal_n_images, null until they load. */
+  settingsNImages: number | null;
 }
 
 /**
@@ -27,12 +29,12 @@ interface SelfCalibrationSectionProps {
  * on the true sheet. To undo, regenerate the stereo model and re-run.
  */
 export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
-  cam1, cam2, hasModel, sourcePathIdx,
+  cam1, cam2, hasModel, sourcePathIdx, settingsNImages,
 }) => {
-  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx);
-  const [nImagesInput, setNImagesInput] = useState(String(sc.nImages));
+  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx, settingsNImages);
+  const [nImagesInput, setNImagesInput] = useState(String(sc.nImages ?? ""));
 
-  React.useEffect(() => { setNImagesInput(String(sc.nImages)); }, [sc.nImages]);
+  React.useEffect(() => { setNImagesInput(String(sc.nImages ?? "")); }, [sc.nImages]);
 
   if (!hasModel) return null;
 
@@ -102,7 +104,8 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
                 onChange={(e) => setNImagesInput(e.target.value)}
                 onBlur={() => {
                   const n = parseInt(nImagesInput);
-                  const c = isNaN(n) ? 20 : Math.max(5, Math.min(200, n));
+                  if (isNaN(n)) { setNImagesInput(String(sc.nImages ?? "")); return; }
+                  const c = Math.max(5, Math.min(200, n));
                   sc.setNImages(c); setNImagesInput(String(c));
                 }} className="h-8" />
             </div>
@@ -131,7 +134,7 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
           </div>
         </div>
 
-        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning} className="bg-blue-600 hover:bg-blue-700 text-white">
+        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning || sc.nImages === null} className="bg-blue-600 hover:bg-blue-700 text-white">
           {sc.isRunning ? (<><Loader2 className="h-4 w-4 mr-2 animate-spin" />Running Self-Calibration...</>) : "Run Self-Calibration"}
         </Button>
 
