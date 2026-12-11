@@ -157,20 +157,22 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   }, [method, cameraBody, sourcePathIdx, datumFrame, imageFormat, imageType, detectionStamp, noteSavedStamp,
       noteRedetect, loadModel, restoreDetections]);
 
-  // ---------- Multi-camera: camera 1's datum clicks ----------
-  /** The image camera 1's stored datum clicks were made on, null when none are stored. */
+  // ---------- Multi-camera: the datum clicks (the lowest camera's) ----------
+  /** The camera and image the stored datum clicks were made on, null when none are stored. */
+  const storedDatumCamera = jointInputs?.datumClicks?.camera ?? null;
   const storedDatumFrame = jointInputs?.datumClicks?.frame ?? null;
 
   /**
-   * Save (or with null, remove) camera 1's datum clicks in the joint inputs. Clicks are saved on
-   * the Datum view only; the stored ones are removed from the image they were made on. The route
+   * Save (or with null, remove) the datum clicks in the joint inputs. Clicks are saved on the
+   * frame camera's Datum view only; the stored ones are removed from the camera and image they
+   * were made on. The route
    * stores the clicks with the Datum view the settings name, so a pending settings save lands
    * first. It answers no per-view status; a refusal throws its sentence. The stored clicks come
    * back with the model reply, and how each image is labelled with the rig's resolve.
    */
   const jointDatumSave = useCallback(async (target: ClickTarget, request: ClickRequest | null): Promise<null> => {
     const onDatum = target.camera === frameCamera && target.frame === datumFrame;
-    const onStored = request === null && target.camera === frameCamera && target.frame === storedDatumFrame;
+    const onStored = request === null && target.camera === storedDatumCamera && target.frame === storedDatumFrame;
     if (!onDatum && !onStored) {
       throw new Error(`camera ${target.camera}'s view ${target.frame} is not camera ${frameCamera}'s datum view, `
         + 'the only image clicked here on a multi-camera rig');
@@ -183,7 +185,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
     void loadModel();
     void restoreDetections();
     return null;
-  }, [frameCamera, datumFrame, storedDatumFrame, flushSettings, method, sourcePathIdx, loadModel, restoreDetections]);
+  }, [frameCamera, datumFrame, storedDatumCamera, storedDatumFrame, flushSettings, method, sourcePathIdx, loadModel,
+      restoreDetections]);
 
   // ---------- Click session and each view's last answer ----------
   const [answers, setAnswers] = useState<Record<string, ViewSave>>({});
@@ -403,17 +406,19 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const datumClicked = frameCamera != null && datumFrame != null && storedRecord(storedClicks, frameCamera, datumFrame) != null;
 
   /**
-   * Multi-camera: why camera 1's stored datum clicks do not apply (made on another image than the
-   * Datum view), null when they do or none are stored. Shown on the datum row; Calibrate waits.
+   * Multi-camera: why the stored datum clicks do not apply (made on another camera than the frame
+   * camera, or another image than the Datum view), null when they do or none are stored. Shown on
+   * the datum row; Calibrate waits.
    */
-  const datumMismatch = multiCamera ? datumClicksMismatch(jointInputs?.datumClicks ?? null, datumFrame) : null;
+  const datumMismatch = multiCamera
+    ? datumClicksMismatch(jointInputs?.datumClicks ?? null, frameCamera, datumFrame) : null;
 
-  /** Multi-camera: remove camera 1's stored datum clicks from the image they were made on. */
+  /** Multi-camera: remove the stored datum clicks from the camera and image they were made on. */
   const removeClicks = clicks.removeClicks;
   const clearDatumClicks = useCallback(() => {
-    if (frameCamera == null || storedDatumFrame == null) return;
-    void removeClicks({ camera: frameCamera, frame: storedDatumFrame });
-  }, [frameCamera, storedDatumFrame, removeClicks]);
+    if (storedDatumCamera == null || storedDatumFrame == null) return;
+    void removeClicks({ camera: storedDatumCamera, frame: storedDatumFrame });
+  }, [storedDatumCamera, storedDatumFrame, removeClicks]);
 
   // ---------- Typed origin (a datum without clicks) ----------
   const [originX, setOriginX] = useState('');

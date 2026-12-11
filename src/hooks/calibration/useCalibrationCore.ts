@@ -1085,14 +1085,17 @@ export function useCalibrationCore({
           ...jointResolveBody(), cached_only: true,
         }));
         if (!detectionsSeq.isCurrent(token)) return;
-        setDetectionsStale(null);
         if (answer.kind === 'resolved') {
+          setDetectionsStale(null);
           takeJointResolve(answer.resolve);
           const notSaved = jointNotSaved(answer.resolve);
           if (notSaved) setDetectError(notSaved);
           return;
         }
         clearDetections();
+        // Saved under other settings: the backend's sentence says what changed, shown as the
+        // single-camera restore shows its own.
+        setDetectionsStale(answer.kind === 'stale' ? answer.staleReason : null);
         if (answer.kind === 'failed') setDetectError(`Could not read saved detections: ${answer.error}`);
       } catch (e) {
         if (!detectionsSeq.isCurrent(token)) return;
@@ -1157,8 +1160,8 @@ export function useCalibrationCore({
           ...jointResolveBody(), refresh: true,
         }));
         if (!detectionsSeq.isCurrent(token)) return;
-        if (answer.kind === 'not_detected') {
-          throw new Error('resolve_grid answered a Detect that nothing is detected, which only a cached read may answer');
+        if (answer.kind === 'not_detected' || answer.kind === 'stale') {
+          throw new Error(`resolve_grid answered a Detect with ${answer.kind}, which only a cached read may answer`);
         }
         if (answer.kind === 'failed') {
           setDetectError(`Detection failed: ${answer.error}`);
@@ -1404,14 +1407,14 @@ export function useCalibrationCore({
     (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
 
   // ---------- Stored clicks the tab shows ----------
-  // A joint rig's datum click record is camera 1's, shown on the image it was clicked on (which
-  // may no longer be the Datum view: that mismatch is refused, never moved to the new image).
+  // A joint rig's datum click record is shown on the camera and image it was clicked on (which
+  // may no longer be the datum camera or the Datum view: that mismatch is refused, never moved).
   const jointDatum = jointInputs?.datumClicks ?? null;
   const shownStoredClicks = useMemo((): StoredClicks => {
     if (!multiCamera) return storedClicks;
-    if (jointDatum == null || cameras.length === 0) return {};
-    return { [String(cameras[0])]: { [String(jointDatum.frame)]: jointDatum.record } };
-  }, [multiCamera, storedClicks, jointDatum, cameras]);
+    if (jointDatum == null) return {};
+    return { [String(jointDatum.camera)]: { [String(jointDatum.frame)]: jointDatum.record } };
+  }, [multiCamera, storedClicks, jointDatum]);
 
   /** Land a pending settings save now: a route that reads the settings file (the joint generate) waits for it. */
   const flushSettings = settingsSave.flush;
