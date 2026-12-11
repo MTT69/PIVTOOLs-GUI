@@ -1,38 +1,44 @@
 "use client";
-import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Camera, CheckCircle2, Loader2 } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NumberField, NumberInput } from "@/components/shared/NumberField";
-import { useNumberField } from "@/hooks/useNumberField";
-import { FRAME_NUMBER, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
-import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { InterpolatorSelect } from "./InterpolatorSelect";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { AlertTriangle, Eye, EyeOff, CheckCircle2, Loader2, Camera } from "lucide-react";
-import { useStereoCalibration } from "@/hooks/useStereoCalibration";
-import { SelfCalibrationSection } from "@/components/setup/SelfCalibrationSection";
+import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { NumberField } from "@/components/shared/NumberField";
+import { PathPicker } from "@/components/shared/PathPicker";
+import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
+import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
+import CalibrationImageViewer, { type FrameDetectionData } from "@/components/viewer/CalibrationImageViewer";
+import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import { ValidationAlert } from "@/components/setup/ValidationAlert";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
 import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/components/setup/CameraSubfolderInputs";
-import { PathPicker } from "@/components/shared/PathPicker";
 import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
-import CalibrationImageViewer, { FrameDetectionData } from "@/components/viewer/CalibrationImageViewer";
+import { SelfCalibrationSection } from "@/components/setup/SelfCalibrationSection";
+import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
+import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
+import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
+import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
+import { PairSaveRow, SameDotsPair, type SameDotsSide } from "@/components/setup/calibration/SameDotsPair";
+import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePanel";
+import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
+import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
+import { type BoardBlock } from "@/lib/calibrationBoard";
+import { LEVEL_LABEL, viewKey } from "@/lib/calibrationClicks";
+import { levelledLines, levelledPoints } from "@/lib/steppedOverlay";
 import {
-  useWorldFrame,
-  WorldFrameControls,
-  getWorldFrameMarkers,
-} from "@/components/setup/WorldFrameSetup";
-import { CameraSelectItem } from "@/components/shared/CameraName";
-import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
+  type StereoConfig, type StereoModel, STEREO_CONFIGS, useStereoCalibration,
+} from "@/hooks/calibration/useStereoCalibration";
 
 interface StereoCalibrationProps {
   config: any;
@@ -42,766 +48,632 @@ interface StereoCalibrationProps {
   refetchConfig: () => Promise<void>;
 }
 
+/** `calibration.active` of this tab. */
+const STEREO_METHOD = "stereo";
+
+/** What each stereo configuration means to the user. */
+const STEREO_CONFIG_TEXT: Record<StereoConfig, string> = {
+  auto: "Auto (read from the detections)",
+  same_side: "Same side (both cameras see the front face)",
+  transmission: "Transmission (one camera sees the plate from behind)",
+};
+
+/** The world frame a generate will take, before there is a saved model to draw it from. */
+function pendingFrameText(board: BoardBlock | null, datumClicked: boolean): string {
+  if (datumClicked) return "from your 3 clicks (origin, +X, +Y) on camera 1's datum view";
+  if (board == null) return "from the board, once one is chosen";
+  if (board.kind === "preset") return "from the board's fiducial marks on camera 1's datum view";
+  if (board.kind === "charuco") {
+    return "image-anchored on camera 1's datum view (+X the board axis nearest image-right, +Y the axis nearest image-up, the origin the board's bottom-left corner), unless you click the origin, +X and +Y corners there";
+  }
+  return "from 3 clicks on camera 1's datum view, which a custom dot board needs";
+}
+
 export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
-  config,
-  updateConfig,
-  cameraOptions,
-  sourcePaths,
-  refetchConfig,
+  config, updateConfig, cameraOptions, sourcePaths, refetchConfig,
 }) => {
-  const calibration = useStereoCalibration(cameraOptions, sourcePaths, refetchConfig);
+  const s = useStereoCalibration(cameraOptions, refetchConfig);
+  const { core, clicks } = s;
+  const { cam1, cam2, activeCam, setActiveCam, datumFrame, sourcePathIdx, board } = core;
 
-  const {
-    // Source selection
-    sourcePathIdx,
-    setSourcePathIdx,
-    cam1,
-    setCam1,
-    cam2,
-    setCam2,
-
-    // Active camera for viewer
-    activeCam,
-    setActiveCam,
-
-    // Image config
-    imageFormat,
-    setImageFormat,
-    imageType,
-    setImageType,
-    numImages,
-    setNumImages,
-    zeroBasedIndexing,
-    setZeroBasedIndexing,
-    calibrationSources,
-    setSourcePath,
-    pickSourcePath,
-    leaveSourcePath,
-    sourceLine,
-    applyDetectedCameras,
-    useCameraSubfolders,
-    setUseCameraSubfolders,
-    cameraSubfolders,
-    setSubfolderFor,
-    frameCount,
-    autoViewCountText,
-
-    // Grid params (pattern cols/rows auto-detected)
-    dotSpacingMm,
-    setDotSpacingMm,
-    dt,
-    setDt,
-    datumFrame,
-    setDatumFrame,
-    fixK2,
-    setFixK2,
-    showFixK2,
-
-    // Validation
-    validation,
-    viewerRefreshKey,
-    validating,
-    diagnosis,
-    applySuggestion,
-
-    // Calibration job tracking
-    jobStatus,
-    isCalibrating,
-
-    // Reconstruction job tracking
-    applyJobs,
-    isReconstructing,
-    cancelApply,
-    changedSinceGenerate,
-    modelLoadError,
-
-    // Model and detections
-    stereoModel,
-    detectionsCam1,
-    detectionsCam2,
-    modelLoading,
-    detectError,
-    detectionsStale,
-    detecting,
-    hasModel,
-
-    // Overlay toggle
-    showOverlay,
-    setShowOverlay,
-
-    // Model restore
-    loadedWorldFrame,
-    loadedWorldFrame2,
-
-    // Actions
-    generateStereoModel,
-    reconstructVectors,
-    interpolator,
-    setInterpolator,
-    detectFrame,
-    detectAllViews,
-  } = calibration;
-
-  // Track the frame currently shown in the viewer (1-based, matches datumFrame).
-  // Stable handler so the viewer's onFrameChange effect never re-fires from closure identity.
-  const [currentFrame, setCurrentFrame] = useState<number>(datumFrame);
+  // ---------- Viewer: the shown camera and view, the overlay, the click session ----------
+  const [currentFrame, setCurrentFrame] = useState<number | null>(null);
   const handleFrameChange = useCallback((idx: number) => setCurrentFrame(idx), []);
-  const datumNum = datumFrame;
-  const onDatumFrame = currentFrame === datumNum;
-
-  // World-frame (coordinate-system x,y) pickers, one per camera, on the datum frame. Dotboard
-  // grid indices are re-zeroed per view, so camera 2's origin/+X/+Y must mark the SAME physical
-  // dots as camera 1's for the backend to label camera 2's features (`clicks2`). Camera 1's
-  // origin mm names the origin for both.
-  const boardParams = useCallback(() => {
-    // Empty spacing is omitted — the backend falls to the sidecar value or errors.
-    const v = numOrNull(dotSpacingMm);
-    return v === null ? {} : { dot_spacing_mm: v };
-  }, [dotSpacingMm]);
-  const wf1 = useWorldFrame({ board: "dotboard", camera: cam1, sourcePathIdx, datumFrame, boardParams, imageFormat, imageType });
-  const wf2 = useWorldFrame({ board: "dotboard", camera: cam2, sourcePathIdx, datumFrame, boardParams, imageFormat, imageType });
-  const wfActive = activeCam === cam2 ? wf2 : wf1;
-  const wfOnDatum = onDatumFrame;
-  const wfIsSelecting = wfOnDatum && wfActive.mode !== "none";
-  const bothFramesSet = wf1.complete && wf2.complete;
-  // Which camera still needs its picks, for the Generate tooltip and the hint line.
-  const missingFrameCam = !wf1.complete ? cam1 : !wf2.complete ? cam2 : null;
-
-  // Six-step sequence (stepped-tab pattern): camera 1's Origin → +X → +Y, then the viewer
-  // switches to camera 2 and its Origin pick starts. Only a user pick advances it — a restore
-  // completes camera 1 without ever entering a pick mode.
-  const pickingCam1 = useRef(false);
+  const shownCam = activeCam ?? cam1;
+  const { isStepped, loadPose } = s;
   useEffect(() => {
-    if (wf1.mode !== "none") pickingCam1.current = true;
-  }, [wf1.mode]);
-  useEffect(() => {
-    if (!wf1.complete || !pickingCam1.current) return;
-    pickingCam1.current = false;
-    if (wf2.complete) return;
-    setActiveCam(cam2);
-    void wf2.startPick("origin");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wf1.complete]);
-  useEffect(() => {
-    pickingCam1.current = false;
-  }, [cam1, cam2, sourcePathIdx, datumFrame]);
+    if (isStepped && shownCam != null && currentFrame != null) void loadPose(shownCam, currentFrame);
+  }, [isStepped, shownCam, currentFrame, loadPose]);
 
-  // When a saved stereo model loads (or inputs.mat holds picks after a model delete), restore
-  // both cameras' world frames. The dots themselves are restored from inputs.mat by the hook's
-  // own effect, independently of whether a model exists.
-  React.useEffect(() => {
-    if (loadedWorldFrame) wf1.restore(loadedWorldFrame);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedWorldFrame]);
-  React.useEffect(() => {
-    if (loadedWorldFrame2) wf2.restore(loadedWorldFrame2);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedWorldFrame2]);
-
-  /** Generate with both cameras' picks: `clicks` (cam1 + origin mm) and `clicks2` (cam2). */
-  const generateWithFrames = async (opts?: { forceRedetect?: boolean }) => {
-    const p2 = wf2.payload;
-    await generateStereoModel(wf1.payload, {
-      ...opts,
-      clicks2: p2 ? { origin: p2.origin, x_axis: p2.x_axis, y_axis: p2.y_axis } : null,
-    });
-    detectFrame(currentFrame, cam1);
-    detectFrame(currentFrame, cam2);
-    setShowOverlay(true);
-  };
-  React.useEffect(() => {
-    if (hasModel) setShowOverlay(true);
-  }, [hasModel, setShowOverlay]);
-
-  // Local state
-  // Open by default (2026-09-16): frames are warmed on validation and the dot
-  // overlay is restored from the sidecar, so the viewer costs nothing to show.
-  const [showImageViewer, setShowImageViewer] = useState(true);
-  // PIV result type for the apply step — rig.piv_type in the per-source settings
-  // sidecar, hydrated and persisted (debounced) by the calibration hook.
-  const reconstructTypeName = calibration.pivType;
-  // PIV datasets the saved model can be applied to (Settings → Directories).
-  const basePaths: string[] = config.paths.base_paths;
-  const handleReconstructTypeChange = (value: 'instantaneous' | 'ensemble') =>
-    calibration.setPivType(value);
-
-
-
-  // Δt and the dot spacing (blank = unset, omitted from requests) and the 1-based datum frame.
-  // Text that does not read shows its error under the box and changes nothing.
-  const dtField = useNumberField({ value: numOrNull(dt), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { setDt(numberFieldText(v)); return true; } });
-  const dotSpacingField = useNumberField({
-    value: numOrNull(dotSpacingMm),
-    rule: ANY_NUMBER_OR_AUTO,
-    onCommit: (v) => { setDotSpacingMm(v === null ? '' : String(v)); return true; },
-  });
-  const datumFrameField = useNumberField({
-    value: datumFrame,
-    rule: FRAME_NUMBER,
-    onCommit: (v) => { setDatumFrame(v); return true; },
-  });
-
-  // Convert active camera's detections to viewer format.
-  const savedDetections = useMemo((): Record<number, FrameDetectionData> | undefined => {
-    const detections = activeCam === cam1 ? detectionsCam1 : detectionsCam2;
-    if (!detections || Object.keys(detections).length === 0) return undefined;
-    const result: Record<number, FrameDetectionData> = {};
-    for (const [key, value] of Object.entries(detections)) {
-      const frameIdx = parseInt(key, 10);
-      if (!isNaN(frameIdx) && value.grid_points) {
-        result[frameIdx] = {
-          grid_points: value.grid_points,
-          grid_indices: value.grid_indices,
-        };
+  /** One camera's detected points by view, as the viewers draw them; undefined when it has none. */
+  const detectionsOf = useCallback((cam: number): Record<number, FrameDetectionData> | undefined => {
+    const out: Record<number, FrameDetectionData> = {};
+    if (isStepped) {
+      for (const [f, pose] of Object.entries(s.steppedOverlay[cam] ?? {})) {
+        out[Number(f)] = { grid_points: pose.points, grid_indices: pose.indices };
+      }
+    } else {
+      for (const [f, det] of Object.entries(core.detections[cam] ?? {})) {
+        out[Number(f)] = { grid_points: det.grid_points, grid_indices: det.grid_indices };
       }
     }
-    return Object.keys(result).length > 0 ? result : undefined;
-  }, [detectionsCam1, detectionsCam2, activeCam, cam1]);
+    return Object.keys(out).length > 0 ? out : undefined;
+  }, [isStepped, s.steppedOverlay, core.detections]);
+  const savedDetections = useMemo(
+    () => (shownCam == null ? undefined : detectionsOf(shownCam)), [shownCam, detectionsOf]);
+
+  // A stepped pose is drawn level by level, each lattice's grid on its own.
+  const steppedShown = isStepped && shownCam != null && currentFrame != null && core.showOverlay
+    ? s.steppedOverlay[shownCam]?.[currentFrame] ?? null
+    : null;
+  const steppedShownPoints = useMemo(() => (steppedShown ? levelledPoints(steppedShown) : undefined), [steppedShown]);
+  const steppedGrid = useMemo(() => (steppedShown ? levelledLines(steppedShown) : undefined), [steppedShown]);
+
+  const target = clicks.target;
+  const onTarget = target != null && shownCam === target.camera && currentFrame === target.frame;
+  const pointNoun = board?.kind === "charuco" ? "corner" : "dot";
+  const markers: MarkerPoint[] = onTarget ? clicks.markers : [];
+
+  // ---------- Both cameras at a view tied by clicks, side by side ----------
+  const { sameDots } = s;
+  const pairFrame = sameDots.frame;
+  useEffect(() => {
+    if (!isStepped || pairFrame == null || cam1 == null || cam2 == null) return;
+    void loadPose(cam1, pairFrame);
+    void loadPose(cam2, pairFrame);
+  }, [isStepped, pairFrame, cam1, cam2, loadPose]);
+  /** One camera's side of the pair: its clicks, and what its viewer draws (a stepped pose level by level). */
+  const pairSide = (picks: typeof sameDots.a, cam: number, frame: number): SameDotsSide => {
+    const pose = isStepped && core.showOverlay ? s.steppedOverlay[cam]?.[frame] ?? null : null;
+    return {
+      picks,
+      title: <><CameraName camera={cam} />{cam === cam1 ? " (camera 1)" : " (camera 2)"}, view {frame}</>,
+      note: cam === cam1 && frame === datumFrame ? "These clicks also set the world frame." : null,
+      detections: detectionsOf(cam),
+      overlayPoints: pose ? levelledPoints(pose) : undefined,
+      overlayLines: pose ? levelledLines(pose) : undefined,
+    };
+  };
+
+  // ---------- Form fields ----------
+  const basePaths: string[] = config.paths.base_paths;
+  const model = s.stereoModel;
+  const hasModel = model != null;
+
+  if (cameraOptions.length < 2) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Stereo calibration</CardTitle></CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            Stereo calibration needs two cameras. Set the camera count in Setup to 2 or more.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
-    <CameraIdentityProvider identities={calibration.cameraIdentities}>
+    <CameraIdentityProvider identities={core.cameraIdentities}>
     <div className="space-y-6">
-      {/* Main Configuration Card */}
       <Card>
         <CardHeader>
-          <CardTitle>Stereo Dotboard Calibration</CardTitle>
+          <CardTitle>Stereo calibration</CardTitle>
           <CardDescription>
-            Configure and run stereo calibration for 3D velocity reconstruction
+            Two pinhole cameras and their relative pose, for 3-component vectors. The board picks the detector;
+            the world frame is camera 1&apos;s.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          {/* Section 1: Calibration Source Path (primary input) */}
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Calibration Images Location</label>
-            <PathPicker
-              value={calibrationSources[sourcePathIdx] || ""}
-              onChange={setSourcePath}
-              onPick={pickSourcePath}
-              onBlurPath={leaveSourcePath}
-              placeholder="/path/to/calibration/images"
-              aria-label="Calibration images location"
-              dialogTitle="Choose the calibration images"
-            />
-            <CalibrationSourceLine
-              line={sourceLine}
-              onPickRecording={pickSourcePath}
-              onApplyCameras={applyDetectedCameras}
-            />
-            <p className="text-xs text-muted-foreground">
-              Full path to directory containing calibration images. Camera subfolders (if enabled) are relative to this path.
-            </p>
-          </div>
-
-          {/* Section 2: Base Path and Camera Selection */}
-          <div className="grid md:grid-cols-3 gap-4">
-            <div>
-              <label className="text-sm font-medium">Base Path</label>
-              <Select value={String(sourcePathIdx)} onValueChange={v => setSourcePathIdx(Number(v))}>
-                <SelectTrigger><SelectValue placeholder="Pick base path" /></SelectTrigger>
-                <SelectContent>
-                  {sourcePaths.map((p, i) => (
-                    <SelectItem key={i} value={String(i)}>{p}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground mt-1">Picks which calibration source this tab edits, one per PIV source path (Settings → Directories). Models are saved in the calibration source folder.</p>
+          {core.loadError && (
+            <div role="alert" className="text-sm text-red-700 flex items-center gap-1">
+              <AlertTriangle className="h-4 w-4 shrink-0" />{core.loadError}
             </div>
-            <div>
-              <label className="text-sm font-medium">Camera 1 (world-frame reference)</label>
-              <Select value={String(cam1)} onValueChange={v => setCam1(Number(v))}>
-                <SelectTrigger><SelectValue placeholder="Select camera 1" /></SelectTrigger>
-                <SelectContent>
-                  {cameraOptions.map((c) => (
-                    <CameraSelectItem key={c} camera={c} disabled={c === cam2} />
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <label className="text-sm font-medium">Camera 2</label>
-              <Select value={String(cam2)} onValueChange={v => setCam2(Number(v))}>
-                <SelectTrigger><SelectValue placeholder="Select camera 2" /></SelectTrigger>
-                <SelectContent>
-                  {cameraOptions.map((c) => (
-                    <CameraSelectItem key={c} camera={c} disabled={c === cam1} />
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {/* Section 3: Image Configuration */}
-          <div className="grid md:grid-cols-3 gap-4">
-            <div>
-              <label className="text-sm font-medium">Image Type</label>
-              <Select value={imageType} onValueChange={setImageType}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="standard">Standard (TIFF/PNG/JPG)</SelectItem>
-                  <SelectItem value="cine">Phantom CINE</SelectItem>
-                  <SelectItem value="lavision_set">LaVision recording (.set + .ims folder)</SelectItem>
-                  <SelectItem value="lavision_im7">LaVision images (.im7)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <label className="text-sm font-medium">Image Format</label>
-              <Input
-                value={imageFormat}
-                onChange={e => setImageFormat(e.target.value)}
-                placeholder="calib%05d.tif"
-              />
-            </div>
-            <div>
-              <label className="text-sm font-medium">Number of Images</label>
-              <NumberField
-                value={positiveIntOrNull(numImages)}
-                rule={VIEW_COUNT}
-                placeholder="auto"
-                onCommit={(v) => { setNumImages(numberFieldText(v)); return true; }}
-              />
-              <p className="text-xs text-muted-foreground mt-1">Leave blank to count the images found.</p>
-              {autoViewCountText && <p className="text-xs text-muted-foreground">{autoViewCountText}</p>}
-            </div>
-          </div>
-
-          <FirstFrameNumber imageType={imageType} zeroBased={zeroBasedIndexing} onChange={setZeroBasedIndexing} />
-
-          <Im7SubfolderToggle
-            id="stereo-dotboard-use-camera-subfolders"
-            imageType={imageType}
-            cameraCount={config?.paths?.camera_count}
-            checked={useCameraSubfolders}
-            onCheckedChange={setUseCameraSubfolders}
-          />
-
-          {/* Fix radial k2 = 0 — only relevant with <3 frames, where k2 is unconstrained */}
-          {showFixK2 && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="stereo-dotboard-fix-k2"
-                  checked={fixK2}
-                  onCheckedChange={setFixK2}
-                />
-                <Label htmlFor="stereo-dotboard-fix-k2" className="text-sm">
-                  Fix radial k2 = 0 (few views)
-                </Label>
-              </div>
-              <p className="text-xs text-muted-foreground ml-10">
-                {fixK2
-                  ? "k2 fixed at 0 — recommended below 3 frames, where one near-planar view cannot constrain the r⁴ radial term and a free k2 corrupts focal length and stereo angle."
-                  : "k2 fit freely — only do this if you trust a single view to pin the r⁴ radial term."
-                }
-              </p>
+          )}
+          {s.modelReadError && (
+            <div role="alert" className="text-sm text-red-700 flex items-center gap-1">
+              <AlertTriangle className="h-4 w-4 shrink-0" />{s.modelReadError}
             </div>
           )}
 
-          {/* Camera Subfolder Names - only show when using camera subfolders */}
-          {usesCameraFolders(imageType, config?.paths?.camera_count, useCameraSubfolders) && (
-            <CameraSubfolderInputs
-              cameras={[cam1, cam2]}
-              cameraSubfolders={cameraSubfolders}
-              setSubfolderFor={setSubfolderFor}
-              sourcePath={calibrationSources[sourcePathIdx] || ""}
-            />
-          )}
-
-          {/* Section 3: Stereo Validation Status */}
-          {validation && (
-            <div className="space-y-2">
-              <ValidationAlert
-                validation={{
-                  valid: validation.valid,
-                  checked: !validating,
-                  error: validation.error || null,
-                }}
-                pendingLabel="Validating…"
-                customSuccessMessage={
-                  validation.valid
-                    ? `Found ${validation.matching_count} matching calibration image pairs`
-                    : undefined
-                }
-              />
-              {/* Per-camera details */}
-              {!validating && validation.cam1 && validation.cam2 && (
-                <div className="flex gap-4 text-xs text-muted-foreground">
-                  <span className={validation.cam1.valid ? "text-green-600" : "text-red-500"}>
-                    Cam {cam1}: {validation.cam1.found_count} images
-                    {validation.cam1.error && ` (${validation.cam1.error})`}
-                  </span>
-                  <span className={validation.cam2.valid ? "text-green-600" : "text-red-500"}>
-                    Cam {cam2}: {validation.cam2.found_count} images
-                    {validation.cam2.error && ` (${validation.cam2.error})`}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          <SourceDiagnosis entries={diagnosis} onApply={applySuggestion} busy={validating} />
-
-          {/* Section 4: Grid Parameters */}
-          <div className="border-t pt-4">
-            <h3 className="text-sm font-semibold mb-3">Grid Detection Parameters</h3>
-            <p className="text-xs text-muted-foreground mb-3">
-              Grid dimensions are automatically detected using RANSAC-based analysis. The world frame is
-              defined on Camera 1 (optionally refined with the picker below).
-            </p>
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {/* ---------- Camera pair ---------- */}
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Cameras</h3>
+            <div className="grid md:grid-cols-3 gap-4">
               <div>
-                <label className="text-sm font-medium">Dot Spacing (mm)</label>
-                <NumberInput field={dotSpacingField} />
-                <p className="text-xs text-muted-foreground mt-1">Physical spacing between dots</p>
-              </div>
-              <div>
-                <label className="text-sm font-medium">Δt (seconds)</label>
-                <NumberInput field={dtField} />
-                <p className="text-xs text-muted-foreground mt-1">Time step between frames</p>
-              </div>
-              <div>
-                <label className="text-sm font-medium">Datum Frame</label>
-                <NumberInput field={datumFrameField} />
-                <p className="text-xs text-muted-foreground mt-1">World origin image (1-based)</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 5: Image Viewer Toggle */}
-          {validation?.valid && (
-            <div className="flex items-center gap-4">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowImageViewer(!showImageViewer)}
-                className="flex items-center gap-2"
-              >
-                {showImageViewer ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                {showImageViewer ? 'Hide Image Viewer' : 'Browse Calibration Images'}
-              </Button>
-
-              {/* Camera Toggle (shown when viewer is visible) */}
-              {showImageViewer && (
-                <div className="flex items-center gap-1 bg-muted rounded-md p-1">
-                  <Button
-                    variant={activeCam === cam1 ? "default" : "ghost"}
-                    size="sm"
-                    onClick={() => setActiveCam(cam1)}
-                    className="h-7 px-3"
-                  >
-                    <Camera className="h-3 w-3 mr-1" />
-                    Cam {cam1}
-                  </Button>
-                  <Button
-                    variant={activeCam === cam2 ? "default" : "ghost"}
-                    size="sm"
-                    onClick={() => setActiveCam(cam2)}
-                    className="h-7 px-3"
-                  >
-                    <Camera className="h-3 w-3 mr-1" />
-                    Cam {cam2}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Section 6: Image Viewer with Overlay + world-frame picking (cam1 only) */}
-          {showImageViewer && validation?.valid && (
-            <CalibrationImageViewer
-              backendUrl="/backend"
-              sourcePathIdx={sourcePathIdx}
-              camera={activeCam}
-              numImages={frameCount}
-              refreshKey={viewerRefreshKey}
-              stereoParams={{ cam1, cam2 }}
-              onFrameChange={handleFrameChange}
-              savedDetections={savedDetections}
-              showSavedOverlay={showOverlay}
-              onSavedOverlayChange={setShowOverlay}
-              pointSelectMode={wfIsSelecting}
-              onPointSelect={(px, py) => { if (wfIsSelecting) wfActive.handlePoint(px, py); }}
-              selectedMarkers={wfOnDatum ? getWorldFrameMarkers(wfActive) : []}
-              detectionLoading={modelLoading}
-              settingsBarExtras={
-                <div className="flex items-center gap-3 flex-wrap">
-                  <Button
-                    variant="outline" size="sm" disabled={wf1.busy || wf2.busy || detecting}
-                    onClick={async () => {
-                      // Both cameras' datum detections, so either camera can be picked on.
-                      await wf1.prepare();
-                      await wf2.prepare();
-                      await detectAllViews();
-                      setShowOverlay(true);
-                    }}
-                  >
-                    {(wf1.busy || wf2.busy || detecting) && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}Detect Dots
-                  </Button>
-                  {wfOnDatum ? (
-                    <WorldFrameControls
-                      wf={wfActive}
-                      label={`Cam ${activeCam} frame:`}
-                      showOriginMm={activeCam === cam1}
-                    />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      World frame is picked on both cameras, datum frame {datumNum}.
-                    </span>
-                  )}
-                </div>
-              }
-            />
-          )}
-
-          {/* Section 7: Action Buttons */}
-          <div className="border-t pt-4">
-            <div className="flex gap-3 items-center flex-wrap">
-              {/* Generate Stereo Model */}
-              <Button
-                onClick={() => generateWithFrames()}
-                disabled={isCalibrating || !validation?.valid || !bothFramesSet}
-                title={missingFrameCam !== null
-                  ? `Set the world frame on Camera ${missingFrameCam} first: Detect Dots → Origin → +X → +Y`
-                  : undefined}
-                className="bg-blue-600 hover:bg-blue-700 text-white"
-              >
-                {isCalibrating ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Generating...
-                  </>
-                ) : (
-                  'Generate Stereo Model'
-                )}
-              </Button>
-
-              {/* Re-detect: ignore the cached detections and detect fresh, then recalibrate */}
-              <Button
-                variant="outline"
-                onClick={() => generateWithFrames({ forceRedetect: true })}
-                disabled={isCalibrating || !validation?.valid || !bothFramesSet}
-                title="Ignore cached detections and re-detect from the images, then recalibrate"
-              >
-                Re-detect
-              </Button>
-
-              {/* Reconstruct 3D Vectors: PIV type, cam2 interpolator, target datasets */}
-              <div className="flex gap-2 items-center flex-wrap">
-                <span className="text-sm font-medium">Reconstruct 3D vectors:</span>
-                <Select value={reconstructTypeName} onValueChange={handleReconstructTypeChange} disabled={isReconstructing}>
-                  <SelectTrigger className="w-[130px]">
-                    <SelectValue />
-                  </SelectTrigger>
+                <label className="text-sm font-medium">Base path</label>
+                <Select value={String(sourcePathIdx)} onValueChange={(v) => core.setSourcePathIdx(Number(v))}>
+                  <SelectTrigger><SelectValue placeholder="Pick base path" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="instantaneous">Instantaneous</SelectItem>
-                    <SelectItem value="ensemble">Ensemble</SelectItem>
+                    {sourcePaths.map((p, i) => <SelectItem key={i} value={String(i)}>{p}</SelectItem>)}
                   </SelectContent>
                 </Select>
-                <InterpolatorSelect value={interpolator} onValueChange={setInterpolator} disabled={isReconstructing} />
-                <ApplyDatasetButtons
-                  basePaths={basePaths}
-                  defaultIdx={defaultDatasetIdx(config)}
-                  jobs={applyJobs}
-                  onApply={datasets => reconstructVectors(reconstructTypeName, datasets)}
-                  disabled={!hasModel}
-                  title={!hasModel ? "Generate or load a stereo model first" : "Reconstruct 3D velocity vectors"}
-                  buttonClassName="border border-green-500 bg-white text-green-700 hover:bg-green-50"
-                />
+                <p className="text-xs text-muted-foreground mt-1">
+                  Which calibration source this tab edits, one per PIV source path (Settings → Directories).
+                </p>
               </div>
-
-              {/* Set as Active Method */}
-              <SetActiveButton method="stereo_dotboard" config={config} updateConfig={updateConfig} />
+              <div>
+                <label className="text-sm font-medium">Camera 1 (sets the world frame)</label>
+                <Select value={cam1 == null ? undefined : String(cam1)} onValueChange={(v) => core.setCam1(Number(v))}
+                  disabled={!core.formReady}>
+                  <SelectTrigger><SelectValue placeholder="loading" /></SelectTrigger>
+                  <SelectContent>
+                    {cameraOptions.map((c) => <CameraSelectItem key={c} camera={c} disabled={c === cam2} />)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <label className="text-sm font-medium">Camera 2</label>
+                <Select value={cam2 == null ? undefined : String(cam2)} onValueChange={(v) => core.setCam2(Number(v))}
+                  disabled={!core.formReady}>
+                  <SelectTrigger><SelectValue placeholder="loading" /></SelectTrigger>
+                  <SelectContent>
+                    {cameraOptions.map((c) => <CameraSelectItem key={c} camera={c} disabled={c === cam1} />)}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
+          </section>
 
-            {validation?.valid && missingFrameCam !== null && (
-              <p className="text-xs text-muted-foreground mt-2">
-                Set the coordinate frame on both cameras before generating: open the viewer, click <strong>Detect Dots</strong>, then pick <strong>Origin → +X → +Y</strong> on the datum frame of Camera {cam1}, then the <strong>same three dots</strong> on Camera {cam2} (the viewer switches over). Camera {missingFrameCam} is not set yet.
-              </p>
-            )}
-
-            <ChangedSinceGenerate fields={changedSinceGenerate} />
-
-            {modelLoadError && (
-              <div className="text-sm text-red-600 flex items-center gap-1 mt-2">
-                <AlertTriangle className="h-4 w-4" />
-                {modelLoadError}
-              </div>
-            )}
-
-            {detectionsStale && (
-              <div className="text-sm text-gray-500">
-                {detectionsStale}
-              </div>
-            )}
-
-            {detectError && (
-              <div className="text-sm text-amber-600 flex items-center gap-1 mt-2">
-                <AlertTriangle className="h-4 w-4" />
-                {detectError}
-              </div>
-            )}
-
-            {/* Calibration Job Progress */}
-            {jobStatus && (jobStatus.status === 'running' || jobStatus.status === 'starting') && (
-              <div className="mt-4 p-3 border rounded bg-blue-50">
-                <div className="flex items-center gap-2 text-sm mb-2">
-                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-                  <strong>Stereo Calibration:</strong>
-                  <span className="capitalize">{jobStatus.stage || jobStatus.status}</span>
-                </div>
-                <div className="w-full bg-gray-200 h-2 rounded overflow-hidden">
-                  <div
-                    className="h-2 bg-blue-600 transition-all"
-                    style={{ width: `${jobStatus.progress || 0}%` }}
+          {!core.formReady || cam1 == null || cam2 == null || datumFrame == null ? (
+            !core.loadError && <p className="text-sm text-muted-foreground">Loading the calibration settings…</p>
+          ) : (
+            <>
+              {/* ---------- Images ---------- */}
+              <section className="space-y-4 border-t pt-4">
+                <h3 className="text-sm font-semibold">Images</h3>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Calibration images location</label>
+                  <PathPicker
+                    value={core.calibrationSources[sourcePathIdx] || ""}
+                    onChange={core.setSourcePath}
+                    onPick={core.pickSourcePath}
+                    onBlurPath={core.leaveSourcePath}
+                    placeholder="/path/to/calibration/images"
+                    aria-label="Calibration images location"
+                    dialogTitle="Choose the calibration images"
+                  />
+                  <CalibrationSourceLine
+                    line={core.sourceLine}
+                    onPickRecording={core.pickSourcePath}
+                    onApplyCameras={core.applyDetectedCameras}
                   />
                 </div>
-                <div className="text-xs text-muted-foreground mt-1">
-                  Progress: {jobStatus.progress?.toFixed(0) || 0}%
-                  {jobStatus.processed_pairs !== undefined && (
-                    <span> | Pairs: {jobStatus.processed_pairs}/{jobStatus.total_pairs ?? '?'}</span>
+                <div className="grid md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="text-sm font-medium">Image type</label>
+                    <Select value={core.imageType || undefined} onValueChange={core.setImageType}>
+                      <SelectTrigger><SelectValue placeholder="Pick the image type" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="standard">Standard (TIFF/PNG/JPG)</SelectItem>
+                        <SelectItem value="cine">Phantom CINE</SelectItem>
+                        <SelectItem value="lavision_set">LaVision recording (.set + .ims folder)</SelectItem>
+                        <SelectItem value="lavision_im7">LaVision images (.im7)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium">Image format</label>
+                    <Input value={core.imageFormat} onChange={(e) => core.setImageFormat(e.target.value)} placeholder="calib%05d.tif" />
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium">Number of views</label>
+                    <NumberField
+                      value={positiveIntOrNull(core.numImages)}
+                      rule={VIEW_COUNT}
+                      placeholder="auto"
+                      onCommit={(v) => { core.setNumImages(numberFieldText(v)); return true; }}
+                    />
+                    <p className="text-xs text-muted-foreground mt-1">Blank counts the images found.</p>
+                    {core.autoViewCountText && <p className="text-xs text-muted-foreground">{core.autoViewCountText}</p>}
+                  </div>
+                </div>
+                {core.zeroBasedIndexing != null && (
+                  <FirstFrameNumber imageType={core.imageType} zeroBased={core.zeroBasedIndexing} onChange={core.setZeroBasedIndexing} />
+                )}
+                {core.useCameraSubfolders != null && (
+                  <>
+                    <Im7SubfolderToggle
+                      id="stereo-use-camera-subfolders"
+                      imageType={core.imageType}
+                      cameraCount={config?.paths?.camera_count}
+                      checked={core.useCameraSubfolders}
+                      onCheckedChange={core.setUseCameraSubfolders}
+                    />
+                    {usesCameraFolders(core.imageType, config?.paths?.camera_count, core.useCameraSubfolders) && (
+                      <CameraSubfolderInputs
+                        cameras={[cam1, cam2]}
+                        cameraSubfolders={core.cameraSubfolders}
+                        setSubfolderFor={core.setSubfolderFor}
+                        sourcePath={core.calibrationSources[sourcePathIdx] || ""}
+                      />
+                    )}
+                  </>
+                )}
+                {core.validation && (
+                  <div className="space-y-1">
+                    <ValidationAlert
+                      validation={{ valid: core.validation.valid, checked: !core.validating, error: core.validation.error || null }}
+                      pendingLabel="Validating…"
+                      customSuccessMessage={core.validation.valid
+                        ? `Found ${core.validation.matching_count} matching view pairs` : undefined}
+                    />
+                    {!core.validating && (
+                      <div className="flex gap-4 text-xs">
+                        {[cam1, cam2].map((c) => {
+                          const v = core.validation?.cameras[c];
+                          return v ? (
+                            <span key={c} className={v.valid ? "text-green-700" : "text-red-700"}>
+                              Camera {c}: {v.found_count} images{v.error ? ` (${v.error})` : ""}
+                            </span>
+                          ) : null;
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <SourceDiagnosis entries={core.diagnosis} onApply={core.applySuggestion} busy={core.validating} />
+                {core.skippedRecords.length > 0 && (
+                  <div role="alert" className="text-xs text-amber-700 space-y-0.5">
+                    <p>These saved models could not be read when this settings form was built from them:</p>
+                    {core.skippedRecords.map((r) => <p key={r} className="font-mono">{r}</p>)}
+                  </div>
+                )}
+              </section>
+
+              {/* ---------- Board ---------- */}
+              <section className="space-y-2 border-t pt-4">
+                <h3 className="text-sm font-semibold">Board</h3>
+                <BoardPicker board={board} loaded={core.formReady} onChange={core.setBoard} idPrefix="stereo" />
+              </section>
+
+              {/* ---------- Detect ---------- */}
+              <section className="space-y-3 border-t pt-4">
+                <h3 className="text-sm font-semibold">Detect</h3>
+                <div className="grid md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="text-sm font-medium">Datum view</label>
+                    <NumberField value={datumFrame} rule={FRAME_NUMBER}
+                      onCommit={(v) => { core.setDatumFrame(v); return true; }} />
+                    <p className="text-xs text-muted-foreground mt-1">
+                      The view (1-based) where camera 1 sets the world frame. Both cameras must label it.
+                    </p>
+                  </div>
+                  {board?.kind === "charuco" && (
+                    <div>
+                      <label className="text-sm font-medium">Minimum corners</label>
+                      <NumberField value={s.minCorners} rule={MIN_CORNERS}
+                        onCommit={(v) => { s.setMinCorners(v); return true; }} />
+                      <p className="text-xs text-muted-foreground mt-1">ChArUco corners a view needs to be used.</p>
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
-
-            {/* Calibration Job Completed */}
-            {jobStatus?.status === 'completed' && (
-              <div className="mt-4 p-3 border rounded bg-green-50 text-green-700 text-sm">
-                <CheckCircle2 className="h-4 w-4 inline mr-2" />
-                Stereo calibration completed successfully!
-                {jobStatus.cam1_rms_error !== undefined && (
-                  <span className="ml-2">RMS Cam {jobStatus.cam1}: {jobStatus.cam1_rms_error?.toFixed(4)} px</span>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <Button variant="outline" onClick={() => void s.detect()}
+                    disabled={s.detecting || board == null || !core.validation?.valid}>
+                    {s.detecting && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
+                    Detect both cameras
+                  </Button>
+                  {s.detecting && s.detectProgress != null && (
+                    <span className="text-xs text-muted-foreground">{s.detectProgress.toFixed(0)}%</span>
+                  )}
+                  {board == null && <span className="text-xs text-muted-foreground">Choose a board first.</span>}
+                </div>
+                {s.detectError && (
+                  <p role="alert" className="text-sm text-amber-700 flex items-center gap-1">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />{s.detectError}
+                  </p>
                 )}
-                {jobStatus.cam2_rms_error !== undefined && (
-                  <span className="ml-2">| RMS Cam {jobStatus.cam2}: {jobStatus.cam2_rms_error?.toFixed(4)} px</span>
+                {core.detectionsStale && !isStepped && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
+                <RedetectNotice reason={s.redetect} detecting={s.detecting} onDetect={() => void s.detect()} />
+                <ClicksIgnoredNote sentence={s.clicksIgnored} />
+                {board != null && board.kind !== "charuco" && s.views.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    The two cameras are matched dot for dot by their labels. Where either camera&apos;s view needs clicks,
+                    click the same three dots (origin, +X and +Y) in both cameras at that view: at {isStepped
+                      ? "the datum view"
+                      : "every view both cameras detect"}. Click on either camera&apos;s row opens both side by side.
+                  </p>
                 )}
-              </div>
-            )}
+                {[cam1, cam2].map((cam) => {
+                  const camViews = s.views.filter((v) => v.camera === cam);
+                  const levels = s.datumLevels.find((d) => d.camera === cam);
+                  return camViews.length === 0 ? null : (
+                    <div key={cam} className="space-y-1">
+                      <h4 className="text-sm font-medium flex items-center gap-1">
+                        <CameraName camera={cam} />{cam === cam1 ? " (camera 1)" : " (camera 2)"}
+                      </h4>
+                      {levels && (
+                        <p className="text-xs text-muted-foreground">
+                          Datum view {levels.frame}: {levels.nNear} dots on the {LEVEL_LABEL[0]}, {levels.nFar} on the {LEVEL_LABEL[1]}.
+                        </p>
+                      )}
+                      <ViewStatusList
+                        views={camViews}
+                        stored={s.storedClicks}
+                        answers={s.answers}
+                        skipped={s.skipped}
+                        activeKey={target ? viewKey(target.camera, target.frame) : null}
+                        canClick={s.canClick}
+                        frameKey={viewKey(cam1, datumFrame)}
+                        pointNoun={pointNoun}
+                        note={s.tieNote}
+                        onClick={(v, record) => { setActiveCam(v.camera); s.clickView(v, record); }}
+                        onSkip={s.skip}
+                        onUnskip={s.unskip}
+                        onClearClicks={(v) => void clicks.removeClicks({ camera: v.camera, frame: v.frame })}
+                        disabled={clicks.busy || s.detecting}
+                      />
+                    </div>
+                  );
+                })}
+                <ClickPanel clicks={clicks} setsWorldFrame={target != null && target.camera === cam1 && target.frame === datumFrame}
+                  pointNoun={pointNoun} />
+                {pairFrame != null && (
+                  <SameDotsPair
+                    header={<div className="text-sm font-medium">Clicking both cameras at view {pairFrame}</div>}
+                    first={pairSide(sameDots.a, cam1, pairFrame)}
+                    second={pairSide(sameDots.b, cam2, pairFrame)}
+                    waiting=""
+                    viewer={{
+                      sourcePathIdx, numImages: core.frameCount, refreshKey: core.viewerRefreshKey,
+                      showOverlay: core.showOverlay, onShowOverlayChange: core.setShowOverlay, loading: core.modelLoading,
+                    }}
+                    busy={sameDots.busy}
+                    pointNoun={pointNoun}
+                    footer={(
+                      <PairSaveRow label="Save clicks" onSave={() => void sameDots.save()} onCancel={sameDots.cancel}
+                        busy={sameDots.busy}
+                        problem={sameDots.a.problem ? `Camera ${cam1}: ${sameDots.a.problem}`
+                          : sameDots.b.problem ? `Camera ${cam2}: ${sameDots.b.problem}` : null}
+                        error={sameDots.error} />
+                    )}
+                  />
+                )}
 
-            {/* Calibration Job Failed */}
-            {jobStatus?.status === 'failed' && (
-              <div className="mt-4 p-3 border rounded bg-red-50 text-red-700 text-sm">
-                <AlertTriangle className="h-4 w-4 inline mr-2" />
-                Error: {jobStatus.error || 'Stereo calibration failed'}
-              </div>
-            )}
+                {core.validation?.valid && shownCam != null && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1 bg-muted rounded-md p-1 w-fit">
+                      {[cam1, cam2].map((c) => (
+                        <Button key={c} variant={shownCam === c ? "default" : "ghost"} size="sm" className="h-7 px-3"
+                          onClick={() => setActiveCam(c)}>
+                          <Camera className="h-3 w-3 mr-1" />Camera {c}
+                        </Button>
+                      ))}
+                    </div>
+                    {isStepped && (
+                      <p className="text-xs text-muted-foreground">
+                        Blue dots are on the {LEVEL_LABEL[0]}, red on the {LEVEL_LABEL[1]}.
+                      </p>
+                    )}
+                    <CalibrationImageViewer
+                      backendUrl="/backend"
+                      sourcePathIdx={sourcePathIdx}
+                      camera={shownCam}
+                      numImages={core.frameCount}
+                      refreshKey={core.viewerRefreshKey}
+                      stereoParams={{ cam1, cam2 }}
+                      onFrameChange={handleFrameChange}
+                      externalFrame={target?.frame}
+                      savedDetections={savedDetections}
+                      showSavedOverlay={core.showOverlay}
+                      onSavedOverlayChange={core.setShowOverlay}
+                      externalOverlayPoints={steppedShownPoints}
+                      externalOverlayLines={steppedGrid}
+                      pointSelectMode={onTarget && clicks.role != null}
+                      onPointSelect={(px, py) => { if (onTarget) void clicks.handlePoint(px, py); }}
+                      selectedMarkers={markers}
+                      detectionLoading={core.modelLoading}
+                    />
+                  </div>
+                )}
+              </section>
 
-            {/* 3D reconstruction progress / results, one per target dataset selection */}
-            <ApplyJobsStatus jobs={applyJobs} basePaths={basePaths} title="3D reconstruction"
-              onCancel={cancelApply} />
-          </div>
+              {/* ---------- Frame ---------- */}
+              <section className="space-y-2 border-t pt-4">
+                <h3 className="text-sm font-semibold">Frame</h3>
+                {core.loadedWorldFrame ? (
+                  <FramePanel frame={core.loadedWorldFrame}
+                    sourcePathIdx={sourcePathIdx} refreshKey={core.viewerRefreshKey} />
+                ) : (
+                  <p className="text-sm">
+                    The world frame will be taken {pendingFrameText(board, s.datumClicked)}. {Z_AXIS_TEXT}
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Camera 2 sets no frame: it is placed in camera 1&apos;s frame by its own labels.
+                </p>
+                {!s.datumClicked && (
+                  <div className="flex items-center gap-1 text-xs flex-wrap">
+                    <span className="text-muted-foreground">Origin world X</span>
+                    <Input className="h-7 w-20 text-xs" value={s.originX} onChange={(e) => s.setOriginX(e.target.value)} />
+                    <span className="text-muted-foreground">Y</span>
+                    <Input className="h-7 w-20 text-xs" value={s.originY} onChange={(e) => s.setOriginY(e.target.value)} />
+                    <span className="text-muted-foreground">mm, sent with Generate (blank: the origin at X = 0, Y = 0)</span>
+                    {!s.typedOrigin.ok && <span role="alert" className="text-red-700">{s.typedOrigin.error}</span>}
+                  </div>
+                )}
+              </section>
+
+              {/* ---------- Model ---------- */}
+              <section className="space-y-3 border-t pt-4">
+                <h3 className="text-sm font-semibold">Model</h3>
+                <p className="text-sm">Pinhole: each camera&apos;s intrinsics and distortion, and the pose of camera 2 relative to camera 1.</p>
+                {s.showFixK2 && core.fixK2 != null && (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Switch id="stereo-fix-k2" checked={core.fixK2} onCheckedChange={core.setFixK2} />
+                      <Label htmlFor="stereo-fix-k2" className="text-sm">
+                        Hold k2 at 0 (the r⁴ radial distortion term)
+                      </Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground ml-10">
+                      {core.fixK2
+                        ? `k2 is held at 0 in a camera fitting fewer than ${s.fewViewLimit} views: so few views of a plane cannot constrain the r⁴ radial term, and a free k2 corrupts the focal length and the stereo angle.`
+                        : `k2 is fitted: do this only if you trust fewer than ${s.fewViewLimit} views to pin the r⁴ radial term.`}
+                    </p>
+                  </div>
+                )}
+                {isStepped && s.stereoConfig != null && (
+                  <div className="max-w-md">
+                    <label className="text-sm font-medium">Stereo arrangement</label>
+                    <Select value={s.stereoConfig} onValueChange={(v) => s.setStereoConfig(v as StereoConfig)}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {STEREO_CONFIGS.map((c) => <SelectItem key={c} value={c}>{STEREO_CONFIG_TEXT[c]}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </section>
+
+              {/* ---------- Calibrate ---------- */}
+              <section className="space-y-3 border-t pt-4">
+                <h3 className="text-sm font-semibold">Calibrate</h3>
+                <div className="max-w-xs">
+                  <label className="text-sm font-medium">Δt (seconds)</label>
+                  <NumberField value={numOrNull(core.dt)} rule={ANY_NUMBER_OR_AUTO}
+                    onCommit={(v) => { core.setDt(numberFieldText(v)); return true; }} />
+                  <p className="text-xs text-muted-foreground mt-1">Time between the two frames of a PIV pair, stamped into the model.</p>
+                </div>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <Button onClick={() => void s.generate()} disabled={s.generating || s.generateBlocked !== null}
+                    title={s.generateBlocked ?? undefined} className="bg-blue-600 hover:bg-blue-700 text-white">
+                    {s.generating ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Generating…</> : "Generate stereo model"}
+                  </Button>
+                  {s.generateBlocked && <span className="text-xs text-muted-foreground">{s.generateBlocked}</span>}
+                </div>
+                <ChangedSinceGenerate fields={core.changedSinceGenerate} />
+                {s.generateError && (
+                  <div role="alert" className="p-3 border border-red-300 rounded bg-red-50 text-red-800 text-sm space-y-1">
+                    <p className="font-semibold flex items-center gap-1"><AlertTriangle className="h-4 w-4" />The stereo calibration was refused</p>
+                    <p className="whitespace-pre-wrap">{s.generateError}</p>
+                  </div>
+                )}
+                {s.generated && model && (
+                  <p className="text-sm text-green-700 flex items-center gap-1">
+                    <CheckCircle2 className="h-4 w-4" />Stereo calibration done: RMS camera {model.cam1} {model.rmsCam1.toFixed(4)} px,
+                    camera {model.cam2} {model.rmsCam2.toFixed(4)} px.
+                  </p>
+                )}
+                {core.figuresUnwritten && <FiguresUnwrittenLines unwritten={core.figuresUnwritten} />}
+                {s.datumAnchor && (
+                  <p className="text-xs text-muted-foreground">
+                    Datum view labelled by: {[cam1, cam2].map((c) => `camera ${c} ${s.datumAnchor?.[c] === "clicks" ? "its clicks" : "the fiducials"}`).join(", ")}.
+                  </p>
+                )}
+              </section>
+
+              {/* ---------- Apply ---------- */}
+              <section className="space-y-3 border-t pt-4">
+                <h3 className="text-sm font-semibold">Apply</h3>
+                <div className="flex gap-2 items-center flex-wrap">
+                  <span className="text-sm font-medium">Reconstruct 3D vectors:</span>
+                  <Select value={core.pivType ?? undefined} onValueChange={(v) => core.setPivType(v as "instantaneous" | "ensemble")}
+                    disabled={core.applyRunning}>
+                    <SelectTrigger className="w-[130px]"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="instantaneous">Instantaneous</SelectItem>
+                      <SelectItem value="ensemble">Ensemble</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <InterpolatorSelect value={core.interpolator} onValueChange={core.setInterpolator} disabled={core.applyRunning} />
+                  <ApplyDatasetButtons
+                    basePaths={basePaths}
+                    defaultIdx={defaultDatasetIdx(config)}
+                    jobs={core.applyJobs}
+                    onApply={(datasets) => { if (core.pivType) void core.startApply(core.pivType, datasets); }}
+                    disabled={!hasModel || core.pivType == null}
+                    title={!hasModel ? "Generate or load a stereo model first" : "Reconstruct 3D velocity vectors"}
+                    buttonClassName="border border-green-500 bg-white text-green-700 hover:bg-green-50"
+                  />
+                  <SetActiveButton method={STEREO_METHOD} config={config} updateConfig={updateConfig} />
+                </div>
+                <ApplyJobsStatus jobs={core.applyJobs} basePaths={basePaths} title="3D reconstruction" onCancel={core.cancelApply} />
+              </section>
+            </>
+          )}
         </CardContent>
       </Card>
 
-      {/* Section 8: Stereo Model Results */}
-      {hasModel && stereoModel && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Stereo Model Results</CardTitle>
-            <CardDescription>
-              Stereo calibration for Cameras {stereoModel.cam1} and {stereoModel.cam2} (solve order)
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {/* Quality Metrics */}
-            <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-              <div className="p-3 bg-muted rounded">
-                <div className="text-xs text-muted-foreground">RMS Cam {stereoModel.cam1}</div>
-                <div className="text-lg font-semibold">{stereoModel.rms_cam1?.toFixed(4)} px</div>
-              </div>
-              <div className="p-3 bg-muted rounded">
-                <div className="text-xs text-muted-foreground">RMS Cam {stereoModel.cam2}</div>
-                <div className="text-lg font-semibold">{stereoModel.rms_cam2?.toFixed(4)} px</div>
-              </div>
-              <div className="p-3 bg-muted rounded">
-                <div className="text-xs text-muted-foreground">Relative Angle</div>
-                <div className="text-lg font-semibold">{stereoModel.relative_angle_deg?.toFixed(2)}&deg;</div>
-              </div>
-              <div className="p-3 bg-muted rounded">
-                <div className="text-xs text-muted-foreground">Baseline Distance</div>
-                <div className="text-lg font-semibold">{stereoModel.baseline_distance_mm?.toFixed(2)} mm</div>
-              </div>
-              <div className="p-3 bg-muted rounded">
-                <div className="text-xs text-muted-foreground">Stereo RMS</div>
-                <div className="text-lg font-semibold">
-                  {stereoModel.stereo_rms_px != null ? `${stereoModel.stereo_rms_px.toFixed(4)} px` : '—'}
-                </div>
-              </div>
-            </div>
-
-            {stereoModel.method && (
-              <p className="text-xs text-muted-foreground mb-4">
-                Cross-camera pose: joint fit (<span className="font-mono">{stereoModel.method}</span>)
-              </p>
-            )}
-
-            {/* Per-Camera Intrinsics */}
-            <div className="grid md:grid-cols-2 gap-6">
-              {[
-                { num: stereoModel.cam1, intr: stereoModel.intrinsics1 },
-                { num: stereoModel.cam2, intr: stereoModel.intrinsics2 },
-              ].map(({ num, intr }) => (
-                <div key={num} className="p-3 border rounded space-y-2">
-                  <h4 className="text-sm font-semibold">Camera {num}</h4>
-                  {intr ? (
-                    <>
-                      <div className="grid grid-cols-2 gap-2 text-sm">
-                        <div>
-                          <span className="text-muted-foreground">Focal (fx/fy):</span>
-                          <span className="ml-2 font-medium">{intr.fx?.toFixed(1)} / {intr.fy?.toFixed(1)} px</span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Principal (cx/cy):</span>
-                          <span className="ml-2 font-medium">{intr.cx?.toFixed(1)} / {intr.cy?.toFixed(1)} px</span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">RMS:</span>
-                          <span className="ml-2 font-medium">{intr.rms?.toFixed(4)} px</span>
-                        </div>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground">Distortion:</span>
-                        <div className="font-mono text-xs bg-muted p-2 rounded mt-1">
-                          [{intr.dist_coeffs?.map((d: number) => d?.toFixed(6) ?? 'null').join(', ')}]
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">No intrinsics available.</p>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            {/* Detection Summary */}
-            {(Object.keys(detectionsCam1).length > 0 || Object.keys(detectionsCam2).length > 0) && (
-              <div className="mt-4 pt-4 border-t">
-                <h4 className="text-sm font-semibold mb-2">Detection Summary</h4>
-                <p className="text-sm text-muted-foreground">
-                  Cam {cam1}: {Object.keys(detectionsCam1).length} frames with detections |
-                  Cam {cam2}: {Object.keys(detectionsCam2).length} frames with detections.
-                  {showOverlay ? ' Toggle overlay in image viewer to visualize.' : ' Enable overlay in image viewer to visualize.'}
-                </p>
-              </div>
-            )}
-
-            {stereoModel.world_frame_mode && (
-              <p className="mt-3 text-xs text-muted-foreground">World frame: {stereoModel.world_frame_mode}</p>
-            )}
-
-            <CalibrationFigureGallery
-              query={{ stereo: 1, board: "dotboard", camera_pair: `${cam1},${cam2}`, source_path_idx: sourcePathIdx }}
-              trigger={stereoModel}
-            />
-          </CardContent>
-        </Card>
+      {model && cam1 != null && cam2 != null && (
+        <StereoModelCard model={model} query={{ method: STEREO_METHOD, camera_pair: `${cam1},${cam2}`, source_path_idx: sourcePathIdx }} />
       )}
 
-      {/* Stereo self-calibration (Wieneke) — recovers the laser-sheet offset/tilt */}
-      <SelfCalibrationSection
-        cam1={cam1} cam2={cam2} board="dotboard"
-        hasModel={hasModel} sourcePathIdx={sourcePathIdx} />
+      {cam1 != null && cam2 != null && (
+        <SelfCalibrationSection cam1={cam1} cam2={cam2} hasModel={hasModel} sourcePathIdx={sourcePathIdx}
+          settingsNImages={core.selfCalNImages} />
+      )}
     </div>
     </CameraIdentityProvider>
   );
 };
+
+/** The saved stereo model: per-camera RMS and intrinsics, the rig's angle and baseline, its figures. */
+function StereoModelCard({ model, query }: {
+  model: StereoModel;
+  query: { source_path_idx: number } & Record<string, string | number>;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Stereo model</CardTitle>
+        <CardDescription>Cameras {model.cam1} and {model.cam2}, in the order the model was solved.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {model.modelType !== "pinhole" && (
+          <p role="alert" className="text-sm text-red-700">
+            The saved model is a {model.modelType} model, which the Stereo tab does not make. Generate to replace it with a pinhole model.
+          </p>
+        )}
+        <div className="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
+          <Metric label={`RMS camera ${model.cam1}`} value={`${model.rmsCam1.toFixed(4)} px`} />
+          <Metric label={`RMS camera ${model.cam2}`} value={`${model.rmsCam2.toFixed(4)} px`} />
+          <Metric label="Angle between the optical axes" value={model.angleDeg != null ? `${model.angleDeg.toFixed(2)}°` : "—"} />
+          <Metric label="Baseline" value={model.baselineMm != null ? `${model.baselineMm.toFixed(2)} mm` : "—"} />
+          <Metric label="Stereo RMS" value={model.stereoRmsPx != null ? `${model.stereoRmsPx.toFixed(4)} px` : "—"} />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {model.nPairs != null && `${model.nPairs} view pairs used. `}
+          {model.method && `Cross-camera pose: ${model.method}. `}
+          {model.stereoConfig && `Arrangement: ${model.stereoConfig.replace("_", " ")}.`}
+        </p>
+        {model.gated.length > 0 && (
+          <p className="text-sm text-amber-700">
+            The reprojection gate removed {model.gated.map((g) => `${g.n} dots from camera ${g.camera}${g.limitPx != null ? ` (above ${g.limitPx.toFixed(2)} px)` : ""}`).join(", ")}.
+          </p>
+        )}
+        <div className="grid md:grid-cols-2 gap-6">
+          {[{ cam: model.cam1, intr: model.intrinsics1 }, { cam: model.cam2, intr: model.intrinsics2 }].map(({ cam, intr }) => (
+            <div key={cam} className="p-3 border rounded space-y-2">
+              <h4 className="text-sm font-semibold">Camera {cam}</h4>
+              {intr ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2 text-sm">
+                    <span><span className="text-muted-foreground">fx / fy:</span> {intr.fx.toFixed(1)} / {intr.fy.toFixed(1)} px</span>
+                    <span><span className="text-muted-foreground">cx / cy:</span> {intr.cx.toFixed(1)} / {intr.cy.toFixed(1)} px</span>
+                  </div>
+                  <div className="font-mono text-xs bg-muted p-2 rounded">
+                    distortion [{intr.dist_coeffs.map((d) => d.toFixed(6)).join(", ")}]
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-red-700">The model reply carries no intrinsics for this camera.</p>
+              )}
+            </div>
+          ))}
+        </div>
+        <CalibrationFigureGallery query={query} trigger={model} />
+      </CardContent>
+    </Card>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="p-3 bg-muted rounded">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="text-lg font-semibold">{value}</div>
+    </div>
+  );
+}

@@ -35,7 +35,6 @@ const basename = (p: string) => p?.replace(/\\/g, "/").split("/").filter(Boolean
 interface RunPIVProps {
   config?: any;
   showProgressBar?: boolean;
-  showFrameViewer?: boolean;
   showSimpleStatus?: boolean;
   title?: string;
   mode?: "instantaneous" | "ensemble";
@@ -44,7 +43,6 @@ interface RunPIVProps {
 const RunPIV: React.FC<RunPIVProps> = ({
   config,
   showProgressBar = true,
-  showFrameViewer = true,
   showSimpleStatus = false,
   title = "Run PIV",
   mode = "instantaneous"
@@ -65,6 +63,10 @@ const RunPIV: React.FC<RunPIVProps> = ({
   const job = mode === 'ensemble' ? ensembleJob : instantaneousJob;
   const settings = mode === 'ensemble' ? ensembleSettings : instantaneousSettings;
   const { isLoading, isPolling, progress, statusImage, logs, datasetNumber, datasetTotal, datasetLabel, jobState, jobError, failedUnits } = job;
+  // Only an instantaneous run has a live preview. An ensemble run rewrites its
+  // result after every pass, but the result folder is refused for viewing until
+  // the run's manifest says complete.
+  const showFrameViewer = mode === 'instantaneous';
 
   // A failed run's error as lines: one per issue when the run refused config.yaml.
   // The status line shows the first; the rest are listed under it.
@@ -287,7 +289,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
       setFrameVarsLoading(true);
       try {
         const params = new URLSearchParams({
-          basepath_idx: String(sourcePathIdx),
+          base_path_idx: String(sourcePathIdx),
           frame: '1',
           is_uncalibrated: '1',
         });
@@ -565,6 +567,11 @@ const RunPIV: React.FC<RunPIVProps> = ({
           </Alert>
         )}
 
+        {!showFrameViewer && (
+          <p className="text-sm text-gray-500">
+            Ensemble runs have no live preview. The result is saved after each pass and opens in the Results tab once the whole run is complete.
+          </p>
+        )}
         {showFrameViewer && (
           <div>
             <Button variant="outline" size="sm" onClick={() => setShowStatusImage(!showStatusImage)}>

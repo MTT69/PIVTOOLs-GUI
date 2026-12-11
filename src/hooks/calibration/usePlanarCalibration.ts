@@ -1,221 +1,199 @@
-import { useCallback, useMemo, useState } from 'react';
-import { postJson } from '@/lib/api';
-import { BoardAdapter, useCalibrationCore } from './useCalibrationCore';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { backendError } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
-import { CameraValidationResult, FrameDetection, ModelData, WorldFrameClicks, numOrNull } from './shared';
+import { boardBackend } from '@/lib/calibrationBoard';
+import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
+import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } from './shared';
+import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
+import { useBoardClicks } from './useBoardClicks';
+import { useSteppedPlanar } from './useSteppedPlanar';
+import { useJointSolve } from './useJointSolve';
+import { useJointTies } from './useJointTies';
 
-/**
- * Camera model shaped for the planar results card. `model_type` discriminates the pinhole
- * intrinsics block from the single-plane polynomial coefficient block.
- */
-export interface CameraModel {
-  model_type?: 'pinhole' | 'polynomial';
-  camera_matrix?: number[][];
-  dist_coeffs?: number[];
-  focal_length?: [number, number];
-  principal_point?: [number, number];
-  coeffs_x?: number[];
-  coeffs_y?: number[];
-  rms_x_mm?: number;
-  rms_y_mm?: number;
-  norm?: { x0: number; sx: number; y0: number; sy: number };
-  image_width?: number;
-  image_height?: number;
-  reprojection_error: number;
-  num_images_used: number;
-}
+/** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
+export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
+export type PlanarModelType = (typeof PLANAR_MODEL_TYPES)[number];
 
-/** Validation for the selected camera, in the planar card's shape. */
-export type ValidationResult = CameraValidationResult;
+/** A generate's outcome for the Calibrate section. */
+export type GenerateState =
+  | { status: 'running' }
+  | { status: 'completed' }
+  | { status: 'failed'; error: string };
 
-/** Synchronous-generate status for the planar card. */
-export interface JobStatus {
-  status: 'starting' | 'running' | 'completed' | 'failed';
-  progress: number;
-  processed_images: number;
-  valid_images: number;
-  /** Views the run uses; null when the UI does not know the count (rendered as "?"). */
-  total_images: number | null;
-  error?: string;
-  rms_error?: number;
-  rms_unit?: 'px' | 'mm';
-  num_images_used?: number;
-  warnings?: string[];
-}
-
-export interface GlobalAlignmentResult {
-  status: 'completed' | 'failed' | 'skipped';
-  error?: string;
-  cameras?: Record<number, { shift_x: number; shift_y: number; source: string }>;
-  invert_ux?: boolean;
-  reason?: string;
-}
-
-export interface MultiCameraJobStatus {
-  status: 'starting' | 'running' | 'completed' | 'failed';
-  processed_cameras: number;
-  total_cameras: number;
-  /** Cameras whose model was generated; set when the run finishes. */
-  succeeded_cameras?: number;
-  current_camera?: number;
-  processed_images?: number;
-  total_images?: number;
-  valid_images?: number;
-  camera_results?: Record<string, { status: string; rms_error?: number; rms_unit?: 'px' | 'mm'; num_images_used?: number; error?: string; warnings?: string[] }> & {
-    global_alignment?: GlobalAlignmentResult;
-  };
-  elapsed_time?: number;
-  error?: string;
-}
-
-export type PlanarModelType = 'pinhole' | 'polynomial';
-
-/** Map a mono model/generate response to the card shape (pinhole or polynomial). */
-export function toCameraModel(d: ModelData): CameraModel {
-  if (d.model_type === 'polynomial') {
-    return {
-      model_type: 'polynomial',
-      coeffs_x: d.coeffs_x, coeffs_y: d.coeffs_y,
-      rms_x_mm: d.rms_x_mm, rms_y_mm: d.rms_y_mm,
-      norm: { x0: d.x0, sx: d.sx, y0: d.y0, sy: d.sy },
-      image_width: d.image_width, image_height: d.image_height,
-      reprojection_error: Math.hypot(d.rms_x_mm ?? 0, d.rms_y_mm ?? 0),
-      num_images_used: d.num_images_used ?? (d.per_view_rms?.length ?? 1),
-    };
-  }
-  return {
-    model_type: 'pinhole',
-    camera_matrix: d.camera_matrix,
-    dist_coeffs: d.dist_coeffs,
-    focal_length: [d.fx, d.fy],
-    principal_point: [d.cx, d.cy],
-    image_width: d.image_width,
-    image_height: d.image_height,
-    reprojection_error: d.rms,
-    num_images_used: d.num_images_used ?? (d.per_view_rms?.length ?? 0),
-  };
-}
-
-/** Combined RMS and its unit: pinhole reports px, polynomial a combined mm. */
-const respRms = (d: ModelData): number | undefined =>
-  d.model_type === 'polynomial' ? Math.hypot(d.rms_x_mm ?? 0, d.rms_y_mm ?? 0) : d.rms;
-/** The backend's `rms_units` when it states one, else the unit the model type reports in. */
-const respUnit = (d: ModelData): 'px' | 'mm' => {
-  const stated: unknown = d.rms_units;
-  if (stated === 'px' || stated === 'mm') return stated;
-  return d.model_type === 'polynomial' ? 'mm' : 'px';
+/** The model types a saved model may stamp for each Planar choice. */
+const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
+  polynomial: ['polynomial', 'polynomial3d'],
+  pinhole: ['pinhole'],
 };
 
 /**
- * Mono (planar) calibration for one board: the shared core plus synchronous generate for one
- * or every camera. `modelType` is owned by the board hook because it persists under the
- * board's own `methods` block.
+ * The Planar tab: one camera's model from views of a board, or a multi-camera rig's joint model,
+ * on the shared core (mono).
+ *
+ * The rig and the board decide the route. A multi-camera rig uses the joint routes on any board
+ * (`core.multiCamera`: the core then holds every rig camera; on a stepped board each origin click
+ * names its level and the fit is the pinhole). A single camera uses the flat routes on a dot or
+ * ChArUco board and the stepped routes on a stepped board. Every view is detected and shown with its status;
+ * the frame camera's datum view (the single camera, or the rig's lowest-numbered camera) may be
+ * clicked to set the frame. Single camera: the views that need
+ * clicks are clicked or skipped. Multi-camera: an image the board does not label is tied to a
+ * labelled one, placed by its board index, or skipped (`ties`).
  */
-export function usePlanarCalibration(
-  adapter: BoardAdapter,
-  modelType: PlanarModelType,
-  cameraOptions: number[],
-  refetchConfig: () => Promise<void>,
-) {
-  const core = useCalibrationCore({ adapter, mode: 'mono', cameraOptions, detections: true, refetchConfig });
-  const { camera, sourcePathIdx, datumFrame, nViews, frameCount, imageFormat, imageType, dt } = core;
+export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
   const calibrationFailure = useCalibrationFailure();
-  const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
-  const [multiCameraJobStatus, setMultiCameraJobStatus] = useState<MultiCameraJobStatus | null>(null);
-  const boardParamsKey = JSON.stringify(adapter.boardParams);
+  // methods.planar.model_type and methods.charuco.min_corners; null until the settings load.
+  const [modelType, setModelType] = useState<PlanarModelType | null>(null);
+  const [minCorners, setMinCorners] = useState<number | null>(null);
 
-  const generateOne = useCallback(async (cam: number, clicks?: WorldFrameClicks | null) => {
-    const dtVal = numOrNull(dt);
-    return postJson('/backend/calibration/generate_model', {
-      stereo: false, camera: cam, source_path_idx: sourcePathIdx, board: adapter.board,
-      model_type: modelType,
-      board_params: JSON.parse(boardParamsKey), datum_frame: datumFrame, frame_total: nViews,
-      image_format: imageFormat, image_type: imageType,
-      // dt is stamped into the model; empty is omitted so the backend uses the saved rig.dt
-      // or fails loudly (never a default).
-      ...(dtVal != null ? { dt: dtVal } : {}),
-      clicks: clicks || undefined,
-    });
-  }, [dt, sourcePathIdx, adapter.board, modelType, boardParamsKey, datumFrame, nViews, imageFormat, imageType]);
+  const methods = useMemo(() => ({
+    planar: { model_type: modelType },
+    charuco: { min_corners: minCorners },
+  }), [modelType, minCorners]);
 
-  const generateCameraModel = useCallback(async (clicks?: WorldFrameClicks | null) => {
-    const total = frameCount;
-    const token = core.beginGenerate();
-    setJobStatus({ status: 'running', progress: 0, processed_images: 0, valid_images: 0, total_images: total });
+  const adapter: MethodAdapter = {
+    readSettings: (s: SidecarSettings) => {
+      const planar = s.methods?.planar;
+      const charuco = s.methods?.charuco;
+      const mt = planar?.model_type;
+      if (!PLANAR_MODEL_TYPES.includes(mt as PlanarModelType)) {
+        throw new Error(`settings.yaml methods.planar.model_type is ${JSON.stringify(mt)}, not polynomial or pinhole`);
+      }
+      const mc = charuco?.min_corners;
+      if (typeof mc !== 'number' || !Number.isInteger(mc)) {
+        throw new Error(`settings.yaml methods.charuco.min_corners is ${JSON.stringify(mc)}, not a whole number`);
+      }
+      setModelType(mt as PlanarModelType);
+      setMinCorners(mc);
+    },
+    methods,
+    geometryDiff: (geo) => {
+      const out: string[] = [];
+      if (modelType && typeof geo.model_type === 'string' && !STAMPED_MODEL_TYPES[modelType].includes(geo.model_type)) {
+        out.push('camera model');
+      }
+      if (geo.min_corners != null && minCorners != null && geo.min_corners !== minCorners) out.push('minimum corners');
+      return out;
+    },
+  };
+
+  const core = useCalibrationCore({ adapter, mode: 'mono', cameraOptions, refetchConfig });
+  const {
+    camera, sourcePathIdx, datumFrame, imageFormat, imageType, nViews, board, viewerRefreshKey, method, multiCamera,
+  } = core;
+  const {
+    beginGenerate, isGenerateCurrent, setGeneratedModel, noteGenerateReply, detectAllViews, postSettled, loadModel,
+    restoreDetections,
+  } = core;
+  const backend = board ? boardBackend(board) : null;
+  const isStepped = backend === 'stepped';
+  /** Whether the single-camera stepped routes serve the tab: a stepped board on one camera. */
+  const steppedRoutes = isStepped && !multiCamera;
+  /** Why Calibrate cannot run on this model choice, null when it can: a stepped rig's joint solve is pinhole only. */
+  const modelRefused = multiCamera && isStepped && modelType === 'polynomial' ? STEPPED_JOINT_PINHOLE_ONLY : null;
+  const dtValue = numOrNull(core.dt);
+
+  const stepped = useSteppedPlanar({
+    enabled: steppedRoutes, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
+    refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
+    beginGenerate, isGenerateCurrent, setGeneratedModel, post: postSettled,
+  });
+  const { generate: steppedGenerate, detect: steppedDetect } = stepped;
+
+  // The clicks, skips, typed origin, Calibrate gate and fix_k2 box, shared with the Stereo tab.
+  const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: modelType === 'pinhole' });
+  const { generateOrigin, selectionKey } = boardClicks;
+  const generateBlocked = modelRefused ?? boardClicks.generateBlocked;
+  const ties = useJointTies({ core, snap: boardClicks.snap, stepped: isStepped, selectionKey });
+
+  const overlay: Record<number, FrameDetection> = steppedRoutes
+    ? stepped.overlay
+    : (camera != null ? core.detections[camera] ?? {} : {});
+
+  // ---------- Generate ----------
+  const [generateState, setGenerateState] = useState<GenerateState | null>(null);
+  useEffect(() => { setGenerateState(null); }, [selectionKey]);
+  const jointSolve = useJointSolve(selectionKey, postSettled);
+  const { generate: jointGenerate } = jointSolve;
+
+  const generate = useCallback(async () => {
+    if (camera == null || generateBlocked !== null) return;
+    if (multiCamera) {
+      const token = beginGenerate();
+      await jointGenerate({ method, source_path_idx: sourcePathIdx }, () => {
+        if (!isGenerateCurrent(token)) return;
+        void loadModel();
+        void restoreDetections();
+      });
+      return;
+    }
+    if (steppedRoutes) {
+      setGenerateState({ status: 'running' });
+      await steppedGenerate(generateOrigin);
+      setGenerateState(null);
+      return;
+    }
+    const token = beginGenerate();
+    setGenerateState({ status: 'running' });
     try {
-      const data = await generateOne(camera, clicks);
-      // Selection changed meanwhile: the result belongs to another source/camera.
-      if (!core.isGenerateCurrent(token)) { setJobStatus(null); return; }
-      if (data.success) {
-        core.setGeneratedModel(token, data);
-        core.noteViewCount(data);
-        // The backend's resolved count, once it reports one.
-        const resolved = typeof data.frame_total === 'number' ? data.frame_total : total;
-        setJobStatus({
-          status: 'completed', progress: 100,
-          processed_images: resolved ?? 0, valid_images: data.per_view_rms?.length ?? 0, total_images: resolved,
-          rms_error: respRms(data), rms_unit: respUnit(data), num_images_used: data.num_images_used,
-        });
-      } else {
-        setJobStatus({ status: 'failed', progress: 0, processed_images: 0, valid_images: 0, total_images: null, error: data.error });
+      const data = await postSettled('/backend/calibration/generate_model', {
+        method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+        frame_total: nViews, image_format: imageFormat, image_type: imageType,
+        // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
+        ...(dtValue != null ? { dt: dtValue } : {}),
+        ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
+      });
+      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
+      if (!data.success) {
+        setGenerateState({ status: 'failed', error: backendError(data.error, 'generate_model answered success false') });
+        return;
       }
+      setGeneratedModel(token, data, 'generate_model');
+      noteGenerateReply(data);
+      setGenerateState({ status: 'completed' });
     } catch (e) {
-      if (!core.isGenerateCurrent(token)) { setJobStatus(null); return; }
-      setJobStatus({ status: 'failed', progress: 0, processed_images: 0, valid_images: 0, total_images: null, error: calibrationFailure(sourcePathIdx, e) });
+      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
+      setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [camera, frameCount, generateOne, core.beginGenerate, core.isGenerateCurrent, core.setGeneratedModel, core.noteViewCount,
-      sourcePathIdx, calibrationFailure]);
+  }, [camera, generateBlocked, multiCamera, postSettled, jointGenerate, loadModel, restoreDetections,
+      generateOrigin, steppedRoutes, steppedGenerate, method, beginGenerate, isGenerateCurrent,
+      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
+      calibrationFailure]);
 
-  // Every camera in turn; the world frame is defined on the first camera's view only.
-  const generateCameraModelAll = useCallback(async (clicks?: WorldFrameClicks | null) => {
-    const cams = cameraOptions.length ? cameraOptions : [camera];
-    // One token for the whole run: the selected camera's model is shown only while the
-    // selection this run started under is still current.
-    const token = core.beginGenerate();
-    const results: NonNullable<MultiCameraJobStatus['camera_results']> = {};
-    setMultiCameraJobStatus({ status: 'running', processed_cameras: 0, total_cameras: cams.length });
-    for (let i = 0; i < cams.length; i++) {
-      const cam = cams[i];
-      setMultiCameraJobStatus({ status: 'running', processed_cameras: i, total_cameras: cams.length, current_camera: cam, camera_results: { ...results } });
-      try {
-        const data = await generateOne(cam, cam === cams[0] ? clicks : null);
-        results[`Camera ${cam}`] = data.success
-          ? { status: 'completed', rms_error: respRms(data), rms_unit: respUnit(data), num_images_used: data.num_images_used }
-          : { status: 'failed', error: data.error };
-        if (data.success && cam === camera && core.setGeneratedModel(token, data)) {
-          core.noteViewCount(data);
-        }
-      } catch (e) {
-        results[`Camera ${cam}`] = { status: 'failed', error: calibrationFailure(sourcePathIdx, e) };
-      }
-    }
-    const succeeded = Object.values(results).filter(r => r.status === 'completed').length;
-    setMultiCameraJobStatus({
-      status: 'completed', processed_cameras: cams.length, total_cameras: cams.length,
-      succeeded_cameras: succeeded, camera_results: results,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraOptions, camera, generateOne, core.beginGenerate, core.setGeneratedModel, core.noteViewCount,
-      sourcePathIdx, calibrationFailure]);
-
-  const cameraModel = useMemo(() => (core.modelData ? toCameraModel(core.modelData) : null), [core.modelData]);
-  const detections: Record<number, FrameDetection> = core.detections[camera] ?? {};
-  const validation: ValidationResult | null = core.validation
-    ? (core.validation.cameras[camera] ?? null)
-    : null;
+  /** Detect every view again, with the route the board uses. */
+  const detect = useCallback(async () => {
+    if (steppedRoutes) await steppedDetect();
+    else await detectAllViews();
+  }, [steppedRoutes, steppedDetect, detectAllViews]);
 
   return {
-    core,
-    validation,
-    cameraModel,
-    detections,
-    detectFrame: (frame: number) => core.detectFrame(frame, camera),
-    jobStatus,
-    isCalibrating: jobStatus?.status === 'running' || jobStatus?.status === 'starting',
-    multiCameraJobStatus,
-    isMultiCameraCalibrating: multiCameraJobStatus?.status === 'running' || multiCameraJobStatus?.status === 'starting',
-    generateCameraModel,
-    generateCameraModelAll,
+    core, backend, isStepped, steppedRoutes, multiCamera,
+    modelType, setModelType, minCorners, setMinCorners, modelRefused,
+    ...boardClicks, generateBlocked, overlay, ties,
+    detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
+    detectError: steppedRoutes ? stepped.error : core.detectError,
+    clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
+    // A stepped sequence detected with another datum view is a reason to detect again, too.
+    redetect: steppedRoutes ? (stepped.redetect ?? stepped.datumMoved) : core.redetect,
+    loadPose: stepped.loadPose,
+    generate,
+    // A multi-camera solve's progress, completion and failure are its job's (`jointJob`).
+    jointJob: jointSolve.jobStatus,
+    generating: multiCamera ? jointSolve.generating
+      : steppedRoutes ? stepped.generating : generateState?.status === 'running',
+    generateError: steppedRoutes ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
+    generated: !steppedRoutes && generateState?.status === 'completed',
   };
+}
+
+export type PlanarCalibration = ReturnType<typeof usePlanarCalibration>;
+
+/** The model reply's root-mean-square residual in the unit the backend states; null when it states none. */
+export function modelRms(d: ModelData): { value: number; unit: string } | null {
+  if (typeof d.rms_units !== 'string') return null;
+  if (d.model_type === 'polynomial') {
+    if (typeof d.rms_x_mm !== 'number' || typeof d.rms_y_mm !== 'number') return null;
+    return { value: Math.hypot(d.rms_x_mm, d.rms_y_mm), unit: d.rms_units };
+  }
+  if (typeof d.rms !== 'number') return null;
+  return { value: d.rms, unit: d.rms_units };
 }

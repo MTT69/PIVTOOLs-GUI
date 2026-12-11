@@ -163,6 +163,19 @@ export function postJson<T = any>(input: string, body: unknown, init?: RequestIn
   });
 }
 
+/**
+ * The `error` of a backend answer that did not succeed (a refusal at HTTP 200, a failed job).
+ * Every such answer names its reason there, so one without it is the route's fault and is
+ * never given an invented reason: this throws `"<answered> without an error"`, where
+ * `answered` names the route and what it answered (e.g. "generate_model answered success false").
+ */
+export function backendError(error: unknown, answered: string): string {
+  if (typeof error !== "string" || error === "") {
+    throw new Error(`${answered} without an error`);
+  }
+  return error;
+}
+
 /** Normalise anything thrown into a user-facing string. */
 export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;

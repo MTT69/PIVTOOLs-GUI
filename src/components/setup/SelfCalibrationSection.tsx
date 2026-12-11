@@ -8,15 +8,27 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
-import { WarningLines } from "@/components/shared/WarningLines";
 import { useSelfCalibration } from "@/hooks/useSelfCalibration";
+import { fixedOrNotFinite } from "@/lib/selfCalibration";
+import { type NumberFieldRule, parseNumberField } from "@/lib/numberField";
+import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+
+/** The image pairs correlated: a whole number of at least 1, the settings schema's rule for fit.self_cal_n_images. */
+const IMAGE_COUNT: NumberFieldRule = { kind: 'integer', min: 1 };
+/**
+ * The correlation window sides (px) and overlaps (%) offered. A saved run's value that is not
+ * one of them is offered too, labelled as the saved run's, so the box shows what Run sends.
+ */
+const WINDOW_SIZES = [32, 64, 128];
+const OVERLAPS = [25, 50, 75];
 
 interface SelfCalibrationSectionProps {
   cam1: number;
   cam2: number;
-  board: string;          // "dotboard" | "charuco"
   hasModel: boolean;
-  sourcePathIdx?: number;
+  sourcePathIdx: number;
+  /** The source settings' fit.self_cal_n_images, null until they load. */
+  settingsNImages: number | null;
 }
 
 /**
@@ -27,12 +39,21 @@ interface SelfCalibrationSectionProps {
  * on the true sheet. To undo, regenerate the stereo model and re-run.
  */
 export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
-  cam1, cam2, board, hasModel, sourcePathIdx = 0,
+  cam1, cam2, hasModel, sourcePathIdx, settingsNImages,
 }) => {
-  const sc = useSelfCalibration(cam1, cam2, board, sourcePathIdx);
-  const [nImagesInput, setNImagesInput] = useState(String(sc.nImages));
+  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx, settingsNImages);
+  const [nImagesInput, setNImagesInput] = useState(String(sc.nImages ?? ""));
+  // The entry as typed: a count it reads as is used at once; one it cannot read is refused on
+  // the line and Run waits, never changed to another count.
+  const nImagesRead = parseNumberField(nImagesInput, IMAGE_COUNT);
 
-  React.useEffect(() => { setNImagesInput(String(sc.nImages)); }, [sc.nImages]);
+  // A count from elsewhere (the settings, a saved run) replaces the text unless the text already reads as it.
+  React.useEffect(() => {
+    setNImagesInput((text) => {
+      const read = parseNumberField(text, IMAGE_COUNT);
+      return read.ok && read.value === sc.nImages ? text : String(sc.nImages ?? "");
+    });
+  }, [sc.nImages]);
 
   if (!hasModel) return null;
 
@@ -99,21 +120,24 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
             <div>
               <Label className="text-xs">Number of Images</Label>
               <Input type="text" inputMode="numeric" value={nImagesInput}
-                onChange={(e) => setNImagesInput(e.target.value)}
-                onBlur={() => {
-                  const n = parseInt(nImagesInput);
-                  const c = isNaN(n) ? 20 : Math.max(5, Math.min(200, n));
-                  sc.setNImages(c); setNImagesInput(String(c));
+                onChange={(e) => {
+                  setNImagesInput(e.target.value);
+                  const read = parseNumberField(e.target.value, IMAGE_COUNT);
+                  if (read.ok) sc.setNImages(read.value);
                 }} className="h-8" />
+              {!nImagesRead.ok && sc.nImages !== null && (
+                <p className="text-xs text-red-600">Number of Images: {nImagesRead.error}</p>
+              )}
             </div>
             <div>
               <Label className="text-xs">Window Size (px)</Label>
               <Select value={String(sc.windowSize)} onValueChange={(v) => sc.setWindowSize(parseInt(v))}>
                 <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="32">32</SelectItem>
-                  <SelectItem value="64">64</SelectItem>
-                  <SelectItem value="128">128</SelectItem>
+                  {WINDOW_SIZES.map((w) => <SelectItem key={w} value={String(w)}>{w}</SelectItem>)}
+                  {!WINDOW_SIZES.includes(sc.windowSize) && (
+                    <SelectItem value={String(sc.windowSize)}>{sc.windowSize} px (saved run)</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>
@@ -122,16 +146,17 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               <Select value={String(sc.overlap)} onValueChange={(v) => sc.setOverlap(parseFloat(v))}>
                 <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="25">25%</SelectItem>
-                  <SelectItem value="50">50%</SelectItem>
-                  <SelectItem value="75">75%</SelectItem>
+                  {OVERLAPS.map((o) => <SelectItem key={o} value={String(o)}>{o}%</SelectItem>)}
+                  {!OVERLAPS.includes(sc.overlap) && (
+                    <SelectItem value={String(sc.overlap)}>{sc.overlap}% (saved run)</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>
           </div>
         </div>
 
-        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning} className="bg-blue-600 hover:bg-blue-700 text-white">
+        <Button onClick={sc.runSelfCalibration} disabled={sc.isRunning || sc.nImages === null || !nImagesRead.ok} className="bg-blue-600 hover:bg-blue-700 text-white">
           {sc.isRunning ? (<><Loader2 className="h-4 w-4 mr-2 animate-spin" />Running Self-Calibration...</>) : "Run Self-Calibration"}
         </Button>
 
@@ -154,8 +179,6 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
           </Alert>
         )}
 
-        <WarningLines lines={sc.warnings} />
-
         {/* Results */}
         {sc.result && (
           <div className="space-y-4">
@@ -168,13 +191,14 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               )}
             </h4>
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Z-offset</div><div className="text-sm font-semibold">{sc.result.z_offset.toFixed(4)} mm</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt X</div><div className="text-sm font-semibold">{sc.result.tilt_x_deg.toFixed(4)}&deg;</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt Y</div><div className="text-sm font-semibold">{sc.result.tilt_y_deg.toFixed(4)}&deg;</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Final RMS</div><div className="text-sm font-semibold">{sc.result.final_rms_disparity.toFixed(4)} px</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Z-offset</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.z_offset, 4, " mm")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt X</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.tilt_x_deg, 4, "°")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt Y</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.tilt_y_deg, 4, "°")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Final RMS</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.final_rms_disparity, 4, " px")}</div></div>
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Iterations</div><div className="text-sm font-semibold">{sc.result.n_iterations}</div></div>
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Converged</div><div className="text-sm font-semibold">{sc.result.converged ? "Yes" : "No"}</div></div>
             </div>
+            <FiguresUnwrittenLines unwritten={sc.result.figures_unwritten} />
 
             {sc.result.history.length > 0 && (
               <details className="border rounded">
@@ -197,13 +221,13 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
                       {sc.result.history.map((h) => (
                         <tr key={h.iteration} className="border-b last:border-0">
                           <td className="p-1.5">{h.iteration}</td>
-                          <td className="text-right p-1.5 font-mono">{h.rms_disparity.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_z.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_tilt_x.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_tilt_y.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_z.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_tilt_x.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_tilt_y.toFixed(6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.rms_disparity, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_z, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_tilt_x, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_tilt_y, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_z, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_tilt_x, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_tilt_y, 6)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -219,13 +243,13 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
         {sc.hasSelfCal && sc.status && (
           <div className="p-3 bg-muted rounded text-sm">
             <div className="font-semibold mb-1">
-              Total sheet{sc.status.n_bakes != null ? ` (${sc.status.n_bakes} run${sc.status.n_bakes === 1 ? "" : "s"})` : ""}
+              Total sheet ({sc.status.n_bakes} run{sc.status.n_bakes === 1 ? "" : "s"})
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
-              <div>Z-offset: <span className="font-mono">{sc.status.z_offset.toFixed(4)} mm</span></div>
-              <div>Tilt X: <span className="font-mono">{sc.status.tilt_x_deg.toFixed(4)}&deg;</span></div>
-              <div>Tilt Y: <span className="font-mono">{sc.status.tilt_y_deg.toFixed(4)}&deg;</span></div>
-              <div>RMS: <span className="font-mono">{sc.status.final_rms_disparity.toFixed(4)} px</span></div>
+              <div>Z-offset: <span className="font-mono">{fixedOrNotFinite(sc.status.z_offset, 4, " mm")}</span></div>
+              <div>Tilt X: <span className="font-mono">{fixedOrNotFinite(sc.status.tilt_x_deg, 4, "°")}</span></div>
+              <div>Tilt Y: <span className="font-mono">{fixedOrNotFinite(sc.status.tilt_y_deg, 4, "°")}</span></div>
+              <div>RMS: <span className="font-mono">{fixedOrNotFinite(sc.status.final_rms_disparity, 4, " px")}</span></div>
               <div>Iterations: <span className="font-mono">{sc.status.n_iterations}</span></div>
               <div>Converged: <span className="font-mono">{sc.status.converged ? "Yes" : "No"}</span></div>
             </div>

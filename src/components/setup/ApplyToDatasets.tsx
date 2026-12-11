@@ -177,7 +177,7 @@ export const ApplyJobsStatus: React.FC<ApplyJobsStatusProps> = ({ jobs, basePath
         return (
           <div key={key} className="mt-4 p-3 border rounded bg-red-50 text-red-700 text-sm">
             <AlertTriangle className="h-4 w-4 inline mr-2" />
-            {title} failed for {targets}: <span className="whitespace-pre-wrap">{job.status.error || "unknown error"}</span>
+            {title} failed for {targets}: <span className="whitespace-pre-wrap">{job.status.error}</span>
             <ApplyJobWarnings job={job.status} />
           </div>
         );

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -121,6 +121,8 @@ export default function CalibrationImageViewer({
 }: CalibrationImageViewerProps) {
   // Frame navigation state
   const [index, setIndex] = useState(1);
+  // The overlay switch's id, one per viewer: a page may show several viewers (a tie's two images).
+  const overlaySwitchId = useId();
   const [frameInputValue, setFrameInputValue] = useState('1');
 
   // Image display settings
@@ -441,11 +443,11 @@ export default function CalibrationImageViewer({
         {savedDetections && Object.keys(savedDetections).length > 0 && (
           <div className="flex items-center gap-2 flex-wrap">
             <Switch
-              id="show-overlay-compact"
+              id={overlaySwitchId}
               checked={showSavedOverlay}
               onCheckedChange={onSavedOverlayChange}
             />
-            <Label htmlFor="show-overlay-compact" className="text-sm">Show Overlay</Label>
+            <Label htmlFor={overlaySwitchId} className="text-sm">Show Overlay</Label>
             {showSavedOverlay && savedPointCount > 0 && (
               <span className="text-xs text-green-600">{savedPointCount} pts</span>
             )}
@@ -580,11 +582,11 @@ export default function CalibrationImageViewer({
             <>
               <div className="flex items-center gap-2">
                 <Switch
-                  id="show-overlay"
+                  id={overlaySwitchId}
                   checked={showSavedOverlay}
                   onCheckedChange={onSavedOverlayChange}
                 />
-                <Label htmlFor="show-overlay" className="text-sm">Show Overlay</Label>
+                <Label htmlFor={overlaySwitchId} className="text-sm">Show Overlay</Label>
               </div>
               {showSavedOverlay && !detectionLoading && (
                 <span className="text-xs text-green-600">

@@ -24,14 +24,15 @@ export type GlobalCoordinatesState = ReturnType<typeof useGlobalCoordinates>;
 interface GlobalFrameSummaryProps {
   gc: GlobalCoordinatesState;
   cameraOptions: number[];
-  board?: string;
+  /** The calibration method whose models take the offset. */
+  method: string;
   sourcePathIdx?: number;
 }
 
 export function GlobalFrameSummary({
   gc,
   cameraOptions,
-  board = 'dotboard',
+  method,
   sourcePathIdx = 0,
 }: GlobalFrameSummaryProps) {
   if (cameraOptions.length <= 1) return null;   // single camera = its own frame, nothing to stitch
@@ -49,7 +50,7 @@ export function GlobalFrameSummary({
         <Button
           size="sm"
           disabled={!ready || gc.savingGlobal}
-          onClick={() => gc.saveGlobalFrame(board, sourcePathIdx)}
+          onClick={() => gc.saveGlobalFrame(method, sourcePathIdx)}
           className="bg-blue-600 hover:bg-blue-700 text-white"
           title={ready
             ? "Compute the datum-chain shifts and bake them into each camera's model"
@@ -83,7 +84,7 @@ interface GCInlineControlsProps {
   currentCamera: number;
   cameraOptions: number[];
   onCameraChange: (cam: number) => void;
-  board?: string;          // which model family to bake the offset into
+  method: string;          // the calibration method whose models take the offset
   sourcePathIdx?: number;  // which calibration source
 }
 
@@ -117,7 +118,7 @@ export function GCInlineControls({
   currentCamera,
   cameraOptions,
   onCameraChange,
-  board = 'dotboard',
+  method,
   sourcePathIdx = 0,
 }: GCInlineControlsProps) {
   const isCam1 = currentCamera === 1;
@@ -293,7 +294,7 @@ export function GCInlineControls({
                   size="sm"
                   className="h-7 bg-blue-600 hover:bg-blue-700 text-white"
                   disabled={gc.savingGlobal}
-                  onClick={() => gc.saveGlobalFrame(board, sourcePathIdx)}
+                  onClick={() => gc.saveGlobalFrame(method, sourcePathIdx)}
                   title="Compute the datum-chain shifts and bake them into each camera's model"
                 >
                   {gc.savingGlobal ? 'Saving…' : 'Compute + Save Global Frame'}

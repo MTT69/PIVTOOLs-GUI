@@ -70,6 +70,48 @@ export const loadedRequiredNumberText = (value: unknown, key: string): string =>
   return loadedNumberText(value, key);
 };
 
+/*
+ * Readers of the settings reply for hydration. The backend's schema refuses a settings file
+ * without any of these keys, so a missing or mistyped value is a broken reply: each throws an
+ * error naming `key`, and the load fails visibly instead of the form holding a value of its own.
+ */
+
+/** A settings value the file always holds (it may itself be null where the schema allows). */
+export function loadedRequired<T>(value: T | undefined, key: string): T {
+  if (value === undefined) throw new Error(`settings.yaml ${key} is missing: the settings file holds no value for it`);
+  return value;
+}
+
+/** A whole number of the settings file (a camera, a 1-based frame). */
+export function loadedWhole(value: unknown, key: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not a whole number`);
+  }
+  return value;
+}
+
+/** A true/false of the settings file. */
+export function loadedFlag(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not true or false`);
+  return value;
+}
+
+/** A choice of the settings file. */
+export function loadedChoice<T extends string>(value: unknown, key: string, choices: readonly T[]): T {
+  const found = choices.find((c) => c === value);
+  if (found === undefined) throw new Error(`settings.yaml ${key} is ${JSON.stringify(value)}, not one of ${choices.join(', ')}`);
+  return found;
+}
+
+/**
+ * A form value the settings reply always sets, read where the form shows it only once loaded:
+ * null there is a broken hydration and throws naming the setting.
+ */
+export function loaded<T>(value: T | null, name: string): T {
+  if (value === null) throw new Error(`The calibration settings loaded without ${name}`);
+  return value;
+}
+
 /** A 1-based frame number (the datum frame): a whole number of at least 1. */
 export const FRAME_NUMBER = { kind: 'integer', min: 1 } as const satisfies NumberFieldRule;
 
@@ -79,27 +121,6 @@ export const positiveIntOrNull = (s: string): number | null => {
   if (!read.ok) throw new Error(`The calibration view count holds "${s}": ${read.error}`);
   return read.value;
 };
-
-/** World-frame clicks (image-down pixels) defining origin/+X/+Y plus the origin's world mm. */
-export interface WorldFrameClicks {
-  origin: [number, number];
-  x_axis: [number, number];
-  y_axis: [number, number];
-  origin_mm: [number, number];
-}
-
-/**
- * A saved world frame as `GET /calibration/model` returns it (`world_frame`, and for a stereo
- * pair `world_frame2` = the second camera's picks): `mode: "clicks"` plus the snapped pixels.
- * `origin_mm` is meaningful on the first camera only.
- */
-export interface SavedWorldFrame {
-  mode?: string;
-  origin?: [number, number] | null;
-  x_axis?: [number, number] | null;
-  y_axis?: [number, number] | null;
-  origin_mm?: [number, number] | null;
-}
 
 /** One camera's `/calibration/validate` result (`validate_images_generic` shape plus its diagnosis). */
 export interface CameraValidationResult extends Diagnosis {
@@ -171,6 +192,26 @@ const VIEW_COUNT_SOURCE_TEXT: Record<string, string | null> = {
 };
 
 /**
+ * Why a calibration request was not sent: the tab's form is not all saved to the files the route
+ * reads (the source list in config.yaml, the source's settings.yaml).
+ */
+export const SETTINGS_NOT_SAVED = "the settings on this tab are not all saved to the source's files, which this "
+  + 'request reads, so it was not sent (a save failed, or is held while the source path is edited). '
+  + 'Change the setting again, or reload the page, to save it.';
+
+/**
+ * Why cameras' auto-counted views cannot be paired by index, null when every count matches the
+ * first camera's. The backend's sentence for the same refusal (`_pair_frame_total`), word for
+ * word: the first camera against the first camera whose count differs.
+ */
+export function viewCountMismatch(cameras: readonly number[], counts: readonly number[]): string | null {
+  const i = counts.findIndex((n) => n !== counts[0]);
+  if (i < 0) return null;
+  return `Camera ${cameras[0]} has ${counts[0]} views, camera ${cameras[i]} has ${counts[i]}. `
+    + 'Calibration pairs views by index, so the counts must match.';
+}
+
+/**
  * Helper text under a blank n_views field: "auto: N (from <source>)", or null when there is
  * nothing auto to report. A source this table does not know is shown verbatim, not hidden.
  */
@@ -190,13 +231,15 @@ export interface FrameDetection {
 export type DetectionsByCamera = Record<number, Record<number, FrameDetection>>;
 
 /**
- * The per-source settings sidecar (`GET /calibration/settings`). Only the shared blocks are
- * typed; board blocks under `methods` are read by each board adapter.
+ * The per-source settings sidecar (`GET /calibration/settings`). The backend's schema refuses a
+ * file missing any of these, so every key is present in a reply; they are optional here only
+ * because a refused save's put-back hands a tab one section at a time. Each tab reads its own
+ * blocks under `methods`.
  */
 export interface SidecarSettings {
   image?: {
-    image_format?: string;
-    image_type?: string;
+    image_format?: string | null;
+    image_type?: string | null;
     n_views?: number | null;
     zero_based_indexing?: boolean;
     use_camera_subfolders?: boolean;
@@ -206,10 +249,16 @@ export interface SidecarSettings {
     camera?: number;
     camera_pair?: [number, number];
     dt?: number | null;
-    datum_frame?: number | null;
+    datum_frame?: number;
     interpolator?: string;
     piv_type?: string;
   };
+  fit?: {
+    fix_k2?: boolean;
+    self_cal_n_images?: number;
+  };
+  /** The board block (`BoardBlock`), null until one is chosen; read with `readBoardBlock`. */
+  board?: unknown;
   methods?: Record<string, Record<string, unknown> | undefined>;
 }
 
@@ -218,7 +267,7 @@ export const PIV_TYPES = ['instantaneous', 'ensemble'] as const;
 export type PivType = (typeof PIV_TYPES)[number];
 
 /** The sidecar's `rig.interpolator` choices for a stereo rig's image remap. */
-export const INTERPOLATORS = ['cubic', 'lanczos'] as const;
+export const INTERPOLATORS = ['linear', 'cubic', 'lanczos'] as const;
 export type Interpolator = (typeof INTERPOLATORS)[number];
 
 /** Raw `/calibration/model` or generate response; each tab maps it to its card shape. */

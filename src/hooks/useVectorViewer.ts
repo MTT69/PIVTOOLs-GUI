@@ -1,10 +1,10 @@
 import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { normalizeVarName } from "@/lib/plotUnits";
-import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { backendError, fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { fetchConfigBody } from "@/lib/configBody";
 import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { parsePairCount } from "@/lib/pairCount";
-import { ANY_NUMBER, parseNumberPair, type NumberPairErrors } from "@/lib/numberField";
+import { ANY_NUMBER, parseNumberField, parseNumberPair, type NumberPairErrors } from "@/lib/numberField";
 
 /**
  * The frame count while the config has none (the run cannot be paired, or the count is
@@ -15,7 +15,6 @@ const NO_FRAME_COUNT = 0;
 
 /** The settings the viewer saves on its own, as their failure toasts name them. */
 const DATA_TYPE_SETTING = 'Data type for merging, transforms, statistics and video';
-const TRANSFORMS_CLEAR_SETTING = 'Transform list reset';
 
 interface UseVectorViewerProps {
   backendUrl: string;
@@ -66,11 +65,21 @@ interface DataSourceAvailability {
   exists: boolean;
   frame_count: number;
   variables: string[];
-  camera_pair?: number[] | null;
   // Set when the folder's PIV run is running or failed: the source is not offered,
   // and this says why.
   unfinished?: string;
 }
+
+/** One stereo camera pair's result tree: the pair is part of where the data lives. */
+export interface StereoSourceAvailability extends DataSourceAvailability {
+  camera_pair: [number, number];
+}
+
+/** The data sources a stereo rig writes once per camera pair. */
+export type StereoDataSourceType = "stereo_instantaneous" | "stereo_ensemble" | "stereo_statistics";
+
+export const isStereoDataSource = (ds: DataSourceType): ds is StereoDataSourceType =>
+  ds === "stereo_instantaneous" || ds === "stereo_ensemble" || ds === "stereo_statistics";
 
 export interface AvailableDataSources {
   uncalibrated_instantaneous: DataSourceAvailability;
@@ -79,12 +88,116 @@ export interface AvailableDataSources {
   calibrated_ensemble: DataSourceAvailability;
   merged_instantaneous: DataSourceAvailability;
   merged_ensemble: DataSourceAvailability;
-  stereo_instantaneous: DataSourceAvailability;
-  stereo_ensemble: DataSourceAvailability;
+  // One entry per stereo pair the config holds, in its order; empty with fewer
+  // than two cameras.
+  stereo_instantaneous: StereoSourceAvailability[];
+  stereo_ensemble: StereoSourceAvailability[];
   statistics: DataSourceAvailability;
   merged_statistics: DataSourceAvailability;
-  stereo_statistics: DataSourceAvailability;
+  stereo_statistics: StereoSourceAvailability[];
 }
+
+/** A camera pair as the backend's `camera_pair` query field writes it, "cam1,cam2". */
+export const cameraPairKey = (pair: readonly number[]): string => pair.join(",");
+
+/**
+ * The stereo pair whose result a stereo source shows: the chosen pair when its result
+ * exists, else the first pair (in config order) whose result exists, else null.
+ */
+export const stereoEntryFor = (
+  entries: StereoSourceAvailability[],
+  chosenPairKey: string | null,
+): StereoSourceAvailability | null =>
+  entries.find(e => e.exists && cameraPairKey(e.camera_pair) === chosenPairKey)
+  ?? entries.find(e => e.exists)
+  ?? null;
+
+/** Whether a data source has a result to view: at any camera pair, for stereo. */
+export const sourceExists = (available: AvailableDataSources, ds: DataSourceType): boolean =>
+  isStereoDataSource(ds) ? available[ds].some(e => e.exists) : available[ds].exists;
+
+/**
+ * Whether the variable's source prefix belongs to the data source on screen. A switch of
+ * data source and the variable's auto-correction to the new source's prefix land one
+ * render apart; a request sent in between names a type folder its variable is not in,
+ * which the backend refuses as a contradiction. Every request that names the variable
+ * waits until they agree.
+ */
+export const variableFitsSource = (typeVal: string, ds: DataSourceType): boolean => {
+  const varSource = typeVal.includes(':') ? typeVal.split(':')[0] : 'inst';
+  if (isEnsembleDataSource(ds) !== (varSource === 'ens')) return false;
+  if (ds.includes('statistics') && varSource !== 'mean' && varSource !== 'corrq') return false;
+  if (ds.includes('uncalibrated') && varSource === 'inst_stat') return false;
+  return true;
+};
+
+/** What a cursor call says while the variable is still switching to a new data source. */
+const VIEW_SWITCHING =
+  "the view is still switching to the new data source; try again once the plot has redrawn";
+
+/** One plot axis as the backend drew it: its label and units ("" for none). */
+export interface PlotAxis {
+  label: string;
+  units: string;
+}
+
+/**
+ * A plot response's `meta`. A cursor-mapped plot carries `axes_bbox` (where the axes sit
+ * in the PNG and their limits) and `axes` (each axis's label and units, as drawn: "x" and
+ * "y" in mm, or in px on uncalibrated data, and "y+" in the wall-units view); the
+ * correlation-quality figures carry neither. Every plotted field has its coordinates: a
+ * result folder without its coordinates.mat is refused (404, naming the file) and shown as
+ * the plot's error, never drawn on array indices.
+ */
+export interface PlotMeta {
+  run: number;
+  var: string;
+  width?: number;
+  height?: number;
+  axes_bbox?: { left: number; top: number; width: number; height: number; png_width: number; png_height: number; xlim: [number, number]; ylim: [number, number] };
+  axes?: { x: PlotAxis; y: PlotAxis };
+}
+
+/** The colour and axis limits as typed in the viewer's boxes. */
+interface TypedPlotLimits {
+  lower: string;
+  upper: string;
+  xlimMin: string;
+  xlimMax: string;
+  ylimMin: string;
+  ylimMax: string;
+}
+
+/**
+ * Add the typed colour and axis limits to a plot request. A blank box is left out (the
+ * backend picks that limit), and an axis window is sent only when both of its ends are
+ * typed. A box whose text is not a number throws, naming the box, so the request is
+ * never sent with a limit the user did not type.
+ */
+const appendTypedLimits = (params: URLSearchParams, typed: TypedPlotLimits) => {
+  const read = (label: string, text: string): number | null => {
+    if (text.trim() === "") return null;
+    const parsed = parseNumberField(text, ANY_NUMBER);
+    if (!parsed.ok) throw new Error(`${label}: ${parsed.error}`);
+    return parsed.value;
+  };
+  const lower = read("Lower limit", typed.lower);
+  const upper = read("Upper limit", typed.upper);
+  const xMin = read("X min", typed.xlimMin);
+  const xMax = read("X max", typed.xlimMax);
+  const yMin = read("Y min", typed.ylimMin);
+  const yMax = read("Y max", typed.ylimMax);
+  if (lower !== null) params.set("lower_limit", String(lower));
+  if (upper !== null) params.set("upper_limit", String(upper));
+  if (xMin !== null && xMax !== null) {
+    params.set("xlim_min", String(xMin));
+    params.set("xlim_max", String(xMax));
+  }
+  if (yMin !== null && yMax !== null) {
+    params.set("ylim_min", String(yMin));
+    params.set("ylim_max", String(yMax));
+  }
+};
 
 // Grouped variables interface
 export interface GroupedVariables {
@@ -111,11 +224,11 @@ const defaultAvailability: AvailableDataSources = {
   calibrated_ensemble: { exists: false, frame_count: 1, variables: [] },
   merged_instantaneous: { exists: false, frame_count: 0, variables: [] },
   merged_ensemble: { exists: false, frame_count: 1, variables: [] },
-  stereo_instantaneous: { exists: false, frame_count: 0, variables: [], camera_pair: null },
-  stereo_ensemble: { exists: false, frame_count: 1, variables: [], camera_pair: null },
+  stereo_instantaneous: [],
+  stereo_ensemble: [],
   statistics: { exists: false, frame_count: 0, variables: [] },
   merged_statistics: { exists: false, frame_count: 0, variables: [] },
-  stereo_statistics: { exists: false, frame_count: 0, variables: [], camera_pair: null },
+  stereo_statistics: [],
 };
 
 export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) => {
@@ -175,7 +288,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   uTauRef.current = uTau;
   nuViscRef.current = nuVisc;
   const [imageSrc, setImageSrc] = useState<string | null>(null);
-  const [meta, setMeta] = useState<{ run: number; var: string; width?: number; height?: number; axes_bbox?: { left: number; top: number; width: number; height: number; png_width: number; png_height: number; xlim?: [number, number]; ylim?: [number, number] } } | null>(null);
+  const [meta, setMeta] = useState<PlotMeta | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasRendered, setHasRendered] = useState<boolean>(false);
@@ -212,6 +325,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   const [dataSource, setDataSource] = useState<DataSourceType>("calibrated_instantaneous");
   const [availableDataSources, setAvailableDataSources] = useState<AvailableDataSources>(defaultAvailability);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  // Why check_available_data failed for the path/camera on screen, or null.
+  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   // Which "<dir>|<camera>" check_available_data has answered for, or null before the
   // first answer. The fetchers below must not run until it matches the CURRENT key:
   // dataSource defaults to "calibrated_instantaneous" regardless of what exists on
@@ -228,16 +343,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // File-based stereo detection: true if stereo_calibrated folder has data
   const [hasStereoData, setHasStereoData] = useState(false);
 
-  // The fetchers read exactly one field out of availableDataSources: the stereo
-  // camera pair. Depending on the whole object gave every fetcher a new identity on
-  // each availability response - even an identical one - which re-fired every effect
-  // that consumed them, costing a second full round of check_vars / check_limits /
-  // check_runs / plot_vector per mount. Keying the memo on the joined string keeps
-  // the array identity stable when the response repeats the same pair.
-  const stereoInstPairKey = (availableDataSources.stereo_instantaneous?.camera_pair || [1, 2]).join(",");
-  const stereoEnsPairKey = (availableDataSources.stereo_ensemble?.camera_pair || [1, 2]).join(",");
-  const stereoInstPair = useMemo(() => stereoInstPairKey.split(",").map(Number), [stereoInstPairKey]);
-  const stereoEnsPair = useMemo(() => stereoEnsPairKey.split(",").map(Number), [stereoEnsPairKey]);
+  // The stereo camera pair the user picked, as "cam1,cam2"; null until one is picked.
+  const [chosenStereoPairKey, setChosenStereoPairKey] = useState<string | null>(null);
 
   // Derived state from dataSource
   const isUncalibrated = useMemo(() =>
@@ -253,9 +360,26 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     dataSource === "statistics" || dataSource === "merged_statistics" || dataSource === "stereo_statistics",
     [dataSource]
   );
-  const isStereoData = useMemo(() =>
-    dataSource === "stereo_instantaneous" || dataSource === "stereo_ensemble" || dataSource === "stereo_statistics",
-    [dataSource]
+  const isStereoData = useMemo(() => isStereoDataSource(dataSource), [dataSource]);
+
+  // Each stereo pair the config holds writes its own result tree. The source on screen
+  // lists them; the pair viewed is the one picked when its result exists, else the
+  // first that has one. Derived during render, so no request goes out between a
+  // source switch and the pair following it.
+  const stereoPairs: StereoSourceAvailability[] = useMemo(
+    () => (isStereoDataSource(dataSource) ? availableDataSources[dataSource] : []),
+    [dataSource, availableDataSources]
+  );
+  const stereoPairKey = useMemo(() => {
+    const entry = stereoEntryFor(stereoPairs, chosenStereoPairKey);
+    return entry ? cameraPairKey(entry.camera_pair) : null;
+  }, [stereoPairs, chosenStereoPairKey]);
+  // Keyed on the joined string so the array keeps its identity while the pair does:
+  // the fetchers depend on it, and a new array on every availability answer re-fired
+  // every request the viewer makes.
+  const stereoPair = useMemo(
+    () => (stereoPairKey === null ? null : stereoPairKey.split(",").map(Number)),
+    [stereoPairKey]
   );
 
   // Wall-units view is only meaningful for calibrated data (m/s, mm)
@@ -274,10 +398,29 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     []
   );
 
+  // Whether the variable belongs to the source on screen: the cursor calls name both,
+  // and wait for the variable's auto-correction after a source switch as the plot does.
+  const cursorSettled = useMemo(() => variableFitsSource(type, dataSource), [type, dataSource]);
+  // Why the hover readout or a box zoom could not be resolved, or null.
+  const [cursorError, setCursorError] = useState<string | null>(null);
+
+  /**
+   * A point the cursor resolved, on the plot's own axes and units ("x = 12.3 mm, y = 4.5
+   * mm", "x = 512.0 px, y = 96.0 px" on uncalibrated data, "y+ = 41" in the wall-units view,
+   * whose y get_vector_at_position answers in the length units of x).
+   */
+  const describePoint = (x: number, y: number): string => {
+    const axes = meta?.axes;
+    if (!axes) throw new Error("the plot answered without its axis labels");
+    const part = (axis: PlotAxis, value: number) =>
+      `${axis.label} = ${value.toFixed(4)}${axis.units ? ` ${axis.units}` : ""}`;
+    return `${part(axes.x, x)}, ${part(axes.y, wallUnitsActive ? yPlusFromMm(y) : y)}`;
+  };
+
   // Stereo detection: check if active calibration method is stereo
   const isStereo = useMemo(() => {
     const activeCalib = config?.calibration?.active;
-    return activeCalib === "stereo_dotboard" || activeCalib === "stereo_charuco" || activeCalib === "stereo_stepped";
+    return activeCalib === "stereo";
   }, [config?.calibration?.active]);
 
   // Feature availability based on data source
@@ -388,10 +531,12 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   const [appliedTransforms, setAppliedTransforms] = useState<string[]>([]);
   // Track available runs for validation
   const [availableRuns, setAvailableRuns] = useState<number[]>([]);
+  // Why the view's passes could not be listed (check_runs), or null.
+  const [runsError, setRunsError] = useState<string | null>(null);
   // The location whose runs (check_runs) have resolved. A data-source switch keeps
   // the previous source's run until they do, so the colour-range request waits for
   // runsKey to match: otherwise it asks for a pass the new source may not have.
-  const runsKey = `${effectiveDir}|${dataSource}|${camera}|${stereoInstPairKey}|${stereoEnsPairKey}`;
+  const runsKey = `${effectiveDir}|${dataSource}|${camera}|${stereoPairKey}`;
   const [resolvedRunsKey, setResolvedRunsKey] = useState<string | null>(null);
   const latestRunsKeyRef = useRef<string>("");
   // Separate state for run input to allow empty string while typing
@@ -406,8 +551,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // This ensures cache entries are invalidated when ANY display setting changes,
   // without relying on effect ordering for a version counter.
   const buildCacheKey = useCallback((frameIdx: number) => {
-    return `${effectiveDir}-${camera}-${frameIdx}-${type}-${run}-${cmap}-${lower}-${upper}-${xOffset}-${yOffset}-${xlimMinRef.current}-${xlimMaxRef.current}-${ylimMinRef.current}-${ylimMaxRef.current}-${plotTitleRef.current}-${uTauRef.current}-${nuViscRef.current}-${isUncalibrated}-${merged}-${isStereoData}-${dataSource}-${stereoInstPairKey}-${stereoEnsPairKey}`;
-  }, [effectiveDir, camera, type, run, cmap, lower, upper, xOffset, yOffset, isUncalibrated, merged, isStereoData, dataSource, stereoInstPairKey, stereoEnsPairKey]);
+    return `${effectiveDir}-${camera}-${frameIdx}-${type}-${run}-${cmap}-${lower}-${upper}-${xOffset}-${yOffset}-${xlimMinRef.current}-${xlimMaxRef.current}-${ylimMinRef.current}-${ylimMaxRef.current}-${plotTitleRef.current}-${uTauRef.current}-${nuViscRef.current}-${isUncalibrated}-${merged}-${isStereoData}-${dataSource}-${stereoPairKey}`;
+  }, [effectiveDir, camera, type, run, cmap, lower, upper, xOffset, yOffset, isUncalibrated, merged, isStereoData, dataSource, stereoPairKey]);
 
   // Invalidate prefetch cache when rendering-affecting settings change
   useEffect(() => {
@@ -415,16 +560,28 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     prefetchInProgressRef.current.clear();
   }, [cmap, lower, upper, xOffset, yOffset, xlimMin, xlimMax, ylimMin, ylimMax, plotTitle, uTau, nuVisc, isUncalibrated, merged, isStereoData]);
 
-  // Append wall-units params to a plot request. Uses refs so the callback is
-  // stable; the backend ignores them for uncalibrated data.
+  // Append wall-units params to a plot request, on calibrated data only: the backend
+  // refuses them on uncalibrated data, whose pixel axes have no wall scaling.
   const appendWallUnitsParams = useCallback((params: URLSearchParams) => {
+    if (isUncalibrated) return;
     const v = Number(uTauRef.current);
     const n = Number(nuViscRef.current);
     if (uTauRef.current.trim() !== "" && Number.isFinite(v) && v > 0 && Number.isFinite(n) && n > 0) {
       params.set("u_tau", String(v));
       params.set("nu", String(n));
     }
-  }, []);
+  }, [isUncalibrated]);
+
+  // The limits as typed, for appendTypedLimits; the axis windows read from refs, so a
+  // request sent straight after a source switch cleared them uses the cleared values.
+  const typedLimits = useCallback((): TypedPlotLimits => ({
+    lower,
+    upper,
+    xlimMin: xlimMinRef.current,
+    xlimMax: xlimMaxRef.current,
+    ylimMin: ylimMinRef.current,
+    ylimMax: ylimMaxRef.current,
+  }), [lower, upper]);
 
   // Helper to parse type value into source and variable name
   // Format: "source:varname" or just "varname" (defaults to "inst")
@@ -452,16 +609,16 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // result tree carries it (GETs through appendLocationParams, POSTs by spreading
   // it into the JSON body), so no request can act on a tree other than the one on
   // screen: a mean view on uncalibrated data once read the calibrated statistics,
-  // and a transform on a stereo view rewrote the mono tree. An ensemble type folder
-  // takes the ensemble camera pair, the rest the instantaneous one.
+  // and a transform on a stereo view rewrote the mono tree. Stereo data is read at
+  // the camera pair on screen, for its instantaneous and ensemble folders alike.
   const locationOf = useCallback((typeName: string) => ({
     camera,
     merged,
     is_uncalibrated: isUncalibrated,
     type_name: typeName,
     is_stereo: isStereoData,
-    camera_pair: isStereoData ? (typeName === "ensemble" ? stereoEnsPair : stereoInstPair) : null,
-  }), [camera, merged, isUncalibrated, isStereoData, stereoInstPair, stereoEnsPair]);
+    camera_pair: isStereoData ? stereoPair : null,
+  }), [camera, merged, isUncalibrated, isStereoData, stereoPair]);
 
   // locationOf as query params, for the GET routes (parse_plot_params).
   const appendLocationParams = useCallback((params: URLSearchParams, typeName: string) => {
@@ -470,10 +627,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     params.set("merged", loc.merged ? "1" : "0");
     params.set("is_uncalibrated", loc.is_uncalibrated ? "1" : "0");
     params.set("type_name", loc.type_name);
-    if (loc.camera_pair) {
-      params.set("is_stereo", "1");
-      params.set("camera_pair", loc.camera_pair.join(","));
-    }
+    // Stereo without a pair is sent as such, so the backend refuses it by name
+    // rather than the request reading the per-camera tree.
+    if (loc.is_stereo) params.set("is_stereo", "1");
+    if (loc.camera_pair) params.set("camera_pair", cameraPairKey(loc.camera_pair));
   }, [locationOf]);
 
   // Auto-select appropriate variable when data source changes
@@ -589,7 +746,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     syncTypeNames();
   }, [dataSource, backendUrl, getTypeNameFromDataSource, isMerged, isStereoData]);
 
-  // Clear pending transforms, axis limits, AND meta when data source changes
+  // Clear pending transforms, axis limits, AND meta when the data source or its stereo camera pair changes
   // This ensures matplotlib auto-scales to the full data extent for each data source
   // (prevents stereo data appearing zoomed in due to stale axis limits or meta from previous data source)
   useEffect(() => {
@@ -607,7 +764,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     ylimMaxRef.current = "";
     // Clear meta to prevent stale axes_bbox.xlim/ylim being used for hover coordinate mapping
     setMeta(null);
-  }, [dataSource]);
+  }, [dataSource, stereoPairKey]);
 
   // Functions
   const fetchImage = useCallback(async () => {
@@ -641,20 +798,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       params.set("var_source", varSource);
       params.set("cmap", cmap);
       if (run && run > 0) params.set("run", String(run));
-      if (lower.trim() !== "") params.set("lower_limit", String(Number(lower)));
-      if (upper.trim() !== "") params.set("upper_limit", String(Number(upper)));
       appendLocationParams(params, viewTypeName);
       // NOTE: coordinate offsets are persisted server-side via /calibration/set_datum
       // (they rewrite coordinates.mat); /plot_vector does not read x_offset/y_offset.
-      // Axis limits - only send if both min and max are provided (use refs for latest values)
-      if (xlimMinRef.current.trim() !== "" && xlimMaxRef.current.trim() !== "") {
-        params.set("xlim_min", String(Number(xlimMinRef.current)));
-        params.set("xlim_max", String(Number(xlimMaxRef.current)));
-      }
-      if (ylimMinRef.current.trim() !== "" && ylimMaxRef.current.trim() !== "") {
-        params.set("ylim_min", String(Number(ylimMinRef.current)));
-        params.set("ylim_max", String(Number(ylimMaxRef.current)));
-      }
+      appendTypedLimits(params, typedLimits());
       // Custom title (use ref for latest value)
       if (plotTitleRef.current.trim() !== "") params.set("title", plotTitleRef.current);
       appendWallUnitsParams(params);
@@ -687,7 +834,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       // would otherwise report "done" while the current render is still in flight.
       if (plotRequestIdRef.current === requestId) setLoading(false);
     }
-  }, [effectiveDir, index, type, run, lower, upper, cmap, backendUrl, xOffset, yOffset, parseVarType, appendLocationParams, viewTypeName, buildCacheKey, appendWallUnitsParams]);
+  }, [effectiveDir, index, type, run, typedLimits, cmap, backendUrl, xOffset, yOffset, parseVarType, appendLocationParams, viewTypeName, buildCacheKey, appendWallUnitsParams]);
 
   // Prefetch a single frame for smooth playback
   const prefetchFrame = useCallback(async (frameIdx: number) => {
@@ -714,20 +861,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       params.set("var_source", varSource);  // Add missing var_source parameter
       params.set("cmap", cmap);
       if (run && run > 0) params.set("run", String(run));
-      if (lower.trim() !== "") params.set("lower_limit", String(Number(lower)));
-      if (upper.trim() !== "") params.set("upper_limit", String(Number(upper)));
       appendLocationParams(params, viewTypeName);
       // NOTE: coordinate offsets are persisted server-side via /calibration/set_datum
       // (they rewrite coordinates.mat); /plot_vector does not read x_offset/y_offset.
-      // Axis limits - only send if both min and max are provided (use refs for latest values)
-      if (xlimMinRef.current.trim() !== "" && xlimMaxRef.current.trim() !== "") {
-        params.set("xlim_min", String(Number(xlimMinRef.current)));
-        params.set("xlim_max", String(Number(xlimMaxRef.current)));
-      }
-      if (ylimMinRef.current.trim() !== "" && ylimMaxRef.current.trim() !== "") {
-        params.set("ylim_min", String(Number(ylimMinRef.current)));
-        params.set("ylim_max", String(Number(ylimMaxRef.current)));
-      }
+      appendTypedLimits(params, typedLimits());
       // Custom title (use ref for latest value)
       if (plotTitleRef.current.trim() !== "") params.set("title", plotTitleRef.current);
       appendWallUnitsParams(params);
@@ -754,7 +891,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     } finally {
       prefetchInProgressRef.current.delete(cacheKey);
     }
-  }, [effectiveDir, type, run, lower, upper, cmap, backendUrl, xOffset, yOffset, parseVarType, appendLocationParams, viewTypeName, buildCacheKey, appendWallUnitsParams]);
+  }, [effectiveDir, type, run, typedLimits, cmap, backendUrl, xOffset, yOffset, parseVarType, appendLocationParams, viewTypeName, buildCacheKey, appendWallUnitsParams]);
 
   // Prefetch surrounding frames for smooth playback
   const prefetchSurrounding = useCallback((currentIdx: number, count: number = 5) => {
@@ -812,44 +949,45 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       // A newer path/camera has been requested since - discard this answer entirely.
       if (latestAvailabilityKeyRef.current !== fetchKey) return;
 
-      if (json.available) {
-        // Mark as fetched for this path/camera
-        lastFetchedAvailabilityRef.current = fetchKey;
-        setAvailableDataSources(json.available);
-
-        // Track file-based stereo data detection
-        if (json.has_stereo_data !== undefined) {
-          setHasStereoData(json.has_stereo_data);
-        }
-
-        // Auto-select first available data source if current is not available
-        setDataSource(currentDataSource => {
-          const current = json.available[currentDataSource as keyof AvailableDataSources];
-          if (!current?.exists) {
-            // Priority order for auto-selection - prefer stereo (for stereo setups), then calibrated over uncalibrated
-            const priorityOrder: DataSourceType[] = [
-              "stereo_instantaneous",
-              "stereo_ensemble",
-              "calibrated_instantaneous",
-              "calibrated_ensemble",
-              "uncalibrated_instantaneous",
-              "uncalibrated_ensemble",
-              "merged_instantaneous",
-              "merged_ensemble",
-              "statistics",
-              "stereo_statistics",
-            ];
-            for (const source of priorityOrder) {
-              if (json.available[source]?.exists) {
-                return source;
-              }
-            }
-          }
-          return currentDataSource;
-        });
+      if (!json.available || typeof json.has_stereo_data !== "boolean") {
+        throw new Error("check_available_data answered without its available sources");
       }
+      const available = json.available as AvailableDataSources;
+      // Mark as fetched for this path/camera
+      lastFetchedAvailabilityRef.current = fetchKey;
+      setAvailableDataSources(available);
+      setAvailabilityError(null);
+      // File-based stereo data detection
+      setHasStereoData(json.has_stereo_data);
+
+      // Auto-select first available data source if current is not available
+      setDataSource(currentDataSource => {
+        if (sourceExists(available, currentDataSource)) return currentDataSource;
+        // Priority order for auto-selection - prefer stereo (for stereo setups), then calibrated over uncalibrated
+        const priorityOrder: DataSourceType[] = [
+          "stereo_instantaneous",
+          "stereo_ensemble",
+          "calibrated_instantaneous",
+          "calibrated_ensemble",
+          "uncalibrated_instantaneous",
+          "uncalibrated_ensemble",
+          "merged_instantaneous",
+          "merged_ensemble",
+          "statistics",
+          "stereo_statistics",
+        ];
+        return priorityOrder.find(source => sourceExists(available, source)) ?? currentDataSource;
+      });
     } catch (e) {
-      console.error("Error fetching available data sources:", errorMessage(e));
+      // Shown under the data source: without it the viewer offers no source and
+      // says nothing of why. The previous location's sources are not this one's.
+      if (latestAvailabilityKeyRef.current === fetchKey) {
+        // Nothing is held for any location now, so the next probe of the previous
+        // one asks the backend again.
+        lastFetchedAvailabilityRef.current = null;
+        setAvailableDataSources(defaultAvailability);
+        setAvailabilityError(errorMessage(e));
+      }
     } finally {
       // Only the newest probe may report. An older one opening the gate here would
       // stamp the key to a location the viewer has already left.
@@ -871,27 +1009,17 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       const basePath = effectiveDir;
       if (!basePath) throw new Error("Please provide a base path");
 
-      // Parse the type to get source and variable name (consistent with fetchImage)
-      const { varSource, varName } = parseVarType(type);
+      // The ensemble route reads the variable from the ensemble result; the type
+      // folder (ensemble) already names its source.
+      const { varName } = parseVarType(type);
 
       const params = new URLSearchParams();
       params.set("base_path", basePath);
       params.set("var", varName);  // Send only the raw var name
-      params.set("var_source", varSource);
       params.set("cmap", cmap);
       if (run && run > 0) params.set("run", String(run));
-      if (lower.trim() !== "") params.set("lower_limit", String(Number(lower)));
-      if (upper.trim() !== "") params.set("upper_limit", String(Number(upper)));
       appendLocationParams(params, viewTypeName);
-      // Axis limits - only send if both min and max are provided (use refs for latest values)
-      if (xlimMinRef.current.trim() !== "" && xlimMaxRef.current.trim() !== "") {
-        params.set("xlim_min", String(Number(xlimMinRef.current)));
-        params.set("xlim_max", String(Number(xlimMaxRef.current)));
-      }
-      if (ylimMinRef.current.trim() !== "" && ylimMaxRef.current.trim() !== "") {
-        params.set("ylim_min", String(Number(ylimMinRef.current)));
-        params.set("ylim_max", String(Number(ylimMaxRef.current)));
-      }
+      appendTypedLimits(params, typedLimits());
       // Custom title (use ref for latest value)
       if (plotTitleRef.current.trim() !== "") params.set("title", plotTitleRef.current);
       appendWallUnitsParams(params);
@@ -926,7 +1054,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     } finally {
       if (plotRequestIdRef.current === requestId) setLoading(false);
     }
-  }, [effectiveDir, type, run, lower, upper, cmap, backendUrl, appendLocationParams, viewTypeName, parseVarType, appendWallUnitsParams]);
+  }, [effectiveDir, type, run, typedLimits, cmap, backendUrl, appendLocationParams, viewTypeName, parseVarType, appendWallUnitsParams]);
 
   // Unified fetch function that chooses the right endpoint based on data source
   const fetchCurrentView = useCallback(async () => {
@@ -1068,21 +1196,21 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     }
   }, [effectiveDir, appendLocationParams, viewTypeName, type, run, backendUrl, setLower, setUpper]);
 
-  const fetchAvailableRuns = useCallback(async () => {
-    try {
-      const basePath = effectiveDir;
-      if (!basePath) return [];
-      const params = new URLSearchParams();
-      params.set("base_path", basePath);
-      // type_name makes the backend check the right data source (ensemble vs instantaneous).
-      appendLocationParams(params, viewTypeName);
-      const url = `${backendUrl}/plot/check_runs?${params.toString()}`;
-      const json = await fetchJson(url);
-      const runs =Array.isArray(json.runs) ? json.runs.map(Number).filter((n: number) => Number.isFinite(n) && n > 0) : [];
-      return runs;
-    } catch (e) {
-      return [];
+  // The passes the view's result holds. Throws the backend's refusal (an unreadable
+  // file is named), shown beside the pass box by the effect that calls it.
+  const fetchAvailableRuns = useCallback(async (): Promise<number[]> => {
+    const basePath = effectiveDir;
+    if (!basePath) return [];
+    const params = new URLSearchParams();
+    params.set("base_path", basePath);
+    // type_name makes the backend check the right data source (ensemble vs instantaneous).
+    appendLocationParams(params, viewTypeName);
+    const url = `${backendUrl}/plot/check_runs?${params.toString()}`;
+    const json = await fetchJson(url);
+    if (!Array.isArray(json.runs)) {
+      throw new Error("check_runs answered without its list of passes");
     }
+    return json.runs.map(Number).filter((n: number) => Number.isFinite(n) && n > 0);
   }, [effectiveDir, backendUrl, appendLocationParams, viewTypeName]);
 
   const handlePlayToggle = () => {
@@ -1097,32 +1225,21 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       const basePath = effectiveDir;
       if (!basePath) throw new Error("Please provide a base path");
 
-      // Parse the type to get source and variable name (consistent with fetchImage)
-      const { varSource, varName } = parseVarType(type);
+      // The statistics route reads the variable from mean_stats.mat: no frame, and
+      // no source beyond the statistics folder itself.
+      const { varName } = parseVarType(type);
 
       const params = new URLSearchParams();
       params.set("base_path", basePath);
-      params.set("frame", String(index));
       params.set("var", varName);  // Send only the raw var name, not the prefixed type
-      params.set("var_source", varSource);
       params.set("cmap", cmap);
       if (run && run > 0) params.set("run", String(run));
-      if (lower.trim() !== "") params.set("lower_limit", String(Number(lower)));
-      if (upper.trim() !== "") params.set("upper_limit", String(Number(upper)));
       appendLocationParams(params, viewTypeName);
-      // Axis limits - only send if both min and max are provided (use refs for latest values)
-      if (xlimMinRef.current.trim() !== "" && xlimMaxRef.current.trim() !== "") {
-        params.set("xlim_min", String(Number(xlimMinRef.current)));
-        params.set("xlim_max", String(Number(xlimMaxRef.current)));
-      }
-      if (ylimMinRef.current.trim() !== "" && ylimMaxRef.current.trim() !== "") {
-        params.set("ylim_min", String(Number(ylimMinRef.current)));
-        params.set("ylim_max", String(Number(ylimMaxRef.current)));
-      }
+      appendTypedLimits(params, typedLimits());
       // Custom title (use ref for latest value)
       if (plotTitleRef.current.trim() !== "") params.set("title", plotTitleRef.current);
       appendWallUnitsParams(params);
-      
+
       const url = `${backendUrl}/plot/plot_stats?${params.toString()}`;
       const json = await fetchJson(url);
       if (plotRequestIdRef.current !== requestId) return;
@@ -1144,17 +1261,11 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       setHasRendered(true);
     } catch (e) {
       if (plotRequestIdRef.current !== requestId) return;
-      const msg = errorMessage(e);
-      // Filter out "Internal Server Error" if it's just a generic 500
-      if (msg.includes("Internal Server Error")) {
-        setStatsError("Statistics not found for this configuration.");
-      } else {
-        setStatsError(msg);
-      }
+      setStatsError(errorMessage(e));
     } finally {
       if (plotRequestIdRef.current === requestId) setStatsLoading(false);
     }
-  }, [effectiveDir, index, type, run, lower, upper, cmap, backendUrl, appendLocationParams, viewTypeName, parseVarType, appendWallUnitsParams]);
+  }, [effectiveDir, type, run, typedLimits, cmap, backendUrl, appendLocationParams, viewTypeName, parseVarType, appendWallUnitsParams]);
 
   // Fetch a correlation-quality time-series figure (server-rendered PNG).
   // These are not per-frame or cursor-mapped: no frame param, and the
@@ -1237,14 +1348,20 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       setLimitsError(null);
       return;
     }
-    if (availabilityReady && effectiveDir && parseVarType(type).varSource !== "corrq") {
+    // A variable still carrying the previous source's prefix waits, as the plot does,
+    // for its auto-correction to the source on screen.
+    if (
+      availabilityReady && effectiveDir
+      && parseVarType(type).varSource !== "corrq"
+      && variableFitsSource(type, dataSource)
+    ) {
       void fetchLimits();
     } else {
       limitsRequestIdRef.current++;
       setLimitsLoading(false);
       setLimitsError(null);
     }
-  }, [runsReady, availabilityReady, effectiveDir, type, camera, merged, fetchLimits, parseVarType]);
+  }, [runsReady, availabilityReady, effectiveDir, type, dataSource, camera, merged, fetchLimits, parseVarType]);
 
   // Auto-render when we have a valid configuration
   // Only set hasRendered here for meanMode; non-mean modes wait for
@@ -1315,18 +1432,20 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     const xPercent = (px - bbox.left) / bbox.width;
     const yPercent = (py - bbox.top) / bbox.height;
     try {
+      if (!cursorSettled) throw new Error(VIEW_SWITCHING);
       // Reuse buildPositionParams so the click resolves through the SAME convention
       // as hover/box-zoom: it carries the rendered axis limits (correct when zoomed)
       // and converts the y+ wall-units axis back to mm at this boundary.
       const params = buildPositionParams(xPercent, yPercent);
       const url = `${backendUrl}/plot/get_vector_at_position?${params.toString()}`;
       const json = await fetchJson(url);
-      if (json.error) throw new Error(json.error);
-      // json.x/json.y are always raw mm (get_vector_at_position works in mm); note that
-      // in the alert so a y+ view doesn't make the value look wrong.
-      const unit = wallUnitsActive ? " mm" : "";
-      alert(`New datum set at physical position: x=${json.x?.toFixed(4)}${unit}, y=${json.y?.toFixed(4)}${unit}`);
+      if (typeof json.x !== "number" || typeof json.y !== "number") {
+        throw new Error("get_vector_at_position answered without the clicked x and y");
+      }
       await sendDatumToBackend(json.x, json.y, offsets);
+      // Said on the plot's own axes and units: mm on calibrated data, px on uncalibrated,
+      // y+ in the wall-units view.
+      alert(`New datum set at ${describePoint(json.x, json.y)}`);
       void fetchCurrentView();
     } catch (e) {
       setError(`Failed to set datum: ${errorMessage(e)}`);
@@ -1341,7 +1460,6 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       const body = {
         base_path: effectiveDir,
         base_path_idx: basePathIdx,
-        run: run,
         x_offset: offsets[0],
         y_offset: offsets[1],
         ...locationOf(viewTypeName),
@@ -1357,26 +1475,22 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     }
   };
 
+  // Throws the backend's refusal; the click that sets the datum shows it.
   const sendDatumToBackend = async (x: number, y: number, offsets: [number, number]) => {
-    try {
-      const body = {
-        base_path: effectiveDir,
-        base_path_idx: basePathIdx,
-        run: run,
-        x: x,
-        y: y,
-        x_offset: offsets[0],
-        y_offset: offsets[1],
-        ...locationOf(viewTypeName),
-      };
-      const url = `${backendUrl}/calibration/set_datum`;
-      await postJson(url, body);
-      // Server-side datum changed - clear cache to force fresh render
-      prefetchBufferRef.current.clear();
-      prefetchInProgressRef.current.clear();
-    } catch (e) {
-      setError(`Failed to set datum: ${errorMessage(e)}`);
-    }
+    const body = {
+      base_path: effectiveDir,
+      base_path_idx: basePathIdx,
+      x: x,
+      y: y,
+      x_offset: offsets[0],
+      y_offset: offsets[1],
+      ...locationOf(viewTypeName),
+    };
+    const url = `${backendUrl}/calibration/set_datum`;
+    await postJson(url, body);
+    // Server-side datum changed - clear cache to force fresh render
+    prefetchBufferRef.current.clear();
+    prefetchInProgressRef.current.clear();
   };
 
   const fetchCornerCoordinates = async () => {
@@ -1386,6 +1500,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     try {
       const basePath = effectiveDir;
       if (!basePath) throw new Error("Please provide a base path");
+      if (!cursorSettled) throw new Error(VIEW_SWITCHING);
       const { varSource, varName } = parseVarType(type);
       const fetchCorner = async (xPercent: number, yPercent: number) => {
         const params = new URLSearchParams();
@@ -1399,8 +1514,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         params.set("y_percent", yPercent.toString());
         const url = `${backendUrl}/plot/get_vector_at_position?${params.toString()}`;
         const json = await fetchJson(url);
-        if (json.error) throw new Error(json.error);
-        return { x: json.x, y: json.y };
+        if (typeof json.x !== "number" || typeof json.y !== "number") {
+          throw new Error("get_vector_at_position answered without the corner's x and y");
+        }
+        return { x: json.x as number, y: json.y as number };
       };
       const [topLeft, topRight, bottomLeft, bottomRight] = await Promise.all([
         fetchCorner(0, 0),
@@ -1422,6 +1539,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     }
     pendingFetchRef.current = false;
     setHoverData(null);
+    setCursorError(null);
   }, []);
 
   useEffect(() => { clearHover(); }, [imageSrc, meta, type, index, meanMode, camera, merged, clearHover]);
@@ -1429,8 +1547,9 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
   // Build the query params for /plot/get_vector_at_position at a plot-area position.
   // Shared by the hover tooltip (fetchValueAt) and box zoom (fetchCoordAt) so both map a
   // percentage to a data coordinate through the exact same convention (incl. y-orientation).
+  // The answer's x and y are on the plot's own axes (meta.axes), the same grid the plot
+  // draws: the run's coordinates, in mm on calibrated data and px on uncalibrated.
   const buildPositionParams = useCallback((xPercent: number, yPercent: number) => {
-    // Note: Backend handles uncalibrated data by returning pixel coordinates (i, j indices)
     const { varSource, varName } = parseVarType(type);
     const params = new URLSearchParams();
     params.set("base_path", effectiveDir);
@@ -1441,30 +1560,26 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     params.set("run", String(run));
     params.set("x_percent", xPercent.toString());
     params.set("y_percent", yPercent.toString());
-    // Pass axis limits so backend can correctly map percentage to visible region
-    // Prefer limits from plot metadata (actual rendered limits) over user-provided strings
-    if (meta?.axes_bbox?.xlim) {
+    // The rendered axis limits (axes_bbox), so the backend maps the percentage to the
+    // region on screen, zoomed or not. Every cursor-mapped plot answers them.
+    if (meta?.axes_bbox) {
       params.set("xlim_min", String(meta.axes_bbox.xlim[0]));
       params.set("xlim_max", String(meta.axes_bbox.xlim[1]));
-    } else if (xlimMin.trim() !== "" && xlimMax.trim() !== "") {
-      params.set("xlim_min", String(Number(xlimMin)));
-      params.set("xlim_max", String(Number(xlimMax)));
-    }
-    // With wall units active the rendered y axis (and hence meta.axes_bbox.ylim
-    // and the Y limit inputs) is in y+ space, but get_vector_at_position maps
-    // percentages against raw mm coordinates — convert at this boundary.
-    const convY = wallUnitsActive ? mmFromYPlus : (v: number) => v;
-    if (meta?.axes_bbox?.ylim) {
+      // With wall units active the rendered y axis is in y+ space, but
+      // get_vector_at_position maps percentages against the raw length coordinates —
+      // convert at this boundary.
+      const convY = wallUnitsActive ? mmFromYPlus : (v: number) => v;
       params.set("ylim_min", String(convY(meta.axes_bbox.ylim[0])));
       params.set("ylim_max", String(convY(meta.axes_bbox.ylim[1])));
-    } else if (ylimMin.trim() !== "" && ylimMax.trim() !== "") {
-      params.set("ylim_min", String(convY(Number(ylimMin))));
-      params.set("ylim_max", String(convY(Number(ylimMax))));
     }
     return params;
-  }, [effectiveDir, appendLocationParams, viewTypeName, index, type, run, xlimMin, xlimMax, ylimMin, ylimMax, meta, parseVarType, wallUnitsActive, mmFromYPlus]);
+  }, [effectiveDir, appendLocationParams, viewTypeName, index, type, run, meta, parseVarType, wallUnitsActive, mmFromYPlus]);
 
+  // The hover readout's value at a plot-area position. While the variable is still
+  // switching to a new source nothing is asked (the readout clears with the plot); a
+  // refusal is shown in the readout in place of the values.
   const fetchValueAt = useCallback((xPercent: number, yPercent: number) => {
+    if (!cursorSettled) return;
     if (pendingFetchRef.current) return;
     pendingFetchRef.current = true;
     const params = buildPositionParams(xPercent, yPercent);
@@ -1472,25 +1587,27 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     fetchJson(url)
       .then(json => {
         pendingFetchRef.current = false;
-        if (json.error) return;
+        setCursorError(null);
         setHoverData(h => h ? { ...h, ...json } : null);
       })
-      .catch(() => { pendingFetchRef.current = false; });
-  }, [backendUrl, buildPositionParams]);
+      .catch((e) => {
+        pendingFetchRef.current = false;
+        setCursorError(errorMessage(e));
+      });
+  }, [backendUrl, buildPositionParams, cursorSettled]);
 
   // Resolve a plot-area position (percentages) to a true data coordinate via the same
-  // endpoint the tooltip uses. Returns null on any failure (no silent fallback to fake coords).
-  const fetchCoordAt = useCallback(async (xPercent: number, yPercent: number): Promise<{ x: number; y: number } | null> => {
+  // endpoint the tooltip uses. Throws the backend's refusal (no fake coordinates).
+  const fetchCoordAt = useCallback(async (xPercent: number, yPercent: number): Promise<{ x: number; y: number }> => {
+    if (!cursorSettled) throw new Error(VIEW_SWITCHING);
     const params = buildPositionParams(xPercent, yPercent);
     const url = `${backendUrl}/plot/get_vector_at_position?${params.toString()}`;
-    try {
-      const j = await fetchJson(url);
-      if (j.error || typeof j.x !== "number" || typeof j.y !== "number") return null;
-      return { x: j.x, y: j.y };
-    } catch {
-      return null;
+    const j = await fetchJson(url);
+    if (typeof j.x !== "number" || typeof j.y !== "number") {
+      throw new Error("get_vector_at_position answered without the corner's x and y");
     }
-  }, [backendUrl, buildPositionParams]);
+    return { x: j.x, y: j.y };
+  }, [backendUrl, buildPositionParams, cursorSettled]);
 
   const onMouseMove = useCallback((e: React.MouseEvent) => {
     const bbox = meta?.axes_bbox;
@@ -1589,18 +1706,22 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     const topLeft = displayToPercent(sel.x, sel.y);
     const botRight = displayToPercent(sel.x + sel.w, sel.y + sel.h);
     if (!topLeft || !botRight) return;
-    const [cTop, cBot] = await Promise.all([
-      fetchCoordAt(topLeft.xPercent, topLeft.yPercent),
-      fetchCoordAt(botRight.xPercent, botRight.yPercent),
-    ]);
-    if (!cTop || !cBot) return;
-    // x always increases left->right: xlim = [min, max].
+    let cTop: { x: number; y: number };
+    let cBot: { x: number; y: number };
+    try {
+      [cTop, cBot] = await Promise.all([
+        fetchCoordAt(topLeft.xPercent, topLeft.yPercent),
+        fetchCoordAt(botRight.xPercent, botRight.yPercent),
+      ]);
+    } catch (e) {
+      setCursorError(`Box zoom: ${errorMessage(e)}`);
+      return;
+    }
+    // The window chooses what is shown, never which way an axis runs: the backend's plot sets
+    // each window in the data's own order (plot_maker `_in_data_order`), so either order of
+    // the two limits draws the same picture. x is stored low-high, y by the box's screen edge.
     setXlimMin(fmtLimit(Math.min(cTop.x, cBot.x)));
     setXlimMax(fmtLimit(Math.max(cTop.x, cBot.x)));
-    // y: assign by SCREEN edge to preserve the axis orientation. The backend applies
-    // set_ylim((ylim_min, ylim_max)) => (bottom, top), so the top-of-box data-y goes to
-    // ylim_max and the bottom-of-box data-y to ylim_min. For y-up (calibrated) this is a
-    // normal min<max range; for an inverted (pixel) axis it yields max<min, keeping it flipped.
     // Fetched coords are raw mm; the Y inputs live in y+ space when wall units are active.
     const toDispY = wallUnitsActive ? yPlusFromMm : (v: number) => v;
     setYlimMax(fmtLimit(toDispY(cTop.y)));
@@ -1765,6 +1886,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       // A newer location's runs were asked for since: this answer is not theirs.
       if (latestRunsKeyRef.current !== key) return;
       setAvailableRuns(runs);
+      setRunsError(null);
       if (runs.length > 0) {
         const maxRun = Math.max(...runs);
         setRun(maxRun);
@@ -1772,8 +1894,12 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       }
       setResolvedRunsKey(key);
       setHasRendered(true);
-    }).catch(() => {
+    }).catch((e) => {
       if (latestRunsKeyRef.current !== key) return;
+      // The view still renders (its own request names what is wrong with the
+      // data); the pass list says why it is empty.
+      setAvailableRuns([]);
+      setRunsError(errorMessage(e));
       setResolvedRunsKey(key);
       setHasRendered(true);
     });
@@ -1838,30 +1964,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     if (!availabilityReady) return;
     if (!hasRendered || !(effectiveDir || basePaths.length > 0)) return;
 
-    // Guard: ensure type is compatible with dataSource before rendering
-    // This prevents race conditions where dataSource changed but type hasn't updated yet
+    // Wait for the variable's auto-correction after a source switch (ens: on an
+    // ensemble source, mean: or corrq: on statistics, no inst_stat: uncalibrated).
+    if (!variableFitsSource(type, dataSource)) return;
     const varSource = type.includes(':') ? type.split(':')[0] : 'inst';
-    const isEnsembleSource = isEnsembleDataSource(dataSource);
-    const isUncalibratedSource = dataSource.includes('uncalibrated');
-    const isStatisticsSource = dataSource.includes('statistics');
-
-    if (isEnsembleSource && varSource !== 'ens') {
-      // Wait for type to be updated to ens: prefix
-      return;
-    }
-    if (!isEnsembleSource && varSource === 'ens') {
-      // Ensemble variable lingering on a non-ensemble source (e.g. ens:UU_stress
-      // after switching to instantaneous) - wait for the auto-correction
-      return;
-    }
-    if (isStatisticsSource && varSource !== 'mean' && varSource !== 'corrq') {
-      // Wait for type to be updated to mean: (or corrq:) prefix
-      return;
-    }
-    if (isUncalibratedSource && varSource === 'inst_stat') {
-      // inst_stat not available for uncalibrated - wait for fallback
-      return;
-    }
 
     if (varSource === 'corrq') {
       void fetchCorrQualityImage();
@@ -2022,7 +2128,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         // Reload the image
         await handleRender();
       } else {
-        setError(result.error || "Transformation failed");
+        // A refusal (another frame's preview pending, an invalid transformation) is the backend's own sentence.
+        setError(backendError(result.error, "transform_frame answered success false"));
       }
     } catch (e) {
       setError(`Transformation failed: ${errorMessage(e)}`);
@@ -2129,22 +2236,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         // Continue polling (store timer for cleanup)
         transformPollTimerRef.current = setTimeout(() => pollTransformationStatus(jobId), 1000);
       } else if (status.status === "completed") {
-        // Clear the operations list from UI state
+        // The frames are transformed: no preview is pending. The job saved each camera's
+        // operations list to what the data now holds, which a later CLI transform reads, so
+        // the viewer leaves the saved config as the job wrote it.
         setAppliedTransforms([]);
-
-        // Clear the operations from config.yaml
-        try {
-          await postJson(`${backendUrl}/update_config`, {
-            transforms: {
-              cameras: {
-                [camera]: { operations: [] }
-              }
-            }
-          });
-          clearSaveError(TRANSFORMS_CLEAR_SETTING);
-        } catch (err) {
-          toastSaveError(TRANSFORMS_CLEAR_SETTING, saveErrorText(err));
-        }
 
         // Invalidate prefetch cache so re-render fetches fresh data
         prefetchBufferRef.current.clear();
@@ -2159,7 +2254,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       setError(`Failed to check transformation status: ${errorMessage(e)}`);
       setTransformationJob(null);
     }
-  }, [backendUrl, handleRender, camera]);
+  }, [backendUrl, handleRender]);
 
   // Cleanup polling timer on unmount
   useEffect(() => {
@@ -2184,6 +2279,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     setRunInput,
     runError,
     setRunError,
+    runsError,
     availableRuns,
     validateAndSetRun,
     lower,
@@ -2248,6 +2344,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     setShowCorners,
     imgRef,
     hoverData,
+    cursorError,
     magnifierRef,
     magVisible,
     magPos,
@@ -2294,7 +2391,12 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
     setDataSource,
     availableDataSources,
     availabilityLoading,
+    availabilityError,
     fetchAvailableDataSources,
+    // Stereo camera pair: the pairs the source on screen lists, the one viewed
+    stereoPairs,
+    stereoPairKey,
+    setChosenStereoPairKey,
     fetchStatVars,
     fetchFrameVars,
     // Derived feature flags

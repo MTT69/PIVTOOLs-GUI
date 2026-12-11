@@ -7,8 +7,8 @@
  * tab switch while the backend job kept running. This provider sits above the tabs (beside
  * `PivJobProvider` in `app/page.tsx`) and owns every calibration apply job:
  *
- *   - one job per *slot* (board + calibration source + cameras + target datasets), keyed by
- *     {@link slotKey}. Slots sharing board, source and cameras form a *family* (one tab's apply
+ *   - one job per *slot* (method + calibration source + cameras + target datasets), keyed by
+ *     {@link slotKey}. Slots sharing method, source and cameras form a *family* (one tab's apply
  *     action): applying to dataset b while dataset a runs is a different slot, so both run;
  *   - polled here, so progress continues while the tab is hidden;
  *   - persisted to localStorage, so a page reload resumes polling (same pattern and 24 h
@@ -35,11 +35,11 @@ import {
 const STALE_JOB_HOURS = 24;
 const STORAGE_KEY = "pivtools_calibration_jobs";
 
-/** Which model a job applies: the board's model for one calibration source and camera set. */
+/** Which model a job applies: one calibration method's model (planar, stereo, scale_factor) for one source and camera set. */
 export interface CalibrationJobFamily {
-  board: string;
+  method: string;
   sourcePathIdx: number;
-  /** Stereo pair, or empty for a mono apply (the backend applies every camera of the board). */
+  /** Stereo pair, or empty for a mono apply (the backend applies every camera of the method). */
   cameras?: number[];
 }
 
@@ -76,17 +76,21 @@ interface StoredJob {
 interface CalibrationJobContextType {
   /** Every slot of the family that has a status this session, in first-start order. */
   jobsFor: (family: CalibrationJobFamily) => CalibrationFamilyJob[];
-  /** POST `/calibration/apply` with `payload` and poll the job under `slot`. */
-  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>) => Promise<void>;
+  /**
+   * POST `/calibration/apply` with `payload` through `post` and poll the job under `slot`. The
+   * route reads the source's settings file, so a tab whose settings save is debounced passes a
+   * `post` that lands that save first; a `post` that throws is shown as the job's failure.
+   */
+  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson) => Promise<void>;
   /** Ask the backend to stop the slot's running job; polling reports the final state. */
   cancelApply: (slot: CalibrationJobSlot) => Promise<void>;
 }
 
 const CalibrationJobContext = createContext<CalibrationJobContextType | null>(null);
 
-/** Stable identity of a family: board, source index and the (ordered as given) cameras. */
+/** Stable identity of a family: method, source index and the (ordered as given) cameras. */
 function familyKey(family: CalibrationJobFamily): string {
-  return `${family.board}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
+  return `${family.method}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
 }
 
 /** Stable identity of a slot: its family key, then the target datasets. */
@@ -239,7 +243,9 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     return out;
   }, [slots]);
 
-  const startApply = useCallback(async (slot: CalibrationJobSlot, payload: Record<string, unknown>) => {
+  const startApply = useCallback(async (
+    slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson,
+  ) => {
     const key = slotKey(slot);
     const current = slotsRef.current[key]?.status;
     if (current && isApplyJobActive(current)) return; // one job per slot; button is disabled too
@@ -251,10 +257,10 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     });
     let start: JobStart;
     try {
-      start = parseJobStart(await postJson("/backend/calibration/apply", payload), "calibration apply");
+      start = parseJobStart(await post("/backend/calibration/apply", payload), "calibration apply");
     } catch (e) {
-      // A 400 is a refusal (a .pivraw run the reader refuses, a calibration frame mismatch):
-      // its text names the camera, the image and the field. Anything else failed outright.
+      // A 400 is a refusal (e.g. a .pivraw run the reader refuses): its text says why.
+      // Anything else failed outright.
       setSlot(key, { status: isStartRefusal(e) ? refusedStatus(errorMessage(e)) : failedStatus(errorMessage(e)) });
       return;
     }
@@ -263,10 +269,9 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
       return;
     }
     storeJob(key, start.jobId);
-    // The start response's warnings (frames not compared) show at once; polls replace them.
     setSlot(key, {
       jobId: start.jobId,
-      status: { status: "starting", progress: 0, processed_units: 0, total_units: null, warnings: start.warnings },
+      status: { status: "starting", progress: 0, processed_units: 0, total_units: null },
     });
   }, [setSlot]);
 

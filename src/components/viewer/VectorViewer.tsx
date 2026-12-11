@@ -6,7 +6,7 @@ import { FieldError } from "@/components/shared/NumberField";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel, SelectSeparator } from "@/components/ui/select";
-import { useVectorViewer, GroupedVariables, DataSourceType, isEnsembleDataSource } from "@/hooks/useVectorViewer";
+import { useVectorViewer, GroupedVariables, DataSourceType, isEnsembleDataSource, sourceExists, stereoEntryFor, cameraPairKey } from "@/hooks/useVectorViewer";
 import { useStatisticsCalculation } from "@/hooks/useStatisticsCalculation";
 import DataSourceToggle from "@/components/shared/DataSourceToggle";
 import ColormapSelect from "@/components/shared/ColormapSelect";
@@ -325,6 +325,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
     setRunInput,
     runError,
     setRunError,
+    runsError,
     availableRuns,
     validateAndSetRun,
     lower,
@@ -383,6 +384,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
     setShowCorners,
     imgRef,
     hoverData,
+    cursorError,
     magnifierRef,
     magVisible,
     magPos,
@@ -426,7 +428,11 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
     setDataSource,
     availableDataSources,
     availabilityLoading,
+    availabilityError,
     fetchAvailableDataSources,
+    stereoPairs,
+    stereoPairKey,
+    setChosenStereoPairKey,
     fetchStatVars,
     fetchFrameVars,
     // Grouped variables for unified dropdown
@@ -633,8 +639,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
   // Switch once availability has been refreshed
   useEffect(() => {
     if (pendingMergeSwitch && !availabilityLoading) {
-      const available = availableDataSources[pendingMergeSwitch as keyof typeof availableDataSources];
-      if (available?.exists) {
+      if (sourceExists(availableDataSources, pendingMergeSwitch)) {
         setDataSource(pendingMergeSwitch);
       }
       setPendingMergeSwitch(null);
@@ -726,13 +731,14 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                       Uncalibrated Ensemble: {availableDataSources.uncalibrated_ensemble.unfinished}
                     </SelectItem>
                   )}
-                  {/* Stereo options - show when stereo data exists (file-based detection) */}
-                  {availableDataSources.stereo_instantaneous?.exists && (
+                  {/* Stereo options - offered when any configured camera pair has a result;
+                      the frame count is the pair the view shows (picked below). */}
+                  {sourceExists(availableDataSources, "stereo_instantaneous") && (
                     <SelectItem value="stereo_instantaneous">
-                      Stereo Instantaneous ({availableDataSources.stereo_instantaneous.frame_count} frames)
+                      Stereo Instantaneous ({stereoEntryFor(availableDataSources.stereo_instantaneous, stereoPairKey)?.frame_count} frames)
                     </SelectItem>
                   )}
-                  {availableDataSources.stereo_ensemble?.exists && (
+                  {sourceExists(availableDataSources, "stereo_ensemble") && (
                     <SelectItem value="stereo_ensemble">
                       Stereo Ensemble (Mean)
                     </SelectItem>
@@ -754,13 +760,16 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                    !availableDataSources.uncalibrated_instantaneous?.exists &&
                    !availableDataSources.calibrated_ensemble?.exists &&
                    !availableDataSources.uncalibrated_ensemble?.exists &&
-                   !availableDataSources.stereo_instantaneous?.exists &&
-                   !availableDataSources.stereo_ensemble?.exists && (
+                   !sourceExists(availableDataSources, "stereo_instantaneous") &&
+                   !sourceExists(availableDataSources, "stereo_ensemble") && (
                     <SelectItem value="none" disabled>No data available</SelectItem>
                   )}
                 </SelectContent>
               </Select>
             </div>
+            {availabilityError && (
+              <p className="text-sm text-red-700">Data sources: {availabilityError}</p>
+            )}
 
             {/* Camera Selection - Hide when merged or single camera, show "Stereo" only when viewing stereo data */}
             {!isMerged && cameraOptions.length > 1 && (
@@ -769,10 +778,35 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {isStereoData ? "Source:" : "Camera:"}
                 </label>
                 {isStereoData ? (
-                  // Stereo data selected: show fixed "Stereo" label (no dropdown)
-                  <div className="flex-1 px-3 py-2 bg-muted rounded-md text-sm">
-                    Stereo (3D)
-                  </div>
+                  // Stereo data selected: a rig with one camera pair shows a fixed label;
+                  // a rig with several picks the pair (a pair without this source's
+                  // result is listed, disabled, with the reason).
+                  stereoPairs.length > 1 ? (
+                    <Select
+                      value={stereoPairKey ?? undefined}
+                      onValueChange={setChosenStereoPairKey}
+                    >
+                      <SelectTrigger className="flex-1">
+                        <SelectValue placeholder="No camera pair has this result" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {stereoPairs.map(entry => {
+                          const key = cameraPairKey(entry.camera_pair);
+                          return (
+                            <SelectItem key={key} value={key} disabled={!entry.exists}>
+                              Stereo (3D): <CameraName camera={entry.camera_pair[0]} /> and{" "}
+                              <CameraName camera={entry.camera_pair[1]} />
+                              {!entry.exists && ` (${entry.unfinished ?? "no result"})`}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <div className="flex-1 px-3 py-2 bg-muted rounded-md text-sm">
+                      Stereo (3D)
+                    </div>
+                  )
                 ) : (
                   // Non-stereo data: show camera dropdown
                   <Select value={String(camera)} onValueChange={v => setCamera(Number(v))} disabled={cameraOptions.length === 0}>
@@ -817,10 +851,10 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
                 </svg>
                 <div>
-                  <h4 className="text-sm font-semibold text-amber-800">Mean Statistics Not Available</h4>
+                  <h4 className="text-sm font-semibold text-amber-800">Mean statistics could not be drawn</h4>
                   <p className="text-sm text-amber-700">{statsError}</p>
                   <p className="text-sm text-amber-600 mt-2">
-                    Calculate statistics first using the "Statistics" section below.
+                    If they have not been calculated, use the &quot;Statistics&quot; section below.
                   </p>
                 </div>
               </div>
@@ -965,6 +999,9 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                 />
                 {runError && (
                   <p className="text-xs text-red-500 mt-1">{runError}</p>
+                )}
+                {runsError && (
+                  <p className="text-xs text-red-500 mt-1">Passes: {runsError}</p>
                 )}
               </div>
             </div>
@@ -1161,6 +1198,9 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                     Cursor Position:
                   </div>
                   {(() => {
+                    if (cursorError) {
+                      return <div className="text-sm text-red-700">{cursorError}</div>;
+                    }
                     const isHoverValid = hoverData && typeof hoverData.x === "number" && !isNaN(hoverData.x) && hoverData.i >= 0;
                     const display = isHoverValid ? hoverData : lastValidHover;
                     if (!display) {
@@ -1170,6 +1210,15 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                         </div>
                       );
                     }
+                    // The axes as the plot draws them: label and units from the
+                    // plot's own answer (mm on calibrated data, px on uncalibrated,
+                    // y+ in the wall-units view).
+                    const axes = meta?.axes;
+                    if (!axes) {
+                      return <div className="text-sm text-red-700">The plot answered without its axis labels</div>;
+                    }
+                    const withUnits = (value: number, units: string) =>
+                      `${value.toFixed(3)}${units ? ` ${units}` : ""}`;
 
                     let varVal: number | null = null;
                     if (type === "ux" && display.ux != null) varVal = display.ux;
@@ -1179,17 +1228,17 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                     return (
                       <div className="flex items-center gap-6">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium text-gray-600 uppercase">X:</span>
+                          <span className="text-xs font-medium text-gray-600 uppercase">{axes.x.label}:</span>
                           <span className="font-mono text-sm font-semibold text-blue-600 bg-white px-2 py-1 rounded border">
-                            {display.x.toFixed(3)}{isUncalibrated ? " px" : " mm"}
+                            {withUnits(display.x, axes.x.units)}
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium text-gray-600 uppercase">{wallUnitsActive ? "Y+:" : "Y:"}</span>
+                          <span className="text-xs font-medium text-gray-600 uppercase">{axes.y.label}:</span>
                           <span className="font-mono text-sm font-semibold text-blue-600 bg-white px-2 py-1 rounded border">
-                            {wallUnitsActive
-                              ? yPlusFromMm(display.y).toFixed(3)
-                              : `${display.y.toFixed(3)}${isUncalibrated ? " px" : " mm"}`}
+                            {/* get_vector_at_position answers y in length units; the
+                                wall-units plot draws it as y+. */}
+                            {withUnits(wallUnitsActive ? yPlusFromMm(display.y) : display.y, axes.y.units)}
                           </span>
                         </div>
                         {varVal != null && (() => {
