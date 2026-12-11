@@ -52,7 +52,7 @@ export function ClickedImage({ side, viewer, busy, pointNoun }: {
   const markers: MarkerPoint[] = onTarget ? picks.markers : [];
   return (
     <div className="space-y-2 min-w-0">
-      {side.title && <div className="text-sm font-medium flex items-center gap-1 flex-wrap">{side.title}</div>}
+      {side.title && <div className="text-sm font-medium">{side.title}</div>}
       {side.note && <p className="text-xs text-muted-foreground">{side.note}</p>}
       <CalibrationImageViewer
         key={`${target.camera}:${target.frame}`}

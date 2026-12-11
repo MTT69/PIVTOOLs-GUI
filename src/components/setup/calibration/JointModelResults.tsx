@@ -135,7 +135,7 @@ export const JointModelResults: React.FC<{
             {model.k2_fixed_cameras.length > 0 && (
               <div className="text-sm text-muted-foreground">
                 Radial k2 held fixed, not fitted, for {model.k2_fixed_cameras.length === 1 ? "camera" : "cameras"}{" "}
-                {model.k2_fixed_cameras.join(", ")}: too few labelled images to fit it (the fix-k2 setting).
+                {model.k2_fixed_cameras.join(", ")}: too few labelled images to fit it (the Hold k2 at 0 switch).
               </div>
             )}
 

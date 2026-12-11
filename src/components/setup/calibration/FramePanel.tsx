@@ -102,7 +102,7 @@ export function FramePanel({ frame, sourcePathIdx, refreshKey }: {
       {drawable && shown?.error && <p role="alert" className="text-xs text-red-700">{shown.error}</p>}
       {drawable && camera != null && shown?.data && (
         <div className="space-y-1">
-          <p className="text-xs text-muted-foreground flex items-center gap-1">
+          <p className="text-xs text-muted-foreground">
             <CameraName camera={camera} />, view {datumFrame} (the datum view this model was calibrated on): +X in red, +Y in blue.
           </p>
           <div className="h-[300px] relative">

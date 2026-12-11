@@ -65,7 +65,7 @@ export interface JointImage {
   labelledBy: LabelledBy;
   /** The image a pairing tied this one to, null when it is not tied by a pairing. */
   partner: ImageRef | null;
-  /** Whether the pairing is a moved-board link: the same camera at another board position. */
+  /** Whether the pairing is a moved-board link: the partner is at another board position (image number), any camera. */
   movedBoard: boolean;
   n: number;
   points: Pixel[];
@@ -526,9 +526,14 @@ export interface JointInputs {
 
 /** What GET joint/model answered: the stored joint inputs, and the model when one exists. */
 export interface JointModelAnswer {
-  /** The saved model, null when none is saved. */
+  /** The saved model, null when none is saved or it is refused. */
   model: JointModel | null;
-  /** Why a saved model is there but refused (made by an older PIVTOOLs, unreadable), else null. */
+  /** Whether a model is saved (`exists`): a saved model that is refused answers true. */
+  exists: boolean;
+  /**
+   * The reply's `error`, else null: with `exists`, why the saved model cannot be used (made by an
+   * older PIVTOOLs, unreadable); without, why there is no model for these settings, a sentence of its own.
+   */
   refused: string | null;
   inputs: JointInputs;
   /** Why the stored joint inputs file could not be read (its inputs are then none), else null. */
@@ -765,9 +770,10 @@ function readModel(data: Record<string, unknown>): JointModel {
 /**
  * A joint/model reply. Every reply carries the stored joint inputs (datum clicks, typed origin,
  * pairings, placements, skips; they may be stored with no model saved yet) and `inputs_error`,
- * why the joint inputs file could not be read (its inputs then come as none stored) or null. A
- * reply with a model carries its geometry, its per-image rows and every field the results card
- * shows (`readModel`). Any of them missing or malformed throws naming the field.
+ * why the joint inputs file could not be read (its inputs then come as none stored) or null, and
+ * `exists`. An `error` is kept with `exists` (`refused`). A reply with a model and no error carries
+ * its geometry, its per-image rows and every field the results card shows (`readModel`). Any of
+ * them missing or malformed throws naming the field.
  */
 export function readJointModel(data: unknown): JointModelAnswer {
   if (!isRecord(data)) throw new Error(`${MODEL} answered ${JSON.stringify(data)}, not a reply`);
@@ -782,9 +788,9 @@ export function readJointModel(data: unknown): JointModelAnswer {
     skipped: readSkipped(data.skipped),
   };
   const inputsError = textOrNull(data.inputs_error, `${MODEL}: inputs_error`);
-  if (typeof data.error === 'string') return { model: null, refused: data.error, inputs, inputsError };
   const exists = flag(data.exists, `${MODEL}: exists`);
-  return { model: exists ? readModel(data) : null, refused: null, inputs, inputsError };
+  if (typeof data.error === 'string') return { model: null, exists, refused: data.error, inputs, inputsError };
+  return { model: exists ? readModel(data) : null, exists, refused: null, inputs, inputsError };
 }
 
 /**
