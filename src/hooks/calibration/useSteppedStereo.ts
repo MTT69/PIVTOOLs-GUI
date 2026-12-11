@@ -5,6 +5,7 @@ import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
   clicksBody, readClicksIgnored, readFitViewCounts, readViewStatus, requireViewAnswers, viewAnswers,
 } from '@/lib/calibrationClicks';
+import type { LevelledDots } from '@/lib/steppedOverlay';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
 
@@ -28,12 +29,7 @@ type JobReply = {
 export type DatumAnchor = 'fiducials' | 'clicks';
 
 /** One pose's labelled dots: pixel, drawing index (i, j), lattice ("A" or "B") and level (0 near, 1 far). */
-export interface SteppedPose {
-  points: Pixel[];
-  indices: [number, number][];
-  lattice: string[];
-  level: number[];
-}
+export type SteppedPose = LevelledDots;
 
 /** One camera's datum pose: the dots on its near and far levels (`poses[].n_near`, `n_far`). */
 export interface DatumLevels {
