@@ -63,9 +63,12 @@ function SettingsFileRefusedDialog({ refusal, open, resetting, resetError, onRes
           </DialogDescription>
         </DialogHeader>
         <p className="text-sm text-gray-700">
-          Reset settings keeps the file beside your models as settings.refused-&lt;date&gt;.yaml and rebuilds
-          the form from the saved calibration models. Your models and images are not touched. The image and
-          detector settings go back to their defaults: pick the calibration images again, then save.
+          Reset settings keeps the file beside your models as settings.refused-&lt;date&gt;.yaml and leaves your
+          models and images untouched. The board, the camera or pair, the planar model type, Δt, the Datum view,
+          the view count, the ChArUco minimum corners and the scale factor come back from the newest saved models
+          (a preset board comes back as a custom board of the same geometry). Everything else goes back to its
+          default, including the image settings, the fit settings, the interpolator, the data type and the Global
+          Coordinates picks, so pick the calibration images again and save.
         </p>
         {showProblems && (
           <RefusalLines lines={refusalTextLines(refusal.text)} className="font-mono text-xs space-y-1 max-h-64 overflow-auto" />
