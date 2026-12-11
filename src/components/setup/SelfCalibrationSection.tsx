@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useSelfCalibration } from "@/hooks/useSelfCalibration";
+import { fixedOrNotFinite } from "@/lib/selfCalibration";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 
 interface SelfCalibrationSectionProps {
@@ -165,10 +166,10 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               )}
             </h4>
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Z-offset</div><div className="text-sm font-semibold">{sc.result.z_offset.toFixed(4)} mm</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt X</div><div className="text-sm font-semibold">{sc.result.tilt_x_deg.toFixed(4)}&deg;</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt Y</div><div className="text-sm font-semibold">{sc.result.tilt_y_deg.toFixed(4)}&deg;</div></div>
-              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Final RMS</div><div className="text-sm font-semibold">{sc.result.final_rms_disparity.toFixed(4)} px</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Z-offset</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.z_offset, 4, " mm")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt X</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.tilt_x_deg, 4, "°")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Tilt Y</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.tilt_y_deg, 4, "°")}</div></div>
+              <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Final RMS</div><div className="text-sm font-semibold">{fixedOrNotFinite(sc.result.final_rms_disparity, 4, " px")}</div></div>
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Iterations</div><div className="text-sm font-semibold">{sc.result.n_iterations}</div></div>
               <div className="p-3 bg-muted rounded"><div className="text-xs text-muted-foreground">Converged</div><div className="text-sm font-semibold">{sc.result.converged ? "Yes" : "No"}</div></div>
             </div>
@@ -195,13 +196,13 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
                       {sc.result.history.map((h) => (
                         <tr key={h.iteration} className="border-b last:border-0">
                           <td className="p-1.5">{h.iteration}</td>
-                          <td className="text-right p-1.5 font-mono">{h.rms_disparity.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_z.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_tilt_x.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.delta_tilt_y.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_z.toFixed(4)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_tilt_x.toFixed(6)}</td>
-                          <td className="text-right p-1.5 font-mono">{h.cumulative_tilt_y.toFixed(6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.rms_disparity, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_z, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_tilt_x, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.delta_tilt_y, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_z, 4)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_tilt_x, 6)}</td>
+                          <td className="text-right p-1.5 font-mono">{fixedOrNotFinite(h.cumulative_tilt_y, 6)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -220,10 +221,10 @@ export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
               Total sheet{sc.status.n_bakes != null ? ` (${sc.status.n_bakes} run${sc.status.n_bakes === 1 ? "" : "s"})` : ""}
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
-              <div>Z-offset: <span className="font-mono">{sc.status.z_offset.toFixed(4)} mm</span></div>
-              <div>Tilt X: <span className="font-mono">{sc.status.tilt_x_deg.toFixed(4)}&deg;</span></div>
-              <div>Tilt Y: <span className="font-mono">{sc.status.tilt_y_deg.toFixed(4)}&deg;</span></div>
-              <div>RMS: <span className="font-mono">{sc.status.final_rms_disparity.toFixed(4)} px</span></div>
+              <div>Z-offset: <span className="font-mono">{fixedOrNotFinite(sc.status.z_offset, 4, " mm")}</span></div>
+              <div>Tilt X: <span className="font-mono">{fixedOrNotFinite(sc.status.tilt_x_deg, 4, "°")}</span></div>
+              <div>Tilt Y: <span className="font-mono">{fixedOrNotFinite(sc.status.tilt_y_deg, 4, "°")}</span></div>
+              <div>RMS: <span className="font-mono">{fixedOrNotFinite(sc.status.final_rms_disparity, 4, " px")}</span></div>
               <div>Iterations: <span className="font-mono">{sc.status.n_iterations}</span></div>
               <div>Converged: <span className="font-mono">{sc.status.converged ? "Yes" : "No"}</span></div>
             </div>

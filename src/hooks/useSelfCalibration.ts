@@ -3,7 +3,7 @@ import { fetchJson, postJson, errorMessage } from '@/lib/api';
 import { fetchBasePaths } from '@/lib/configBody';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { POLL_INTERVAL_MS, isStartRefusal, parseJobStart } from '@/lib/applyJob';
-import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
+import { type SC2Result, type SC2Status, readSelfCalResult, readSelfCalStatus } from '@/lib/selfCalibration';
 
 /**
  * The calibration method the self-calibration routes act on: they read the board from the
@@ -11,61 +11,12 @@ import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwrit
  */
 const SELF_CAL_METHOD = 'stereo';
 
-/** One iteration of the self-calibration convergence history. */
-export interface SC2IterationRecord {
-  iteration: number;
-  rms_disparity: number;
-  delta_z: number;
-  delta_tilt_x: number;
-  delta_tilt_y: number;
-  cumulative_z: number;
-  cumulative_tilt_x: number;
-  cumulative_tilt_y: number;
-}
-
-/** A completed self-calibration result (assembled from the job's flat fields). */
-export interface SC2Result {
-  converged: boolean;
-  n_iterations: number;
-  z_offset: number;
-  tilt_x: number;
-  tilt_y: number;
-  tilt_x_deg: number;
-  tilt_y_deg: number;
-  final_rms_disparity: number;
-  history: SC2IterationRecord[];
-  figures: string[];
-  /** Each diagnostic figure (or the figure folder) that could not be written, with why. */
-  figures_unwritten: FiguresUnwritten;
-}
-
-/** The saved self_cal block on the stereo record. */
-export interface SC2Status {
-  has_self_calibration: boolean;
-  baked: boolean;
-  z_offset: number;
-  tilt_x: number;
-  tilt_y: number;
-  tilt_x_deg: number;
-  tilt_y_deg: number;
-  converged: boolean;
-  n_iterations: number;
-  final_rms_disparity: number;
-  n_images: number;
-  window_size: number;
-  overlap: number;
-  source?: string;
-  /** Number of bakes the total sheet spans (null for a block that predates the counter). */
-  n_bakes: number | null;
-  figures?: string[];
-}
-
 /**
  * Stereo self-calibration (Wieneke 2005) on the calibration backend. Loads the saved
  * stereo model + recorded PIV particle frames from a base_path dataset, recovers the
  * laser sheet (z_offset, tilt_x, tilt_y), and **bakes** that correction into both
  * cameras' extrinsics (the DaVis convention) so 3C reconstruction sits on the true
- * sheet. Six diagnostic figures are saved into the calibration source folder. To undo
+ * sheet. Seven diagnostic figures are saved into the calibration source folder. To undo
  * a baked correction, regenerate the stereo model and re-run.
  */
 export function useSelfCalibration(
@@ -137,11 +88,15 @@ export function useSelfCalibration(
         setError(data.error || 'Saved self-calibration could not be read');
         return;
       }
+      if (typeof data.has_self_calibration !== 'boolean') {
+        throw new Error(`self_cal/result: has_self_calibration is ${JSON.stringify(data.has_self_calibration)}, not true or false`);
+      }
       if (data.has_self_calibration) {
-        setStatus(data);
-        if (data.n_images) setNImages(data.n_images);
-        if (data.window_size) setWindowSize(data.window_size);
-        if (data.overlap) setOverlap(data.overlap);
+        const saved = readSelfCalStatus(data);
+        setStatus(saved);
+        setNImages(saved.n_images);
+        setWindowSize(saved.window_size);
+        if (saved.overlap !== null) setOverlap(saved.overlap);
       } else {
         setStatus(null);
       }
@@ -163,21 +118,9 @@ export function useSelfCalibration(
         setJobProgress(data.progress ?? 0);
         if (data.status === 'completed') {
           setIsRunning(false);
-          const figuresUnwritten = readFiguresUnwritten(data.figures_unwritten, 'self_cal/status');
-          setResult({
-            converged: !!data.converged,
-            n_iterations: data.n_iterations ?? 0,
-            z_offset: data.z_offset ?? 0,
-            tilt_x: data.tilt_x ?? 0,
-            tilt_y: data.tilt_y ?? 0,
-            tilt_x_deg: data.tilt_x_deg ?? 0,
-            tilt_y_deg: data.tilt_y_deg ?? 0,
-            final_rms_disparity: data.final_rms_disparity ?? 0,
-            history: data.history ?? [],
-            figures: data.figures ?? [],
-            figures_unwritten: figuresUnwritten,
-          });
-          if (Array.isArray(data.figures)) setFigures(data.figures);
+          const completed = readSelfCalResult(data);
+          setResult(completed);
+          setFigures(completed.figures);
           checkStatus();
           if (pollRef.current) {
             clearInterval(pollRef.current);
@@ -257,7 +200,7 @@ export function useSelfCalibration(
 
     // Results + status
     result, status, figures, figureUrl,
-    hasSelfCal: status?.has_self_calibration ?? false,
+    hasSelfCal: status !== null,
 
     // Error + actions
     error, checkStatus,
