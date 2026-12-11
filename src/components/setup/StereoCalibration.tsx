@@ -12,7 +12,7 @@ import { PathPicker } from "@/components/shared/PathPicker";
 import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import CalibrationImageViewer, { type FrameDetectionData } from "@/components/viewer/CalibrationImageViewer";
-import type { MarkerPoint, OverlayLine } from "@/components/viewer/zoomableCanvas";
+import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import { ValidationAlert } from "@/components/setup/ValidationAlert";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
 import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
@@ -35,10 +35,10 @@ import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } f
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type BoardBlock } from "@/lib/calibrationBoard";
 import { LEVEL_LABEL, viewKey } from "@/lib/calibrationClicks";
+import { levelledLines, levelledPoints } from "@/lib/steppedOverlay";
 import {
   type StereoConfig, type StereoModel, STEREO_CONFIGS, useStereoCalibration,
 } from "@/hooks/calibration/useStereoCalibration";
-import type { SteppedPose } from "@/hooks/calibration/useSteppedStereo";
 
 interface StereoCalibrationProps {
   config: any;
@@ -57,30 +57,6 @@ const STEREO_CONFIG_TEXT: Record<StereoConfig, string> = {
   same_side: "Same side (both cameras see the front face)",
   transmission: "Transmission (one camera sees the plate from behind)",
 };
-
-/** Overlay colours of a stepped board's two levels (detector level 0 is nearer the camera). */
-const LEVEL_COLOR: Record<number, string> = { 0: "rgba(80, 140, 255, 1)", 1: "rgba(255, 120, 120, 1)" };
-
-/** A stepped pose's dots in their levels' colours. */
-function steppedPoints(pose: SteppedPose): { x: number; y: number; color: string }[] {
-  return pose.points.map(([x, y], k) => ({ x, y, color: LEVEL_COLOR[pose.level[k]] }));
-}
-
-/** Grid lines of one stepped pose, each lattice on its own: the two lattices share drawing indices. */
-function steppedLines(pose: SteppedPose): OverlayLine[] {
-  const at = new Map<string, number>();
-  pose.indices.forEach(([i, j], k) => at.set(`${pose.lattice[k]}|${i},${j}`, k));
-  const lines: OverlayLine[] = [];
-  pose.indices.forEach(([i, j], k) => {
-    const [x1, y1] = pose.points[k];
-    const color = LEVEL_COLOR[pose.level[k]];
-    for (const key of [`${pose.lattice[k]}|${i + 1},${j}`, `${pose.lattice[k]}|${i},${j + 1}`]) {
-      const n = at.get(key);
-      if (n !== undefined) lines.push({ x1, y1, x2: pose.points[n][0], y2: pose.points[n][1], color });
-    }
-  });
-  return lines;
-}
 
 /** The world frame a generate will take, before there is a saved model to draw it from. */
 function pendingFrameText(board: BoardBlock | null, datumClicked: boolean): string {
@@ -130,8 +106,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
   const steppedShown = isStepped && shownCam != null && currentFrame != null && core.showOverlay
     ? s.steppedOverlay[shownCam]?.[currentFrame] ?? null
     : null;
-  const steppedShownPoints = useMemo(() => (steppedShown ? steppedPoints(steppedShown) : undefined), [steppedShown]);
-  const steppedGrid = useMemo(() => (steppedShown ? steppedLines(steppedShown) : undefined), [steppedShown]);
+  const steppedShownPoints = useMemo(() => (steppedShown ? levelledPoints(steppedShown) : undefined), [steppedShown]);
+  const steppedGrid = useMemo(() => (steppedShown ? levelledLines(steppedShown) : undefined), [steppedShown]);
 
   const target = clicks.target;
   const onTarget = target != null && shownCam === target.camera && currentFrame === target.frame;
@@ -154,8 +130,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
       title: <><CameraName camera={cam} />{cam === cam1 ? " (camera 1)" : " (camera 2)"}, view {frame}</>,
       note: cam === cam1 && frame === datumFrame ? "These clicks also set the world frame." : null,
       detections: detectionsOf(cam),
-      overlayPoints: pose ? steppedPoints(pose) : undefined,
-      overlayLines: pose ? steppedLines(pose) : undefined,
+      overlayPoints: pose ? levelledPoints(pose) : undefined,
+      overlayLines: pose ? levelledLines(pose) : undefined,
     };
   };
 

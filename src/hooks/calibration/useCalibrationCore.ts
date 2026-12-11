@@ -143,6 +143,16 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
   return { overlay, views, nFitViews };
 }
 
+/**
+ * The line a multi-camera resolve answers when its detections were not saved, null when they
+ * were: the single-camera Detect's "not saved" note, naming what reads the saved detections there.
+ */
+function jointNotSaved(resolve: JointResolve): string | null {
+  return resolve.persistSkipped === null
+    ? null
+    : `Detected, but not saved for ties, placements, skips or Calibrate: ${resolve.persistSkipped}`;
+}
+
 /** A reply's `detection_stamp`: the stamp of the stored detection set, or null when none is stored. */
 function readDetectionStamp(value: unknown, where: string): string | null {
   if (value === null || typeof value === 'string') return value;
@@ -166,7 +176,7 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  * number. Every request names the tab's method (`planar` or `stereo`); the board is the
  * settings file's `board` block, which the core holds and saves whole.
  *
- * A mono tab on a rig of two or more cameras with a dot or ChArUco board holds every rig camera
+ * A mono tab on a rig of two or more cameras holds every rig camera, whatever the board
  * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
  * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
  * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
@@ -232,8 +242,8 @@ export function useCalibrationCore({
   const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
 
   // ---------- The cameras the tab acts on ----------
-  // A Planar tab on a multi-camera rig with a dot or ChArUco board holds every rig camera (the
-  // joint solve); otherwise the mono camera, or the stereo pair.
+  // A Planar tab on a multi-camera rig holds every rig camera (the joint solve, any board);
+  // otherwise the mono camera, or the stereo pair.
   const cameraOptionsKey = cameraOptions.join(',');
   const multiCamera = mode === 'mono' && isJointRig(board, cameraOptions.length);
   const cameras = useMemo((): number[] => {
@@ -270,6 +280,8 @@ export function useCalibrationCore({
   // skips; null until read), and the saved joint model as the results card reads it (null without one).
   const [jointInputs, setJointInputs] = useState<JointInputs | null>(null);
   const [jointModel, setJointModel] = useState<JointModel | null>(null);
+  // Multi-camera: why the stored joint inputs file could not be read (the model still shows), or null.
+  const [jointInputsError, setJointInputsError] = useState<string | null>(null);
   // Multi-camera: the last resolve of the rig (every image, how it is labelled, its tie candidates); null until one is read.
   const [jointResolve, setJointResolve] = useState<JointResolve | null>(null);
   const [modelLoading, setModelLoading] = useState(false);
@@ -345,8 +357,9 @@ export function useCalibrationCore({
   const nViews = positiveIntOrNull(numImages);
   const frameCount: number | null = nViews
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
-  // The flat detection routes serve a dot or ChArUco board; a stepped board has its own routes.
-  const withDetections = board != null && boardBackend(board) !== 'stepped';
+  // The flat detection routes serve a dot or ChArUco board, and the joint routes any board of a
+  // multi-camera rig; a single camera or a stereo pair on a stepped board has the stepped routes.
+  const withDetections = board != null && (multiCamera || boardBackend(board) !== 'stepped');
 
   // ---------- Settings payload (what the sidecar save writes) ----------
   // Only read once the form is hydrated (the save waits for it), so no field is null then.
@@ -838,6 +851,7 @@ export function useCalibrationCore({
       setStoredOriginMm(null);
       setJointInputs(null);
       setJointModel(null);
+      setJointInputsError(null);
     };
     if (modelUrl == null) {
       clear();
@@ -855,6 +869,9 @@ export function useCalibrationCore({
         clear();
         setJointInputs(joint.inputs);
         setStoredOriginMm(joint.inputs.originMm);
+        setJointInputsError(joint.inputsError
+          ? `The saved multi-camera inputs (inputs.mat in the joint model folder: datum clicks, ties, placements, skips) cannot be read: ${joint.inputsError}`
+          : null);
         if (joint.refused) {
           setModelLoadError(`The saved joint model cannot be used: ${joint.refused}`);
           return null;
@@ -899,6 +916,7 @@ export function useCalibrationCore({
       setModelData(null);
       setLoadedWorldFrame(null);
       setJointModel(null);
+      setJointInputsError(null);
       setModelLoadError(`Failed to load model: ${calibrationFailure(idx, e)}`);
       return null;
     } finally {
@@ -1070,6 +1088,8 @@ export function useCalibrationCore({
         setDetectionsStale(null);
         if (answer.kind === 'resolved') {
           takeJointResolve(answer.resolve);
+          const notSaved = jointNotSaved(answer.resolve);
+          if (notSaved) setDetectError(notSaved);
           return;
         }
         clearDetections();
@@ -1147,7 +1167,7 @@ export function useCalibrationCore({
         takeJointResolve(answer.resolve);
         setClicksIgnored(answer.resolve.clicksIgnored);
         setDetectionsStale(null);
-        setDetectError(null);
+        setDetectError(jointNotSaved(answer.resolve));
       } catch (e) {
         if (!detectionsSeq.isCurrent(token)) return;
         setDetectError(`Detection failed: ${calibrationFailure(sourcePathIdx, e)}`);
@@ -1414,7 +1434,7 @@ export function useCalibrationCore({
     // status
     configLoaded, sourceEpoch,
     // Every load that failed, each its own sentence: one never hides another.
-    loadError: [sourcesError, settingsError, modelLoadError].filter(Boolean).join(' ') || null,
+    loadError: [sourcesError, settingsError, modelLoadError, jointInputsError].filter(Boolean).join(' ') || null,
     validation, validating, validateImages, viewerRefreshKey, diagnosis, applySuggestion,
     cameraIdentities: validation?.cameraIdentities ?? NO_IDENTITIES,
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,

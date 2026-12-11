@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { normalizeVarName } from "@/lib/plotUnits";
-import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
+import { backendError, fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { fetchConfigBody } from "@/lib/configBody";
 import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { parsePairCount } from "@/lib/pairCount";
@@ -15,7 +15,6 @@ const NO_FRAME_COUNT = 0;
 
 /** The settings the viewer saves on its own, as their failure toasts name them. */
 const DATA_TYPE_SETTING = 'Data type for merging, transforms, statistics and video';
-const TRANSFORMS_CLEAR_SETTING = 'Transform list reset';
 
 interface UseVectorViewerProps {
   backendUrl: string;
@@ -2129,7 +2128,8 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         // Reload the image
         await handleRender();
       } else {
-        setError(result.error || "Transformation failed");
+        // A refusal (another frame's preview pending, an invalid transformation) is the backend's own sentence.
+        setError(backendError(result.error, "transform_frame answered success false"));
       }
     } catch (e) {
       setError(`Transformation failed: ${errorMessage(e)}`);
@@ -2236,22 +2236,10 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
         // Continue polling (store timer for cleanup)
         transformPollTimerRef.current = setTimeout(() => pollTransformationStatus(jobId), 1000);
       } else if (status.status === "completed") {
-        // Clear the operations list from UI state
+        // The frames are transformed: no preview is pending. The job saved each camera's
+        // operations list to what the data now holds, which a later CLI transform reads, so
+        // the viewer leaves the saved config as the job wrote it.
         setAppliedTransforms([]);
-
-        // Clear the operations from config.yaml
-        try {
-          await postJson(`${backendUrl}/update_config`, {
-            transforms: {
-              cameras: {
-                [camera]: { operations: [] }
-              }
-            }
-          });
-          clearSaveError(TRANSFORMS_CLEAR_SETTING);
-        } catch (err) {
-          toastSaveError(TRANSFORMS_CLEAR_SETTING, saveErrorText(err));
-        }
 
         // Invalidate prefetch cache so re-render fetches fresh data
         prefetchBufferRef.current.clear();
@@ -2266,7 +2254,7 @@ export const useVectorViewer = ({ backendUrl, config }: UseVectorViewerProps) =>
       setError(`Failed to check transformation status: ${errorMessage(e)}`);
       setTransformationJob(null);
     }
-  }, [backendUrl, handleRender, camera]);
+  }, [backendUrl, handleRender]);
 
   // Cleanup polling timer on unmount
   useEffect(() => {

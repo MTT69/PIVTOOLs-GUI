@@ -1,9 +1,10 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import type { DetectionsByCamera } from "@/hooks/calibration/shared";
+import { type LevelledDots, levelledLines, levelledPoints } from "@/lib/steppedOverlay";
 
 /** Segmented camera selector shown beside the viewer's frame stepper. */
 const CameraToggle: React.FC<{ cameras: number[]; value: number; onPick: (cam: number) => void }> = ({
@@ -48,32 +49,52 @@ export interface JointGridViewerProps {
   onPointSelect: (px: number, py: number) => void;
   markers: MarkerPoint[];
   loading: boolean;
+  /**
+   * On a stepped board, the shown camera's labelled images by 1-based frame with each dot's
+   * lattice and level: drawn in the level colours, each lattice's grid on its own. Empty on a
+   * flat board.
+   */
+  levelled: Record<number, LevelledDots>;
 }
 
 /**
  * The images of a multi-camera rig, one camera at a time, with the live global grid drawn over
- * them: every image's detected points, and once an image is labelled (fiducials, datum clicks or
- * a pairing) the mesh of its global indices, so the user sees each camera placed on one board.
+ * them: every image's detected points, and once an image is labelled (fiducials, datum clicks, a
+ * tie or a placement) the mesh of its global indices, so the user sees each camera placed on one
+ * board. On a stepped board a labelled image's dots are drawn in their level colours and each
+ * lattice is meshed on its own (the two lattices share indices).
  */
 export const JointGridViewer: React.FC<JointGridViewerProps> = ({
   sourcePathIdx, cameras, camera, onCameraChange, numImages, refreshKey, detections, showOverlay,
-  onShowOverlayChange, onFrameChange, externalFrame, pointSelectMode, onPointSelect, markers, loading,
-}) => (
-  <CalibrationImageViewer
-    backendUrl="/backend"
-    sourcePathIdx={sourcePathIdx}
-    camera={camera}
-    numImages={numImages}
-    refreshKey={refreshKey}
-    onFrameChange={onFrameChange}
-    savedDetections={detections[camera] ?? {}}
-    showSavedOverlay={showOverlay}
-    onSavedOverlayChange={onShowOverlayChange}
-    pointSelectMode={pointSelectMode}
-    onPointSelect={(px, py) => onPointSelect(px, py)}
-    selectedMarkers={markers}
-    externalFrame={externalFrame}
-    detectionLoading={loading}
-    frameBarExtras={<CameraToggle cameras={cameras} value={camera} onPick={onCameraChange} />}
-  />
-);
+  onShowOverlayChange, onFrameChange, externalFrame, pointSelectMode, onPointSelect, markers, loading, levelled,
+}) => {
+  const [frame, setFrame] = useState<number | null>(null);
+  const handleFrameChange = useCallback((f: number) => {
+    setFrame(f);
+    onFrameChange(f);
+  }, [onFrameChange]);
+  const dots = showOverlay && frame != null ? levelled[frame] ?? null : null;
+  const points = useMemo(() => (dots ? levelledPoints(dots) : undefined), [dots]);
+  const lines = useMemo(() => (dots ? levelledLines(dots) : undefined), [dots]);
+  return (
+    <CalibrationImageViewer
+      backendUrl="/backend"
+      sourcePathIdx={sourcePathIdx}
+      camera={camera}
+      numImages={numImages}
+      refreshKey={refreshKey}
+      onFrameChange={handleFrameChange}
+      savedDetections={detections[camera] ?? {}}
+      showSavedOverlay={showOverlay}
+      onSavedOverlayChange={onShowOverlayChange}
+      externalOverlayPoints={points}
+      externalOverlayLines={lines}
+      pointSelectMode={pointSelectMode}
+      onPointSelect={(px, py) => onPointSelect(px, py)}
+      selectedMarkers={markers}
+      externalFrame={externalFrame}
+      detectionLoading={loading}
+      frameBarExtras={<CameraToggle cameras={cameras} value={camera} onPick={onCameraChange} />}
+    />
+  );
+};
