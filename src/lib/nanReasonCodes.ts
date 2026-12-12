@@ -47,8 +47,7 @@ export const NAN_REASON_ENS: Record<number, NanReasonEntry> = {
   1: { stage: "fitting", meaning: "LM did not converge (ENOPROG / reject / <10 valid k-bins)" },
   2: { stage: "post-fit validation", meaning: "SNR too low (empty centre amplitudes)" },
   3: { stage: "post-fit validation", meaning: "displacement > 3/4 window (in fitter)" },
-  // Reachable only from the dormant kspace_linear module; decoded for old files,
-  // excluded from the rendered legend by LEGEND_EXCLUDED_ENS below.
+  // Reachable only from the dormant kspace_linear module; decoded for old files.
   4: { stage: "post-fit validation", meaning: "singular phase solve (kspace_linear only)" },
   5: { stage: "post-fit validation", meaning: "negative variance" },
   6: { stage: "displacement check", meaning: "displacement > 3/4 window (in accumulator)" },
@@ -63,9 +62,6 @@ export const NAN_REASON_ENS: Record<number, NanReasonEntry> = {
   },
 };
 
-/** Codes present in the map for decoding old files, but not worth listing in the legend. */
-const LEGEND_EXCLUDED_ENS = new Set([4]);
-
 function tableFor(pipeline: NanReasonPipeline): Record<number, NanReasonEntry> {
   return pipeline === "ensemble" ? NAN_REASON_ENS : NAN_REASON_INST;
 }
@@ -73,19 +69,6 @@ function tableFor(pipeline: NanReasonPipeline): Record<number, NanReasonEntry> {
 /** True when the selected variable is the nan_reason channel (accepts `inst:`/`ens:` prefixes). */
 export function isNanReasonVar(varName: string): boolean {
   return normalizeVarName(varName) === "nan_reason";
-}
-
-/** Legend rows for a pipeline, ascending by code. */
-export function nanReasonEntries(
-  pipeline: NanReasonPipeline
-): Array<{ code: number; stage: string; meaning: string }> {
-  const table = tableFor(pipeline);
-  const excluded = pipeline === "ensemble" ? LEGEND_EXCLUDED_ENS : new Set<number>();
-  return Object.keys(table)
-    .map(Number)
-    .filter((code) => !excluded.has(code))
-    .sort((a, b) => a - b)
-    .map((code) => ({ code, ...table[code] }));
 }
 
 /**

@@ -11,8 +11,7 @@ import { useStatisticsCalculation } from "@/hooks/useStatisticsCalculation";
 import DataSourceToggle from "@/components/shared/DataSourceToggle";
 import ColormapSelect from "@/components/shared/ColormapSelect";
 import { unitsForVar, wallScaleDivisor } from "@/lib/plotUnits";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { isNanReasonVar, nanReasonEntries, nanReasonLabel, NanReasonPipeline } from "@/lib/nanReasonCodes";
+import { isNanReasonVar, nanReasonLabel, NanReasonPipeline } from "@/lib/nanReasonCodes";
 import { fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { clearSaveError, toastSaveError } from "@/lib/saveErrorToast";
 import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
@@ -495,7 +494,6 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
   const nanReasonPipeline: NanReasonPipeline = isEnsembleDataSource(dataSource)
     ? 'ensemble'
     : 'instantaneous';
-  const showNanReasonLegend = isNanReasonVar(selectedVarName);
 
   // Sync frame input value with index
   useEffect(() => {
@@ -1281,37 +1279,6 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {isMeanVar ? "Mean Statistics Mode" : isUncalibrated ? `Frame ${index} (Uncalibrated)` : `Frame ${index}`}
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* ========== SECTION 3b: NAN REASON CODE LEGEND ========== */}
-          {showNanReasonLegend && imageSrc && !error && (
-            <div className="p-3 bg-white border rounded-lg">
-              <h4 className="text-sm font-semibold text-gray-700 mb-1">
-                NaN reason codes — {nanReasonPipeline === 'ensemble' ? 'Ensemble' : 'Instantaneous'}
-              </h4>
-              <p className="text-xs text-muted-foreground mb-2">
-                Why each vector was invalidated. These codes are pipeline-specific — the
-                instantaneous and ensemble taxonomies agree only on -1, 0 and 10.
-              </p>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-16">Code</TableHead>
-                    <TableHead className="w-48">Stage</TableHead>
-                    <TableHead>Meaning</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {nanReasonEntries(nanReasonPipeline).map(({ code, stage, meaning }) => (
-                    <TableRow key={code}>
-                      <TableCell className="font-mono font-semibold">{code}</TableCell>
-                      <TableCell className="text-muted-foreground">{stage}</TableCell>
-                      <TableCell>{meaning}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
             </div>
           )}
 
