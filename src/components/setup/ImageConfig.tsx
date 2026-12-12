@@ -25,7 +25,7 @@ import { WHOLE_NUMBER, parseNumberField } from "@/lib/numberField";
 import { FieldError } from "@/components/shared/NumberField";
 import CameraSelector from "@/components/shared/CameraSelector";
 import { usePairCount } from "@/contexts/PairCountContext";
-import { deriveABPatterns, singlePatternFromAB } from "@/lib/imagePatterns";
+import { deriveABPatterns, imageFormatForType, showsPatternBoxes, singlePatternFromAB } from "@/lib/imagePatterns";
 
 /** The settings the image settings card saves, as their failure toasts name them. */
 const IMAGE_SETTINGS = 'Image settings';
@@ -266,9 +266,9 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
     const ni = overrides.numImages ?? numImages;
     const preset = overrides.pairingPreset ?? pairingPreset;
     const csf = overrides.cameraSubfolders ?? cameraSubfolders;
-    const rp = overrides.rawPatterns ?? rawPatterns;
     const vp = overrides.vectorPattern ?? vectorPattern;
     const it = overrides.imageType ?? imageType;
+    const rp = imageFormatForType(it, overrides.rawPatterns ?? rawPatterns);
     const ucsfIM7 = overrides.useCameraSubfoldersIM7 ?? useCameraSubfoldersIM7;
 
     // Every number field typed as text is read here, so a field in error saves nothing. A
@@ -964,7 +964,7 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
 
             {/* Row 4: file names */}
             <div className="md:col-span-2">
-              {imageType === "lavision_set" ? (
+              {imageType === "lavision_set" && (
                 <Alert>
                   <Info className="h-4 w-4" />
                   <AlertTitle>LaVision .set Files</AlertTitle>
@@ -972,7 +972,13 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
                     Point at the .set file (not its folder). Its data lives in the folder of the same name next to it.
                   </AlertDescription>
                 </Alert>
-              ) : (
+              )}
+              {imageType === "pivraw" && (
+                <p className="text-sm text-muted-foreground">
+                  The run&apos;s files are found by name in the run folder (Camera1.pivraw, Camera2.pivraw, …).
+                </p>
+              )}
+              {showsPatternBoxes(imageType) && (
                 <>
                   <Label>Raw Image Pattern{pairingPreset === "ab_format" ? "s" : ""}</Label>
                   <div className="space-y-3 mt-1">
