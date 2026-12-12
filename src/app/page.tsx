@@ -34,6 +34,7 @@ import { fetchConfigBody } from '@/lib/configBody';
 import { ConfigLoadFailure, configLoadFailure, refusalTextLines } from '@/lib/configRefusal';
 import { RefusalLines } from '@/components/shared/RefusalLines';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
+import { asksBeforeLeavingSetup } from '@/lib/tabGate';
 
 /** The setting a switch to the PIV or Ensemble tab saves (`processing`), as its failure toast names it. */
 const PROCESSING_MODE_SETTING = 'Processing mode (instantaneous or ensemble)';
@@ -212,8 +213,9 @@ export default function Home() {
 
   // Handle tab change with validation check and auto-toggle processing mode
   const handleTabChange = useCallback(async (newTab: string) => {
-    // If leaving setup tab and validation has been checked but failed, show warning
-    if (activeTab === 'setup' && newTab !== 'setup' && pathValidation.checked && !pathValidation.valid) {
+    // Leaving Setup for a tab that reads the particle images, with a source that failed
+    // validation, asks first; Calibration, Results and Video open without asking.
+    if (activeTab === 'setup' && asksBeforeLeavingSetup(newTab) && pathValidation.checked && !pathValidation.valid) {
       setPendingTab(newTab);
       setShowValidationWarning(true);
       return;
