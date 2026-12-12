@@ -8,7 +8,7 @@ import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from '@/lib/sourceDia
 import { CommitKind } from '@/lib/sourceFill';
 import { sanitizePath, withSourceAt } from '@/lib/sourcePath';
 import { NO_IDENTITIES } from '@/lib/cameraIdentity';
-import { CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
+import { CalibrationFamilyJob, CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
 import {
   calibrationViewerRefreshKey,
   clearCalibrationFrameCache,
@@ -1418,11 +1418,13 @@ export function useCalibrationCore({
 
   // ---------- Apply (persistent job) ----------
   const jobs = useCalibrationJobs();
+  const calibrationSource = calibrationSources[sourcePathIdx] ?? '';
   const applyFamily: CalibrationJobFamily = useMemo(() => ({
     method,
     sourcePathIdx,
+    calibrationSource,
     cameras: mode === 'mono' ? [] : cameras,
-  }), [method, mode, sourcePathIdx, cameras]);
+  }), [method, mode, sourcePathIdx, calibrationSource, cameras]);
   const applyJobs = jobs.jobsFor(applyFamily);
 
   /**
@@ -1442,8 +1444,7 @@ export function useCalibrationCore({
     }, postSettled);
   }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt, postSettled]);
 
-  const cancelApply = useCallback(
-    (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
+  const cancelApply = useCallback((job: CalibrationFamilyJob) => jobs.cancelApply(job), [jobs]);
 
   // ---------- Stored clicks the tab shows ----------
   // A joint rig's datum click record is shown on the camera and image it was clicked on (which

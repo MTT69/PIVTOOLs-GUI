@@ -284,7 +284,7 @@ export default function Home() {
       // file, so a run in progress keeps its polling, logs and Cancel through a refusal.
       <PairCountProvider computed={computed} setComputed={setComputed}>
       <PivJobProvider config={config} activeTab={activeTab} onJobComplete={fetchConfig}>
-      <CalibrationJobProvider>
+      <CalibrationJobProvider paths={config.paths}>
       {loadFailure ? (
         <>
           <LoadFailureView failure={loadFailure} retrying={retrying} onRetry={retryLoad} />

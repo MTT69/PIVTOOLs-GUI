@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
+import { ConfigPaths, DatasetPaths, jobPanelShown, launchedPaths } from '@/lib/jobPaths';
 
 const POLL_INTERVAL_MS = 1000;
 const IMAGE_INTERVAL_MS = 3000;
@@ -88,6 +89,9 @@ interface PivJobState {
   // Path pairs this job was launched with. Snapshotted at start so that ticking a
   // checkbox mid-run cannot change the denominator of a job already in flight.
   activePaths: number[];
+  // The source and base path text of each of those datasets at launch. A finished job's
+  // panel is shown only while the config still holds this text (`jobPanelShown`).
+  launchedPaths: DatasetPaths[];
   // Dataset-unit progress. datasetNumber/datasetLabel are null once every dataset
   // is complete and the job is finalising.
   datasetNumber: number | null;
@@ -111,9 +115,15 @@ interface StoredJobData {
   mode: 'instantaneous' | 'ensemble';
   // Persisted so a page refresh mid-run can resume polling with the same denominator.
   activePaths: number[];
+  // Persisted so a resumed run is still named by the folders it was launched on.
+  launchedPaths: DatasetPaths[];
 }
 
 interface PivJobContextType {
+  /**
+   * Each mode's job as its panel shows it: a running job always; a finished one only while
+   * the config's paths match those it was launched on, else the empty state of no job.
+   */
   instantaneousJob: PivJobState;
   ensembleJob: PivJobState;
   /** `allowCodeChange`: resume an ensemble run although PIVTOOLs' version changed since it started (the user confirmed). */
@@ -136,6 +146,7 @@ const defaultJobState: PivJobState = {
   logs: '',
   statusImage: { src: null, error: null },
   activePaths: [],
+  launchedPaths: [],
   datasetNumber: null,
   datasetTotal: 0,
   datasetLabel: null,
@@ -192,6 +203,7 @@ interface PivJobProviderProps {
 }
 
 export function PivJobProvider({ children, config, activeTab, onJobComplete }: PivJobProviderProps) {
+  const configPaths: ConfigPaths = config.paths;
   // Job state for both modes
   const [instantaneousJob, setInstantaneousJob] = useState<PivJobState>(defaultJobState);
   const [ensembleJob, setEnsembleJob] = useState<PivJobState>(defaultJobState);
@@ -294,6 +306,12 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
             localStorage.removeItem(storageKey);
             return;
           }
+          // Likewise the folders it was launched on, which name it while it runs.
+          if (!Array.isArray(data.launchedPaths) || data.launchedPaths.length !== data.activePaths.length) {
+            console.warn(`Stored ${mode} job ${data.jobId} has no launchedPaths; not resuming.`);
+            localStorage.removeItem(storageKey);
+            return;
+          }
 
           // Job is still running - resume polling
           const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
@@ -305,6 +323,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
             failedUnits: [],
             isPolling: true,
             activePaths: data.activePaths,
+            launchedPaths: data.launchedPaths,
           }));
         } else {
           // Job ended while the page was closed - clean up storage
@@ -608,9 +627,12 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
   const startJob = useCallback(async (mode: 'instantaneous' | 'ensemble', settings: PivJobSettings, allowCodeChange = false) => {
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
     const storageKey = mode === 'instantaneous' ? STORAGE_KEY_INSTANTANEOUS : STORAGE_KEY_ENSEMBLE;
+    // The folder text the run is launched on, as saved now (the backend reads the same file).
+    const launched = launchedPaths(settings.activePaths, configPaths);
 
     setJob(prev => ({
       ...prev,
+      launchedPaths: launched,
       isLoading: true,
       statusImage: { src: null, error: null },
       progress: 0,
@@ -644,6 +666,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
         timestamp: Date.now(),
         mode,
         activePaths: settings.activePaths,
+        launchedPaths: launched,
       };
       localStorage.setItem(storageKey, JSON.stringify(storedData));
 
@@ -666,7 +689,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
       }));
       throw error;
     }
-  }, []);
+  }, [configPaths]);
 
   const cancelJob = useCallback(async (mode: 'instantaneous' | 'ensemble') => {
     const job = mode === 'instantaneous' ? instantaneousJob : ensembleJob;
@@ -718,9 +741,15 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
     setJob({ ...defaultJobState });
   }, []);
 
+  // A finished job of other folders shows as no job; its state stays, so setting the folders
+  // back shows it again. A starting or running job always shows.
+  const visible = (job: PivJobState): PivJobState => (
+    jobPanelShown(job.isPolling || job.isLoading, job.launchedPaths, configPaths) ? job : defaultJobState
+  );
+
   const value: PivJobContextType = {
-    instantaneousJob,
-    ensembleJob,
+    instantaneousJob: visible(instantaneousJob),
+    ensembleJob: visible(ensembleJob),
     startJob,
     cancelJob,
     resetJob,
