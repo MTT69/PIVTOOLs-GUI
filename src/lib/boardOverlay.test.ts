@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  FIDUCIAL_COLOR, FIDUCIAL_RING_RADIUS_PER_SPACING, LEVEL_COLOR, type LevelledDots, type ViewOverlay,
+  FIDUCIAL_COLOR, FIDUCIAL_RING_RADIUS_PER_SPACING, LEVEL_COLOR, type LevelledDots, UNKNOWN_LEVEL_COLOR, type ViewOverlay,
   dotSpacingPx, fiducialBanner, fiducialRings, levelledLines, levelledPoints, oneLevelDots, overlayLegend, readViewOverlay,
+  unknownLevelDots,
 } from "@/lib/boardOverlay";
 
 const NEAR = LEVEL_COLOR[0];
@@ -11,6 +12,8 @@ const FAR = LEVEL_COLOR[1];
 const BLUE = "rgba(80, 140, 255, 1)";
 const ORANGE = "rgba(255, 150, 40, 1)";
 const RED = "rgba(255, 40, 40, 1)";
+/** Dots whose level is not known yet (a stepped board's image not placed on the rig): grey. */
+const GREY = "rgba(170, 170, 170, 1)";
 
 /**
  * A stepped board seen by one camera: a 2 x 2 near lattice "a" (level 0) and a 2 x 2 far lattice
@@ -49,6 +52,15 @@ describe("level colours", () => {
   it("draw a one-level board in blue only, dots and grid", () => {
     const colours = new Set([...levelledPoints(FLAT), ...levelledLines(FLAT)].map((p) => p.color));
     expect([...colours]).toEqual([BLUE]);
+  });
+
+  it("draw dots whose levels are not known in grey, a colour no level or fiducial claims", () => {
+    const dots = unknownLevelDots([[0, 0], [10, 0], [5, 0]]);
+    expect(dots.level).toBeNull();
+    expect(dots.indices).toBeNull();
+    expect(levelledPoints(dots).map((p) => p.color)).toEqual([GREY, GREY, GREY]);
+    expect([BLUE, ORANGE, RED]).not.toContain(UNKNOWN_LEVEL_COLOR);
+    expect(levelledLines(dots)).toEqual([]);
   });
 
   it("draw a two-level board in blue and orange, nothing else", () => {
@@ -293,6 +305,15 @@ describe("overlayLegend", () => {
       "Blue dots are on the near level (nearer the camera), orange on the far level; each level's grid is drawn on its own. "
       + "Red rings mark the fiducials the view was labelled by.",
     );
+  });
+
+  it("on the rig, says grey dots are on an image whose levels are not known until it is placed", () => {
+    expect(overlayLegend("stepped", true)).toBe(
+      "Blue dots are on the near level (nearer the camera), orange on the far level; each level's grid is drawn on its own. "
+      + "Grey dots are on an image not placed yet: their levels are not known until it is placed. "
+      + "Red rings mark the fiducials the view was labelled by.",
+    );
+    expect(overlayLegend("dotboard", true)).toBe(overlayLegend("dotboard"));
   });
 
   it("names one colour on a flat dot board, and the red fiducial rings", () => {

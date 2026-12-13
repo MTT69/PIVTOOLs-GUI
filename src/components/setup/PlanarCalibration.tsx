@@ -581,7 +581,7 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
       <JointPlacePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
       {!charuco && <JointTiesList ties={ties} disabled={busy} />}
       {core.validation?.valid && planar.backend && (
-        <p className="text-xs text-muted-foreground">{overlayLegend(planar.backend)}</p>
+        <p className="text-xs text-muted-foreground">{overlayLegend(planar.backend, true)}</p>
       )}
       {core.validation?.valid && (
         <JointGridViewer

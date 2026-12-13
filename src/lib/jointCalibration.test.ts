@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEVEL_COLOR, fiducialBanner, fiducialRings, levelledLines, levelledPoints } from "@/lib/boardOverlay";
+import { FIDUCIAL_COLOR, LEVEL_COLOR, UNKNOWN_LEVEL_COLOR, fiducialBanner, fiducialRings, levelledLines, levelledPoints } from "@/lib/boardOverlay";
 import { jointOverlay, readJointResolve } from "@/lib/jointCalibration";
 
 /** One image of a resolve_grid reply, as the backend sends it. */
@@ -13,8 +13,9 @@ const image = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-const resolveOf = (images: unknown[]) => {
-  const answer = readJointResolve({ success: true, images, errors: [], clicks_ignored: null, persist_skipped: null });
+/** A resolve_grid reply's images, read for a flat board, or a stepped one when `stepped`. */
+const resolveOf = (images: unknown[], stepped = false) => {
+  const answer = readJointResolve({ success: true, images, errors: [], clicks_ignored: null, persist_skipped: null }, stepped);
   if (answer.kind !== "resolved") throw new Error(`not resolved: ${answer.kind}`);
   return answer.resolve;
 };
@@ -31,18 +32,29 @@ describe("jointOverlay", () => {
   it("draws a stepped board's labelled image by level and lattice, never joining the two", () => {
     const shown = jointOverlay(resolveOf([image({
       global_index: [[0, 0], [1, 0], [0, 0], [1, 0]], levels: [0, 0, 1, 1], lattices: ["A", "A", "B", "B"],
-    })]).images, 1)[1];
+    })], true).images, 1)[1];
     expect(levelledPoints(shown.dots).map((p) => p.color)).toEqual([LEVEL_COLOR[0], LEVEL_COLOR[0], LEVEL_COLOR[1], LEVEL_COLOR[1]]);
     expect(levelledLines(shown.dots).map((l) => l.color)).toEqual([LEVEL_COLOR[0], LEVEL_COLOR[1]]);
   });
 
-  it("draws an image not labelled yet as dots without a grid, and says its fiducials were not read", () => {
+  it("draws a flat board's image not labelled yet in blue without a grid, and says its fiducials were not read", () => {
     const shown = jointOverlay(resolveOf([image({
       labelled_by: "unlabelled", status: "needs_clicks", global_index: null, fiducials: [], anchored_by: null, needs_tie: true,
     })]).images, 1)[1];
     expect(shown.dots.points).toHaveLength(4);
+    expect(new Set(levelledPoints(shown.dots).map((p) => p.color))).toEqual(new Set([LEVEL_COLOR[0]]));
     expect(levelledLines(shown.dots)).toEqual([]);
     expect(fiducialBanner(shown)).toBe("Fiducials not read");
+  });
+
+  it("draws a stepped board's image not placed yet in the unknown-level colour, never blue, orange or red", () => {
+    const shown = jointOverlay(resolveOf([image({
+      labelled_by: "unlabelled", status: "needs_clicks", global_index: null, fiducials: [], anchored_by: null, needs_tie: true,
+    })], true).images, 1)[1];
+    expect(shown.dots.level).toBeNull();
+    expect(new Set(levelledPoints(shown.dots).map((p) => p.color))).toEqual(new Set([UNKNOWN_LEVEL_COLOR]));
+    expect([LEVEL_COLOR[0], LEVEL_COLOR[1], FIDUCIAL_COLOR]).not.toContain(UNKNOWN_LEVEL_COLOR);
+    expect(levelledLines(shown.dots)).toEqual([]);
   });
 
   it("keeps an image with no dots, so its banner still shows", () => {
@@ -70,5 +82,12 @@ describe("readJointResolve", () => {
     const old: Record<string, unknown> = image({});
     delete old.fiducials;
     expect(() => resolveOf([old])).toThrow(/camera 1, image 1.*fiducials/);
+  });
+
+  it("refuses a stepped board's placed image without levels, and levels on a flat board", () => {
+    expect(() => resolveOf([image({})], true)).toThrow(/camera 1, image 1.*placed.*stepped.*no levels/);
+    expect(() => resolveOf([image({
+      global_index: [[0, 0], [1, 0], [0, 0], [1, 0]], levels: [0, 0, 1, 1], lattices: ["A", "A", "B", "B"],
+    })])).toThrow(/camera 1, image 1.*levels.*flat board/);
   });
 });

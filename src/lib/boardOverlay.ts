@@ -5,7 +5,8 @@
  * Each dot is drawn in its level's colour, and the grid of each lattice is drawn on its own: a
  * stepped board's two lattices share drawing indices (i, j), so a mesh by index alone would join
  * dots across the step. A one-level board (a flat dot board, ChArUco) is all level 0, so it is
- * drawn in the near level's colour only. Each fiducial the detector labelled the view with is
+ * drawn in the near level's colour only. Dots whose levels are not known (a stepped board's image
+ * not yet placed on a multi-camera rig) are drawn grey, a colour no level claims. Each fiducial the detector labelled the view with is
  * ringed in red above the dots; a dot-board view whose fiducials were not read says so in words.
  */
 
@@ -23,6 +24,12 @@ export const LEVEL_COLOR: Record<number, string> = {
   [NEAR_LEVEL]: 'rgba(80, 140, 255, 1)',
   [FAR_LEVEL]: 'rgba(255, 150, 40, 1)',
 };
+
+/**
+ * Dots whose levels are not known yet: a stepped board's image on the rig before it is placed.
+ * Grey, so it claims neither level (blue, orange) and is not taken for a fiducial (red).
+ */
+export const UNKNOWN_LEVEL_COLOR = 'rgba(170, 170, 170, 1)';
 
 /** The ring drawn round each fiducial the detector found: red, a colour no dot is drawn in. */
 export const FIDUCIAL_COLOR = 'rgba(255, 40, 40, 1)';
@@ -67,10 +74,13 @@ export interface LevelledDots {
   points: Pixel[];
   /** Each dot's (i, j) within its lattice; null when the dots are not labelled (no grid is drawn). */
   indices: [number, number][] | null;
-  /** Each dot's lattice name: a stepped board's two lattices share (i, j). */
+  /**
+   * Each dot's lattice name: a stepped board's two lattices share (i, j). Dots whose levels are
+   * not known are all in one lattice, used only to size fiducial rings (no grid is drawn).
+   */
   lattice: string[];
-  /** Each dot's level, 0 (near) or 1 (far). */
-  level: number[];
+  /** Each dot's level, 0 (near) or 1 (far); null when the levels are not known (`unknownLevelDots`). */
+  level: number[] | null;
 }
 
 /** One fiducial where the detector found it: x, y in the dots' pixel convention, its level. */
@@ -91,12 +101,18 @@ export interface ViewOverlay {
 }
 
 /** The line under a viewer saying what its overlay's colours mean, for the board's detection backend. */
-export function overlayLegend(backend: BoardBackend): string {
+/**
+ * The line under a viewer saying what its overlay's colours mean, for the board's detection
+ * backend. On a multi-camera `rig`, a stepped board's image not yet placed has dots whose levels
+ * are not known, drawn grey, and the line says so.
+ */
+export function overlayLegend(backend: BoardBackend, rig = false): string {
   const rings = 'Red rings mark the fiducials the view was labelled by.';
   if (backend === 'charuco') return 'Corners and their grid are drawn in blue.';
   if (backend === 'dotboard') return `Dots and their grid are drawn in blue. ${rings}`;
+  const unknown = rig ? 'Grey dots are on an image not placed yet: their levels are not known until it is placed. ' : '';
   return `Blue dots are on the ${LEVEL_LABEL[NEAR_LEVEL]}, orange on the ${LEVEL_LABEL[FAR_LEVEL]}; `
-    + `each level's grid is drawn on its own. ${rings}`;
+    + `each level's grid is drawn on its own. ${unknown}${rings}`;
 }
 
 /** Dots of a one-level board: every dot on the near level, in one lattice. */
@@ -109,9 +125,22 @@ export function oneLevelDots(points: Pixel[], indices: [number, number][] | null
   };
 }
 
-/** The dots in their levels' colours. */
+/**
+ * Dots of a stepped board whose levels are not known yet (an image on the rig before it is
+ * placed): no levels, no indices, so they are drawn grey without a grid.
+ */
+export function unknownLevelDots(points: Pixel[]): LevelledDots {
+  return { points, indices: null, lattice: points.map(() => ONE_LATTICE), level: null };
+}
+
+/** The colour of dot `k`: its level's, or grey when the levels are not known. */
+function dotColor(dots: LevelledDots, k: number): string {
+  return dots.level === null ? UNKNOWN_LEVEL_COLOR : LEVEL_COLOR[dots.level[k]];
+}
+
+/** The dots in their levels' colours (grey when the levels are not known). */
 export function levelledPoints(dots: LevelledDots): { x: number; y: number; color: string }[] {
-  return dots.points.map(([x, y], k) => ({ x, y, color: LEVEL_COLOR[dots.level[k]] }));
+  return dots.points.map(([x, y], k) => ({ x, y, color: dotColor(dots, k) }));
 }
 
 /** The grid lines of each lattice on its own, in its dots' level colour; none for dots not labelled. */
@@ -123,7 +152,7 @@ export function levelledLines(dots: LevelledDots): OverlayLine[] {
   const lines: OverlayLine[] = [];
   indices.forEach(([i, j], k) => {
     const [x1, y1] = dots.points[k];
-    const color = LEVEL_COLOR[dots.level[k]];
+    const color = dotColor(dots, k);
     for (const key of [`${dots.lattice[k]}|${i + 1},${j}`, `${dots.lattice[k]}|${i},${j + 1}`]) {
       const n = at.get(key);
       if (n !== undefined) lines.push({ x1, y1, x2: dots.points[n][0], y2: dots.points[n][1], color });

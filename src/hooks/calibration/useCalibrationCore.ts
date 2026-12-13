@@ -374,7 +374,8 @@ export function useCalibrationCore({
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
   // The flat detection routes serve a dot or ChArUco board, and the joint routes any board of a
   // multi-camera rig; a single camera or a stereo pair on a stepped board has the stepped routes.
-  const withDetections = board != null && (multiCamera || boardBackend(board) !== 'stepped');
+  const steppedBoard = board != null && boardBackend(board) === 'stepped';
+  const withDetections = board != null && (multiCamera || !steppedBoard);
 
   // ---------- Settings payload (what the sidecar save writes) ----------
   // Only read once the form is hydrated (the save waits for it), so no field is null then.
@@ -1128,7 +1129,7 @@ export function useCalibrationCore({
       try {
         const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), cached_only: true,
-        }));
+        }), steppedBoard);
         if (!detectionsSeq.isCurrent(token)) return;
         if (answer.kind === 'resolved') {
           setDetectionsStale(null);
@@ -1176,7 +1177,7 @@ export function useCalibrationCore({
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [cameras, board, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
+  }, [cameras, board, steppedBoard, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
       storedDetectionsBody, takeViews, clearDetections, calibrationFailure, postSettled]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
@@ -1214,7 +1215,7 @@ export function useCalibrationCore({
       try {
         const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), refresh: true,
-        }));
+        }), steppedBoard);
         if (!detectionsSeq.isCurrent(token)) return;
         if (answer.kind === 'not_detected' || answer.kind === 'stale') {
           throw new Error(`resolve_grid answered a Detect with ${answer.kind}, which only a cached read may answer`);
@@ -1289,7 +1290,7 @@ export function useCalibrationCore({
         setDetectJob(null);
       }
     }
-  }, [detectionsSeq, multiCamera, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
+  }, [detectionsSeq, multiCamera, steppedBoard, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
       clearDetections, cameras, calibrationFailure, postSettled]);
 
   /**
