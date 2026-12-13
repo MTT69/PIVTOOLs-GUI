@@ -535,6 +535,8 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
       {planar.detectError && (
         <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
       )}
+      {/* The rig's saved detections were made under other settings: the backend's sentence says what changed. */}
+      {core.detectionsStale && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
       <ClicksIgnoredNote sentence={planar.clicksIgnored} />
       {resolve && resolve.errors.length > 0 && (
         <div role="alert" className="text-sm text-red-700 space-y-0.5">

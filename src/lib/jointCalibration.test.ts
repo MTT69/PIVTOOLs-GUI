@@ -78,6 +78,13 @@ describe("jointOverlay", () => {
 });
 
 describe("readJointResolve", () => {
+  it("answers saved detections made under other settings with the backend's sentence, for the rig page to show", () => {
+    const sentence = "The saved detections were made with another board; detect again.";
+    expect(readJointResolve({ success: false, reason: "stale_detections", stale_reason: sentence }, true))
+      .toEqual({ kind: "stale", staleReason: sentence });
+    expect(() => readJointResolve({ success: false, reason: "stale_detections", stale_reason: "" }, true)).toThrow(/stale_reason/);
+  });
+
   it("refuses an image made before fiducials were sent", () => {
     const old: Record<string, unknown> = image({});
     delete old.fiducials;
