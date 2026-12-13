@@ -10,7 +10,7 @@ import { sanitizePath } from "@/lib/sourcePath";
 import { cn } from "@/lib/utils";
 import {
   CompletionItem, PickerMode, RecentPick, addRecent, browserStorage, cameraTag, fetchCompletion, folderTags,
-  intoFolder, parentByText, pickedPath, recordingSummary, suggestionKeyAction, suggestionsFor,
+  intoFolder, leaveCommit, parentByText, pickedPath, recordingSummary, suggestionKeyAction, suggestionsFor,
 } from "@/lib/sourcePicker";
 import { BrowseDialog } from "./BrowseDialog";
 
@@ -34,8 +34,9 @@ export interface PathPickerProps {
    */
   onPick: (path: string, detectPath: string) => void;
   /**
-   * The user typed in the box and left it, sanitized. Fires only after typing since the
-   * last pick or blur, so a page load or a click through the box never fires it.
+   * The user typed in the box and left it (by Tab, mouse or Browse), sanitized. Fires once
+   * per edit, only after typing since the last pick or leave, so a page load or a click
+   * through the box never fires it.
    */
   onBlurPath: (path: string) => void;
   /** `source` (default): folders, recordings and image runs. `folder`: folders only. */
@@ -65,7 +66,6 @@ export function PathPicker({
   const [browsing, setBrowsing] = useState(false);
   const [browseFrom, setBrowseFrom] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const browseRef = useRef<HTMLButtonElement>(null);
   // Typed since the last pick or blur: only then does leaving the box commit the text.
   const editedRef = useRef(false);
   // The Browse dialog closed on a pick (focus stays on Browse) or a cancel (focus returns to the box).
@@ -151,17 +151,20 @@ export function PathPicker({
     }
   };
 
-  const onBlur = (e: FocusEvent<HTMLInputElement>) => {
-    // Leaving for Browse: the dialog picks, or the user comes back to the box.
-    if (browseRef.current && e.relatedTarget === browseRef.current) return;
-    if (!editedRef.current) return;
+  /** Commit what was typed since the last commit, once: on leaving the box by any means, and before Browse opens. */
+  const commitTyped = (text: string) => {
+    const path = leaveCommit(editedRef.current, text);
+    if (path === null) return;
     editedRef.current = false;
-    const path = sanitizePath(e.target.value);
-    if (path !== e.target.value) onChange(path);
+    if (path !== text) onChange(path);
     onBlurPath(path);
   };
 
+  const onBlur = (e: FocusEvent<HTMLInputElement>) => commitTyped(e.target.value);
+
   const openBrowse = () => {
+    // Clicking Browse blurs the box first, which commits; this covers a browser that does not.
+    commitTyped(inputRef.current?.value ?? value);
     clearSuggestions();
     pickedInDialogRef.current = false;
     setBrowseFrom(sanitizePath(inputRef.current?.value ?? value));
@@ -223,7 +226,6 @@ export function PathPicker({
           }}
         </Combobox>
         <Button
-          ref={browseRef}
           type="button"
           onClick={openBrowse}
           className="bg-soton-blue text-white hover:bg-soton-darkblue"

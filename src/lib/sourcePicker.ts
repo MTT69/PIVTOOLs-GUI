@@ -9,6 +9,7 @@
  */
 
 import { fetchJson, postJson } from "@/lib/api";
+import { sanitizePath } from "@/lib/sourcePath";
 
 // ------------------------------------------------------------------ route shapes
 
@@ -318,6 +319,16 @@ export function suggestionKeyAction(
   if (key === "Tab" && open && active !== null && active.kind === "folder") return "descend";
   if (key === "Enter" && !(open && active !== null)) return "pick-text";
   return "default";
+}
+
+/**
+ * What leaving the path box commits: the typed text, sanitized, when the user typed since the
+ * last commit (a pick, Enter, or an earlier leave), whatever takes the focus: another box, the
+ * Browse button (Tab lands there first), or the page. Null when nothing was typed since, so a
+ * click through the box saves nothing and a leave after Enter does not save twice.
+ */
+export function leaveCommit(typedSinceCommit: boolean, text: string): string | null {
+  return typedSinceCommit ? sanitizePath(text) : null;
 }
 
 /** What a key on the Browse dialog's rows does. */
