@@ -87,6 +87,7 @@ const STARTING_TEXT = 'Starting detection…';
 function stageWords(stage: string | null, total: number | null): string | null {
   if (stage === 'starting') return STARTING_TEXT;
   if (stage === 'loading') return total === null ? 'Reading images…' : `Reading ${total} images…`;
+  if (stage === 'detecting') return STARTING_TEXT;
   if (stage === 'saving') return 'Saving…';
   const camera = stage === null ? null : CAMERA_STAGE.exec(stage);
   if (camera === null) return null;

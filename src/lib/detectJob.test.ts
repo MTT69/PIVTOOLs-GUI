@@ -72,6 +72,7 @@ describe("detectProgressText", () => {
 
   it("says detection is starting once the images are read, before the first view lands", () => {
     expect(detectProgressText(status({ processed: 0, total: 14, stage: "cam1_detecting" }))).toBe("Starting detection on camera 1…");
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: "detecting" }))).toBe("Starting detection…");
   });
 
   it("keeps the count beside the words once views are done (a second camera being read)", () => {
