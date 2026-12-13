@@ -41,10 +41,12 @@ export const FIDUCIAL_COLOR = 'rgba(255, 40, 40, 1)';
  * from its neighbours: 0.45 encloses the mark and stays clear of every neighbouring dot in both.
  */
 export const FIDUCIAL_RING_RADIUS_PER_SPACING = 0.45;
-/** Fiducial ring line width as a fraction of the dot spacing: a thin ring, so the mark inside shows. */
+/**
+ * Fiducial ring line width as a fraction of the dot spacing: a thin ring, so the mark inside shows.
+ * The viewer holds it, and the radius, to a floor on screen (`overlaySize`), so a ring on a fine
+ * board or at whole-picture zoom still shows.
+ */
 export const FIDUCIAL_RING_WIDTH_PER_SPACING = 0.06;
-/** The thinnest fiducial ring line, in image pixels, so a ring on a fine board still draws. */
-export const FIDUCIAL_RING_MIN_WIDTH_PX = 1.5;
 
 /** The drawing forms a fiducial can take (the detector's `Fiducial.kind`). */
 export const FIDUCIAL_KINDS = ['opencircle', 'triangle', 'rectangle', 'cross'] as const;
@@ -206,7 +208,7 @@ export function fiducialRings(view: ViewOverlay): OverlayRing[] {
   const spacing = dotSpacingPx(view.dots);
   if (spacing === null) throw new Error('fiducials on a view whose dots give no spacing to size their rings by');
   const radius = FIDUCIAL_RING_RADIUS_PER_SPACING * spacing;
-  const width = Math.max(FIDUCIAL_RING_MIN_WIDTH_PX, FIDUCIAL_RING_WIDTH_PER_SPACING * spacing);
+  const width = FIDUCIAL_RING_WIDTH_PER_SPACING * spacing;
   return view.fiducials.map(({ x, y }) => ({ x, y, radius, width, color: FIDUCIAL_COLOR }));
 }
 

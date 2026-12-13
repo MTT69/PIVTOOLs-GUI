@@ -1,0 +1,44 @@
+/**
+ * How big an overlay mark is drawn on screen. Pure module.
+ *
+ * Overlay geometry (a dot's ring, a grid line, a fiducial ring) is given in image pixels, so it
+ * grows with the picture when zoomed in. At whole-picture zoom a large camera image is shown at a
+ * small fraction of its size (a 5312 px wide view at about 0.08), where an image-pixel line falls
+ * under one screen pixel and drops out. Each size therefore has a floor in CSS pixels: on screen a
+ * mark is its image size times the zoom, never under its floor, and never under one device pixel.
+ */
+
+/** The thinnest a mark is drawn, in device pixels: anything thinner is not drawn whole. */
+export const MIN_DEVICE_PX = 1;
+
+/** Overlay grid lines: one CSS pixel at least, so every line of every lattice shows whole. */
+export const LINE_MIN_CSS_PX = 1;
+/** A dot's hollow ring: its radius at least 2 CSS pixels, a small circle at whole-picture zoom. */
+export const DOT_RING_MIN_RADIUS_CSS_PX = 2;
+/** A dot's hollow ring line: one CSS pixel at least. */
+export const DOT_RING_MIN_WIDTH_CSS_PX = 1;
+/** The solid centre of a ringed dot, and a dot drawn solid: a radius of 1 CSS pixel at least, a 2 px dot. */
+export const DOT_CENTRE_MIN_RADIUS_CSS_PX = 1;
+/** A solid dot (the non-calibration overlays): a radius of 2 CSS pixels at least. */
+export const SOLID_DOT_MIN_RADIUS_CSS_PX = 2;
+/**
+ * A fiducial's red ring: a radius of 5 CSS pixels at least, larger than a dot's ring, so it
+ * stands out at whole-picture zoom where a board's dots sit about 9 CSS pixels apart.
+ */
+export const FIDUCIAL_RING_MIN_RADIUS_CSS_PX = 5;
+/** A fiducial's red ring line: 2 CSS pixels at least, twice a grid line, so the red reads at any zoom. */
+export const FIDUCIAL_RING_MIN_WIDTH_CSS_PX = 2;
+
+/**
+ * The size to draw a mark at, in image pixels, so that on screen it shows `imagePx x zoom` CSS
+ * pixels, never under `minCssPx` CSS pixels nor under one device pixel. `zoom` is CSS pixels per
+ * image pixel; `devicePixelRatio` is device pixels per CSS pixel (window.devicePixelRatio).
+ */
+export function drawSize(imagePx: number, zoom: number, minCssPx: number, devicePixelRatio: number): number {
+  if (!(zoom > 0) || !Number.isFinite(zoom)) throw new Error(`overlay zoom is ${zoom}, not a positive number`);
+  if (!(devicePixelRatio > 0) || !Number.isFinite(devicePixelRatio)) {
+    throw new Error(`device pixel ratio is ${devicePixelRatio}, not a positive number`);
+  }
+  const floorCss = Math.max(minCssPx, MIN_DEVICE_PX / devicePixelRatio);
+  return Math.max(imagePx, floorCss / zoom);
+}
