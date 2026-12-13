@@ -4,9 +4,9 @@ import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
   clicksBody, readClicksIgnored, readFitViewCounts, readPoseSummary, readReasonText, readSequenceDatum, readSequenceId,
-  readViewStatus, requireViewAnswers, steppedDatumMoved, viewAnswers,
+  requireViewAnswers, steppedDatumMoved, viewAnswers,
 } from '@/lib/calibrationClicks';
-import type { LevelledDots } from '@/lib/steppedOverlay';
+import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
 
@@ -29,39 +29,12 @@ type JobReply = {
 /** How a camera's datum view was labelled for a fit: by the board's fiducials or by its clicks. */
 export type DatumAnchor = 'fiducials' | 'clicks';
 
-/** One pose's labelled dots: pixel, drawing index (i, j), lattice ("A" or "B") and level (0 near, 1 far). */
-export type SteppedPose = LevelledDots;
-
 /** One camera's datum pose: the dots on its near and far levels (`poses[].n_near`, `n_far`). */
 export interface DatumLevels {
   camera: number;
   frame: number;
   nNear: number;
   nFar: number;
-}
-
-/** A pose payload (`_detection_payload`): its status, and its labelled dots when it is ok. */
-interface PosePayload {
-  status: unknown;
-  reason?: unknown;
-  image_points?: unknown;
-  grid_indices?: unknown;
-  lattice?: unknown;
-  level?: unknown;
-}
-
-/** An ok pose's dots, checked: four arrays of one length. Throws naming what is wrong. */
-function readPose(payload: PosePayload, where: string): SteppedPose {
-  const { image_points: points, grid_indices: indices, lattice, level } = payload;
-  if (!Array.isArray(points) || !Array.isArray(indices) || !Array.isArray(lattice) || !Array.isArray(level)) {
-    throw new Error(`${where}: a labelled pose carries no dots, drawing indices, lattices or levels`);
-  }
-  const n = points.length;
-  if (n === 0) throw new Error(`${where}: the pose is labelled but carries no dots`);
-  if (indices.length !== n || lattice.length !== n || level.length !== n) {
-    throw new Error(`${where}: the pose's dots, indices, lattices and levels differ in length`);
-  }
-  return { points: points as Pixel[], indices: indices as [number, number][], lattice: lattice as string[], level: level as number[] };
 }
 
 /** A job's `datum_anchor` (`{"<camera>": fiducials | clicks}`), checked. */
@@ -128,8 +101,9 @@ export function useSteppedStereo({
   const [detectionStamp, setDetectionStamp] = useState<string | null>(null);
   const [views, setViews] = useState<ViewState[]>([]);
   const [datumLevels, setDatumLevels] = useState<DatumLevels[]>([]);
-  // Labelled dots by camera, then pose; the datum's come with the sequence, the rest on demand.
-  const [overlay, setOverlay] = useState<Record<number, Record<number, SteppedPose>>>({});
+  // Each pose's overlay by camera, then pose (dots by level and lattice, fiducials); the datum's
+  // come with the sequence, the rest on demand.
+  const [overlay, setOverlay] = useState<Record<number, Record<number, ViewOverlay>>>({});
   /** The poses a fit of the stored sequence fits, by camera (`n_fit_views`); null until one is read. */
   const [fitViewCounts, setFitViewCounts] = useState<Record<number, number> | null>(null);
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
@@ -192,12 +166,12 @@ export function useSteppedStereo({
   /** Take a detected or restored sequence: its id, stamp, both cameras' pose statuses and datum dots. */
   const takeSequence = useCallback((data: Record<string, unknown>, cams: readonly [number, number], where: string) => {
     const poses = data.poses as Record<string, unknown> | undefined;
-    const datum = data.datum_detection as Record<string, PosePayload> | undefined;
+    const datum = data.datum_detection as Record<string, unknown> | undefined;
     const datumIdx = readSequenceDatum(data.datum_frame_idx, where);
     const sequenceIdRead = readSequenceId(data.sequence_id, where);
     const nextViews: ViewState[] = [];
     const nextLevels: DatumLevels[] = [];
-    const nextOverlay: Record<number, Record<number, SteppedPose>> = {};
+    const nextOverlay: Record<number, Record<number, ViewOverlay>> = {};
     for (const cam of cams) {
       const list = poses?.[String(cam)];
       if (!Array.isArray(list)) throw new Error(`${where}: the reply has no poses for camera ${cam}`);
@@ -207,9 +181,8 @@ export function useSteppedStereo({
         if (p.view.frame === datumIdx) nextLevels.push({ camera: cam, frame: datumIdx, nNear: p.nNear, nFar: p.nFar });
       }
       const d = datum?.[String(cam)];
-      if (!d) throw new Error(`${where}: the reply has no datum detection for camera ${cam}`);
-      const status = readViewStatus(d.status, `${where}: camera ${cam}'s datum view`);
-      nextOverlay[cam] = status === 'ok' ? { [datumIdx]: readPose(d, `${where}: camera ${cam}'s datum view`) } : {};
+      if (d === undefined) throw new Error(`${where}: the reply has no datum detection for camera ${cam}`);
+      nextOverlay[cam] = { [datumIdx]: readViewOverlay(d, `${where}: camera ${cam}'s datum view`) };
     }
     const counts = readFitViewCounts(data.n_fit_views, cams, where);
     const stamp = data.detection_stamp;
@@ -316,21 +289,21 @@ export function useSteppedStereo({
   }, [pair, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
       calibrationFailure, post]);
 
-  /** Fetch one ok pose's dots for the overlay (each datum's come with the sequence). */
+  /**
+   * Fetch one pose's overlay (each datum's comes with the sequence): its dots when labelled, and
+   * whether its fiducials were read, which a pose that is not labelled shows too.
+   */
   const loadPose = useCallback(async (camera: number, frame: number) => {
     if (sequenceId == null || overlay[camera]?.[frame]) return;
-    const view = views.find((v) => v.camera === camera && v.frame === frame);
-    if (!view || view.status !== 'ok') return;
+    if (!views.some((v) => v.camera === camera && v.frame === frame)) return;
     const mine = gen.current;
     try {
-      const d = await fetchJson<PosePayload>(
+      const d = await fetchJson<unknown>(
         `/backend/calibration/stepped/sequence_pose_detection?sequence_id=${sequenceId}&camera=${camera}&frame_idx=${frame}`,
       );
       if (gen.current !== mine) return;
-      const where = `camera ${camera}, view ${frame}`;
-      if (readViewStatus(d.status, where) !== 'ok') return;
-      const pose = readPose(d, where);
-      setOverlay((prev) => ({ ...prev, [camera]: { ...(prev[camera] ?? {}), [frame]: pose } }));
+      const read = readViewOverlay(d, `camera ${camera}, view ${frame}`);
+      setOverlay((prev) => ({ ...prev, [camera]: { ...(prev[camera] ?? {}), [frame]: read } }));
     } catch (e) {
       if (gen.current !== mine) return;
       setError(`Could not read camera ${camera}, view ${frame}'s dots: ${errorMessage(e)}`);

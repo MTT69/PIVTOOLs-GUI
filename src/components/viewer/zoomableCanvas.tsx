@@ -23,6 +23,15 @@ export interface OverlayLine {
   color?: string;
 }
 
+/** A hollow ring drawn above the overlay points, its radius and line width in image pixels. */
+export interface OverlayRing {
+  x: number;
+  y: number;
+  radius: number;
+  width: number;
+  color: string;
+}
+
 interface ZoomableCanvasProps {
   raw?: RawImage | null;
   src?: string | null;
@@ -42,13 +51,17 @@ interface ZoomableCanvasProps {
   overlayPoints?: OverlayPoint[];
   overlayColor?: string;
   overlayRadius?: number;
-  // 'solid' (default) fills each point; 'ring' draws a hollow ring + a small solid centre dot
-  // (the "minimal mesh" calibration overlay). Other viewers keep the historic solid style.
+  // 'solid' (default) fills each point; 'ring' draws a hollow ring + a small solid centre dot in
+  // the point's colour (the calibration overlay: the dot underneath shows). Other viewers keep
+  // the historic solid style.
   overlayPointStyle?: 'solid' | 'ring';
-  overlayCenterColor?: string;
   overlayLines?: OverlayLine[];
   overlayLineColor?: string;
   overlayLineWidth?: number;
+  // Rings drawn above the points (a calibration board's fiducials)
+  overlayRings?: OverlayRing[];
+  // A line of text drawn across the top of the picture, null for none
+  overlayBanner?: string | null;
   // Click mode for point selection
   onImageClick?: (imageX: number, imageY: number) => void;
   clickMode?: boolean;
@@ -62,8 +75,9 @@ export default function ZoomableCanvas({
   useGrid, gridSize = 16, gridThickness = 1,
   zoomLevel, panX, panY, onZoomChange,
   overlayPoints, overlayColor = '#ff0000', overlayRadius = 8,
-  overlayPointStyle = 'solid', overlayCenterColor = '#ff3b30',
+  overlayPointStyle = 'solid',
   overlayLines, overlayLineColor = 'rgba(0, 220, 0, 0.9)', overlayLineWidth = 2,
+  overlayRings, overlayBanner = null,
   onImageClick, clickMode = false, markerPoints,
   measureLine
 }: ZoomableCanvasProps) {
@@ -240,7 +254,7 @@ export default function ZoomableCanvas({
           ctx.stroke();
 
           ctx.globalAlpha = 1;
-          ctx.fillStyle = overlayCenterColor;
+          ctx.fillStyle = pt.color || overlayColor;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, centreR, 0, Math.PI * 2);
           ctx.fill();
@@ -255,8 +269,20 @@ export default function ZoomableCanvas({
         }
       }
     }
-  }, [overlayPoints, overlayColor, overlayRadius, overlayPointStyle, overlayCenterColor,
-      overlayLines, overlayLineColor, overlayLineWidth, raw, imgEl]);
+
+    // Rings last, above the dots: hollow, so what they mark stays visible.
+    if (overlayRings && overlayRings.length > 0) {
+      ctx.globalAlpha = 1;
+      for (const ringMark of overlayRings) {
+        ctx.lineWidth = ringMark.width;
+        ctx.strokeStyle = ringMark.color;
+        ctx.beginPath();
+        ctx.arc(ringMark.x, ringMark.y, ringMark.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }, [overlayPoints, overlayColor, overlayRadius, overlayPointStyle,
+      overlayLines, overlayLineColor, overlayLineWidth, overlayRings, raw, imgEl]);
 
   // Draw marker points (labeled circles + crosshairs for point selection)
   useEffect(() => {
@@ -573,6 +599,12 @@ export default function ZoomableCanvas({
             {selectionRect && <div className="absolute pointer-events-none border-2 border-dashed border-white bg-blue-500/20" style={{
               left: selectionRect.x, top: selectionRect.y, width: selectionRect.w, height: selectionRect.h
             }} />}
+            {/* Fixed to the picture's top, not the zoomed image: readable at any zoom, over a bright or dark image. */}
+            {overlayBanner && (
+              <div role="status" className="absolute top-2 left-1/2 -translate-x-1/2 max-w-[90%] pointer-events-none rounded bg-black/75 px-2 py-1 text-xs font-medium text-white shadow ring-1 ring-white/40">
+                {overlayBanner}
+              </div>
+            )}
           </>
         }
       </div>

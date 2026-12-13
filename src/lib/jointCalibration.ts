@@ -15,10 +15,9 @@
  * field, so a broken reply is shown, never read as a default.
  */
 
-import type { FrameDetection } from '@/hooks/calibration/shared';
 import { backendError } from '@/lib/api';
 import type { BoardBlock } from '@/lib/calibrationBoard';
-import { LEVEL_COLOR, type LevelledDots } from '@/lib/steppedOverlay';
+import { type LevelledDots, type ViewOverlay, levelledDots, oneLevelDots, withFiducials } from '@/lib/boardOverlay';
 import { type ClickRecord, type Pixel, type ViewStatus, readClicksIgnored, readPixelOrNull, readViewStatus } from '@/lib/calibrationClicks';
 
 /** The fewest cameras a joint solve ties together. */
@@ -72,10 +71,11 @@ export interface JointImage {
   /** Per point, its global (gx, gy) index; null while the image is not labelled. */
   globalIndex: [number, number][] | null;
   /**
-   * On a stepped board, the labelled points with each one's index, lattice and level (row-aligned
-   * with `points`), drawn in the level colours; null on a flat board or while the image is not labelled.
+   * What the viewers draw over the image: its points, by level and lattice once labelled on a
+   * stepped board (one level otherwise), meshed by their global indices once labelled; and the
+   * fiducials its detection read, with what labelled the detection.
    */
-  levelled: LevelledDots | null;
+  overlay: ViewOverlay;
   /** Why the image is not labelled or not usable, null when there is nothing to say. */
   reason: string | null;
   /** Whether the image waits for a tie or a placement: nothing labels it and it is not skipped. */
@@ -166,34 +166,26 @@ function textOrNull(v: unknown, where: string): string | null {
 const LATTICE_NAMES = ['A', 'B'];
 
 /**
- * An image's `levels` and `lattices`: both null (a flat board, or an image not placed), or each
- * dot's level and lattice name, row-aligned with its points and global indices. One without the
- * other, a length that differs from the points, or an unknown level or lattice throws naming it.
+ * An image's points as the viewers draw them, from its `levels` and `lattices`: both null (a flat
+ * board, or an image not placed) is one level; otherwise each dot's level and lattice name,
+ * row-aligned with its points and global indices. One without the other, a length that differs
+ * from the points, or an unknown level or lattice throws naming it.
  */
 function readLevelled(
   v: Record<string, unknown>, at: string, points: Pixel[], globalIndex: [number, number][] | null,
-): LevelledDots | null {
+): LevelledDots {
   for (const key of ['levels', 'lattices']) {
     if (!(key in v)) throw new Error(`${at}: the image carries no ${key}`);
   }
-  if (v.levels === null && v.lattices === null) return null;
-  const { levels, lattices } = v;
-  if (!Array.isArray(levels) || !Array.isArray(lattices) || globalIndex === null) {
-    throw new Error(`${at}: levels ${JSON.stringify(levels)} and lattices ${JSON.stringify(lattices)} `
-      + 'are not both lists on a labelled image, or both null');
+  if (v.levels === null && v.lattices === null) return oneLevelDots(points, globalIndex);
+  if (globalIndex === null) {
+    throw new Error(`${at}: levels ${JSON.stringify(v.levels)} and lattices ${JSON.stringify(v.lattices)} on an image not placed`);
   }
-  if (levels.length !== points.length || lattices.length !== points.length) {
-    throw new Error(`${at} has ${levels.length} levels and ${lattices.length} lattices for ${points.length} points`);
-  }
-  levels.forEach((l, k) => {
-    if (!(typeof l === 'number' && l in LEVEL_COLOR)) throw new Error(`${at}: levels[${k}] is ${JSON.stringify(l)}, not 0 or 1`);
+  const dots = levelledDots(points, globalIndex, v.lattices, v.levels, at);
+  dots.lattice.forEach((l, k) => {
+    if (!LATTICE_NAMES.includes(l)) throw new Error(`${at}: lattices[${k}] is ${JSON.stringify(l)}, not ${LATTICE_NAMES.join(' or ')}`);
   });
-  lattices.forEach((l, k) => {
-    if (!LATTICE_NAMES.includes(l as string)) {
-      throw new Error(`${at}: lattices[${k}] is ${JSON.stringify(l)}, not ${LATTICE_NAMES.join(' or ')}`);
-    }
-  });
-  return { points, indices: globalIndex, lattice: lattices as string[], level: levels as number[] };
+  return dots;
 }
 
 function readJointImage(v: unknown, i: number): JointImage {
@@ -218,7 +210,7 @@ function readJointImage(v: unknown, i: number): JointImage {
     n: wholeNumber(v.n, `${at}: n`),
     points,
     globalIndex,
-    levelled: readLevelled(v, at, points, globalIndex),
+    overlay: withFiducials(readLevelled(v, at, points, globalIndex), v, at),
     reason: textOrNull(v.reason, `${at}: reason`),
     needsTie: flag(v.needs_tie, `${at}: needs_tie`),
     candidates: v.candidates.map((c, k) => imageRef(c, `${at}: candidates[${k}]`)),
@@ -291,31 +283,13 @@ export function labelledImageCounts(images: readonly JointImage[]): Record<numbe
 }
 
 /**
- * One camera's images as the viewer's overlay, by 1-based frame: the detected points, and once an
- * image is labelled its global indices, from which the viewer draws the global grid's mesh.
+ * One camera's images as the viewers draw them, by 1-based frame: every image, so one with no
+ * points still says whether its fiducials were read.
  */
-export function jointOverlay(images: readonly JointImage[], camera: number): Record<number, FrameDetection> {
-  const out: Record<number, FrameDetection> = {};
+export function jointOverlay(images: readonly JointImage[], camera: number): Record<number, ViewOverlay> {
+  const out: Record<number, ViewOverlay> = {};
   for (const im of images) {
-    if (im.camera !== camera || im.points.length === 0) continue;
-    out[im.frame] = im.globalIndex
-      ? { grid_points: im.points, grid_indices: im.globalIndex }
-      : { grid_points: im.points };
-  }
-  return out;
-}
-
-/** Every camera's labelled stepped-board images, by camera then 1-based frame. */
-export type LevelledByCamera = Record<number, Record<number, LevelledDots>>;
-
-/**
- * The rig's labelled images on a stepped board with each dot's lattice and level, by camera then
- * frame, for the viewers' level colours; empty on a flat board (no image carries levels).
- */
-export function jointLevelled(images: readonly JointImage[]): LevelledByCamera {
-  const out: LevelledByCamera = {};
-  for (const im of images) {
-    if (im.levelled) (out[im.camera] ??= {})[im.frame] = im.levelled;
+    if (im.camera === camera) out[im.frame] = im.overlay;
   }
   return out;
 }

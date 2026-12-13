@@ -21,6 +21,7 @@ import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
+import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
@@ -37,7 +38,6 @@ import {
   CalibrationValidation,
   CameraValidationResult,
   DetectionsByCamera,
-  FrameDetection,
   ModelData,
   SidecarSettings,
   INTERPOLATORS,
@@ -114,11 +114,13 @@ function readViewState(payload: Record<string, unknown>, camera: number, frame: 
 }
 
 /**
- * One camera's views of a detect or restore reply (`by_camera[cam]`): overlay points, statuses,
- * and `n_fit_views`, the views a generate from these detections fits (the few-view k2 rule's count).
+ * One camera's views of a detect or restore reply (`by_camera[cam]`): each view's overlay (its dots,
+ * the fiducials that labelled it, what labelled it; a view that is not ok has no dots, and still
+ * says whether its fiducials were read), statuses, and `n_fit_views`, the views a generate from
+ * these detections fits (the few-view k2 rule's count).
  */
 function readCameraViews(byCamera: unknown, camera: number, where: string): {
-  overlay: Record<number, FrameDetection>;
+  overlay: Record<number, ViewOverlay>;
   views: ViewState[];
   nFitViews: number;
 } {
@@ -130,16 +132,12 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
   if (typeof nFitViews !== 'number' || !Number.isInteger(nFitViews)) {
     throw new Error(`${where}: camera ${camera}'s n_fit_views is ${JSON.stringify(nFitViews)}, not a count`);
   }
-  const overlay: Record<number, FrameDetection> = {};
+  const overlay: Record<number, ViewOverlay> = {};
   const views: ViewState[] = [];
   for (const [f, payload] of Object.entries(frames)) {
     const frame = Number(f);
     views.push(readViewState(payload, camera, frame, where));
-    // A view that is not ok carries no points.
-    const points = payload.image_points as [number, number][];
-    if (points.length > 0) {
-      overlay[frame] = { grid_points: points, grid_indices: payload.grid_indices as [number, number][] };
-    }
+    overlay[frame] = readViewOverlay(payload, `${where}: camera ${camera}, view ${frame}`);
   }
   views.sort((a, b) => a.frame - b.frame);
   return { overlay, views, nFitViews };

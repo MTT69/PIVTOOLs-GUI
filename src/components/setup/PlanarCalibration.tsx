@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -39,18 +39,15 @@ import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
 import {
-  type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, jointLevelled, labelledByText, placementAt,
+  type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt,
 } from "@/lib/jointCalibration";
-import type { LevelledDots } from "@/lib/steppedOverlay";
+import { overlayLegend } from "@/lib/boardOverlay";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
 import {
   PLANAR_MODEL_TYPES, type PlanarCalibration as PlanarState, type PlanarModelType, modelRms, usePlanarCalibration,
 } from "@/hooks/calibration/usePlanarCalibration";
-
-/** A camera with no labelled stepped-board image (and every camera on a flat board): nothing in level colours. */
-const NO_LEVELLED_IMAGES: Record<number, LevelledDots> = {};
 
 /** The `calibration.active` id of this tab, and the `method` its requests name. */
 const PLANAR_METHOD = "planar";
@@ -324,10 +321,11 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
   const { core, clicks } = planar;
   const [currentFrame, setCurrentFrame] = useState<number>(datumFrame);
   const { steppedRoutes, loadPose } = planar;
-  const handleFrameChange = useCallback((idx: number) => {
-    setCurrentFrame(idx);
-    if (steppedRoutes) void loadPose(idx);
-  }, [steppedRoutes, loadPose]);
+  const handleFrameChange = useCallback((idx: number) => setCurrentFrame(idx), []);
+  // The shown pose's overlay, read again when a detect or restore replaces the sequence.
+  useEffect(() => {
+    if (steppedRoutes) void loadPose(currentFrame);
+  }, [steppedRoutes, currentFrame, loadPose]);
 
   const datumField = useNumberField({ value: datumFrame, rule: FRAME_NUMBER, onCommit: (v) => { core.setDatumFrame(v); return true; } });
   const target = clicks.target;
@@ -356,6 +354,9 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
         <div role="alert" className="text-sm text-red-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" />{planar.detectError}</div>
       )}
       {!steppedRoutes && core.detectionsStale && <p className="text-sm text-muted-foreground">{core.detectionsStale}</p>}
+      {core.validation?.valid && planar.backend && (
+        <p className="text-xs text-muted-foreground">{overlayLegend(planar.backend)}</p>
+      )}
       {core.validation?.valid && (
         <CalibrationImageViewer
           backendUrl="/backend"
@@ -364,7 +365,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
           numImages={core.frameCount}
           refreshKey={core.viewerRefreshKey}
           onFrameChange={handleFrameChange}
-          savedDetections={planar.overlay}
+          detections={planar.overlay}
           showSavedOverlay={core.showOverlay}
           onSavedOverlayChange={core.setShowOverlay}
           pointSelectMode={onTarget && clicks.role !== null}
@@ -422,8 +423,6 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
     () => new Map((resolve?.images ?? []).map((im) => [viewKey(im.camera, im.frame), im])),
     [resolve],
   );
-  // A stepped board's labelled images, drawn in their level colours (empty on a flat board).
-  const levelled = useMemo(() => jointLevelled(resolve?.images ?? []), [resolve]);
   /** A row's status from the rig's resolve: how the image is labelled, or why it is not. */
   const datumMismatch = planar.datumMismatch;
   /** The frame camera's datum row while the datum clicks were made on another image: refused, with Remove clicks. */
@@ -576,9 +575,12 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
       <ClickPanel clicks={clicks} setsWorldFrame={!!target && target.camera === frameCamera && target.frame === datumFrame}
         pointNoun={pointNoun} />
       {charuco && resolve && <CharucoLinkPanel images={resolve.images} cameras={core.cameras} />}
-      <JointTiePanel ties={ties} detections={core.detections} levelled={levelled} viewer={pairViewer} pointNoun={pointNoun} />
-      <JointPlacePanel ties={ties} detections={core.detections} levelled={levelled} viewer={pairViewer} pointNoun={pointNoun} />
+      <JointTiePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
+      <JointPlacePanel ties={ties} detections={core.detections} viewer={pairViewer} pointNoun={pointNoun} />
       {!charuco && <JointTiesList ties={ties} disabled={busy} />}
+      {core.validation?.valid && planar.backend && (
+        <p className="text-xs text-muted-foreground">{overlayLegend(planar.backend)}</p>
+      )}
       {core.validation?.valid && (
         <JointGridViewer
           sourcePathIdx={core.sourcePathIdx}
@@ -596,7 +598,6 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
           onPointSelect={(px, py) => { if (onTarget) void clicks.handlePoint(px, py); }}
           markers={onTarget ? clicks.markers : []}
           loading={core.modelLoading || planar.detecting}
-          levelled={levelled[shown] ?? NO_LEVELLED_IMAGES}
         />
       )}
     </div>

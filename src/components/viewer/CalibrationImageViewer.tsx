@@ -12,6 +12,7 @@ import {
   type CalibrationViewerImageFormat,
 } from '@/hooks/useCalibrationImageViewer';
 import ZoomableCanvas, { MarkerPoint, OverlayLine } from './zoomableCanvas';
+import { type ViewOverlay, fiducialBanner, fiducialRings, levelledLines, levelledPoints } from '@/lib/boardOverlay';
 import * as Slider from '@radix-ui/react-slider';
 
 // Loading spinner component
@@ -23,15 +24,6 @@ const LoadingSpinner = ({ className = "" }: { className?: string }) => (
   </div>
 );
 
-/**
- * Detection data for a single frame from saved calibration model
- */
-export interface FrameDetectionData {
-  grid_points: [number, number][];
-  grid_indices?: [number, number][];  // [col, row] per point
-  reprojection_error?: number;
-}
-
 export interface CalibrationImageViewerProps {
   backendUrl?: string;
   sourcePathIdx: number;
@@ -41,8 +33,11 @@ export interface CalibrationImageViewerProps {
   calibrationParams?: Record<string, any>;
   onFrameChange?: (idx: number) => void;
   compact?: boolean;
-  // Saved detection overlay (from calibration model)
-  savedDetections?: Record<number, FrameDetectionData>;
+  /**
+   * The detected board by 1-based frame: each view's dots in their level colours, each lattice's
+   * grid on its own, its fiducials ringed and, when they were not read, a line saying so.
+   */
+  detections?: Record<number, ViewOverlay>;
   showSavedOverlay?: boolean;
   onSavedOverlayChange?: (show: boolean) => void;
   // Stereo-specific props
@@ -60,39 +55,10 @@ export interface CalibrationImageViewerProps {
   frameBarExtras?: React.ReactNode;
   // Loading state for detection data (model loading)
   detectionLoading?: boolean;
-  // External overlay points (with optional per-point color, e.g. stepped board)
-  externalOverlayPoints?: { x: number; y: number; color?: string }[];
-  // External overlay lines (e.g. stepped board grid network)
+  // Lines drawn over the image beside any detections (the scale factor's axes and measures)
   externalOverlayLines?: OverlayLine[];
   // Optional key that forces cache invalidation when changed (e.g. calibration image file pattern)
   refreshKey?: string;
-}
-
-/**
- * Compute grid network lines from points + grid indices.
- * Connects each point to its right (col+1) and down (row+1) neighbor.
- */
-function computeGridLines(
-  points: [number, number][],
-  indices: [number, number][]
-): OverlayLine[] {
-  if (!points || !indices || points.length !== indices.length) return [];
-  const lookup = new Map<string, number>();
-  for (let i = 0; i < indices.length; i++) {
-    lookup.set(`${indices[i][0]},${indices[i][1]}`, i);
-  }
-  const lines: OverlayLine[] = [];
-  for (let i = 0; i < indices.length; i++) {
-    const [col, row] = indices[i];
-    const [x1, y1] = points[i];
-    // Right neighbor
-    const ri = lookup.get(`${col + 1},${row}`);
-    if (ri !== undefined) lines.push({ x1, y1, x2: points[ri][0], y2: points[ri][1] });
-    // Down neighbor
-    const di = lookup.get(`${col},${row + 1}`);
-    if (di !== undefined) lines.push({ x1, y1, x2: points[di][0], y2: points[di][1] });
-  }
-  return lines;
 }
 
 export default function CalibrationImageViewer({
@@ -103,7 +69,7 @@ export default function CalibrationImageViewer({
   calibrationParams = {},
   onFrameChange,
   compact = false,
-  savedDetections,
+  detections,
   showSavedOverlay = false,
   onSavedOverlayChange,
   stereoParams,
@@ -115,7 +81,6 @@ export default function CalibrationImageViewer({
   settingsBarExtras,
   frameBarExtras,
   detectionLoading = false,
-  externalOverlayPoints,
   externalOverlayLines,
   refreshKey,
 }: CalibrationImageViewerProps) {
@@ -287,56 +252,36 @@ export default function CalibrationImageViewer({
   // Measure line prop for ZoomableCanvas
   const measureLine = measureP1 ? { p1: measureP1, p2: measureP2 ?? undefined } : null;
 
-  // "Minimal mesh" overlay for the dotboard/charuco detection grid: thin cyan links, a hollow ring
-  // per detected dot, and a small red centre marking the measured centroid. External overlays
-  // (stepped board, with meaningful per-point colours) keep the historic solid style.
-  const useMeshOverlay = !(externalOverlayPoints && externalOverlayPoints.length > 0);
-  const meshOverlayProps = useMeshOverlay
-    ? {
-        overlayPointStyle: 'ring' as const,
-        overlayColor: 'rgba(34, 211, 238, 0.95)', // cyan ring
-        overlayCenterColor: '#ff3b30', // red centre
-        overlayLineColor: 'rgba(34, 211, 238, 0.5)',
-        overlayLineWidth: 1.5,
-        overlayRadius: 7,
-      }
-    : {};
-
-  // Compute overlay points from saved detections for current frame + external
-  const savedOverlayPoints = useMemo(() => {
-    // External overlay takes priority (stepped board etc.)
-    if (externalOverlayPoints && externalOverlayPoints.length > 0) {
-      return externalOverlayPoints;
-    }
-    if (!showSavedOverlay || !savedDetections) return undefined;
-    const frameData = savedDetections[index];
-    if (!frameData?.grid_points) return undefined;
-    // Convert [number, number][] to {x, y}[]
-    return frameData.grid_points.map(([x, y]) => ({ x, y }));
-  }, [showSavedOverlay, savedDetections, index, externalOverlayPoints]);
-
-  // Compute grid network lines from saved detections or external source
+  // The shown frame's detection, while the overlay is on: dots as hollow rings in their level
+  // colours (the dot underneath shows), each lattice's grid as thin links, fiducials ringed red.
+  const shownDetection = showSavedOverlay ? detections?.[index] ?? null : null;
+  const savedOverlayPoints = useMemo(
+    () => (shownDetection ? levelledPoints(shownDetection.dots) : undefined), [shownDetection]);
   const savedOverlayLines = useMemo(() => {
-    if (externalOverlayLines && externalOverlayLines.length > 0) return externalOverlayLines;
-    if (!showSavedOverlay || !savedDetections) return undefined;
-    if (externalOverlayPoints && externalOverlayPoints.length > 0) return undefined;
-    const frameData = savedDetections[index];
-    if (!frameData?.grid_points || !frameData?.grid_indices) return undefined;
-    return computeGridLines(frameData.grid_points, frameData.grid_indices);
-  }, [showSavedOverlay, savedDetections, index, externalOverlayPoints, externalOverlayLines]);
+    const lines = [...(shownDetection ? levelledLines(shownDetection.dots) : []), ...(externalOverlayLines ?? [])];
+    return lines.length > 0 ? lines : undefined;
+  }, [shownDetection, externalOverlayLines]);
+  const fiducialMarks = useMemo(() => (shownDetection ? fiducialRings(shownDetection) : undefined), [shownDetection]);
+  const banner = shownDetection ? fiducialBanner(shownDetection) : null;
+  const overlayProps = {
+    overlayPointStyle: 'ring' as const,
+    overlayLineColor: 'rgba(34, 211, 238, 0.5)',
+    overlayLineWidth: 1.5,
+    overlayRadius: 7,
+    overlayPoints: savedOverlayPoints,
+    overlayLines: savedOverlayLines,
+    overlayRings: fiducialMarks,
+    overlayBanner: banner,
+  };
 
   // Count of detected points for current frame
-  const savedPointCount = useMemo(() => {
-    if (!savedDetections) return 0;
-    const frameData = savedDetections[index];
-    return frameData?.grid_points?.length || 0;
-  }, [savedDetections, index]);
+  const savedPointCount = detections?.[index]?.dots.points.length ?? 0;
 
-  // Total frames with detections
-  const framesWithDetections = useMemo(() => {
-    if (!savedDetections) return 0;
-    return Object.keys(savedDetections).length;
-  }, [savedDetections]);
+  // Frames whose detection has dots
+  const framesWithDetections = useMemo(
+    () => Object.values(detections ?? {}).filter((d) => d.dots.points.length > 0).length, [detections]);
+  // Any view detected, with dots or not (one without still says whether its fiducials were read).
+  const hasDetections = Object.keys(detections ?? {}).length > 0;
 
   // Handle frame input
   const handleFrameInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -425,9 +370,7 @@ export default function CalibrationImageViewer({
             panX={panX}
             panY={panY}
             onZoomChange={handleZoomChange}
-            overlayPoints={savedOverlayPoints}
-            overlayLines={savedOverlayLines}
-            {...meshOverlayProps}
+            {...overlayProps}
             clickMode={pointSelectMode}
             onImageClick={handleImageClick}
             markerPoints={selectedMarkers}
@@ -440,7 +383,7 @@ export default function CalibrationImageViewer({
         </div>
 
         {/* Overlay Toggle (only show if detections exist) */}
-        {savedDetections && Object.keys(savedDetections).length > 0 && (
+        {hasDetections && (
           <div className="flex items-center gap-2 flex-wrap">
             <Switch
               id={overlaySwitchId}
@@ -560,9 +503,7 @@ export default function CalibrationImageViewer({
             panX={panX}
             panY={panY}
             onZoomChange={handleZoomChange}
-            overlayPoints={savedOverlayPoints}
-            overlayLines={savedOverlayLines}
-            {...meshOverlayProps}
+            {...overlayProps}
             clickMode={pointSelectMode || measureMode}
             onImageClick={handleImageClick}
             markerPoints={selectedMarkers}
@@ -578,7 +519,7 @@ export default function CalibrationImageViewer({
         {/* Controls */}
         <div className="flex flex-wrap items-center gap-4 p-3 bg-muted/50 rounded-md">
           {/* Overlay Toggle (only show if detections exist) */}
-          {savedDetections && Object.keys(savedDetections).length > 0 && (
+          {hasDetections && (
             <>
               <div className="flex items-center gap-2">
                 <Switch
@@ -604,7 +545,7 @@ export default function CalibrationImageViewer({
           )}
 
           {/* Detection loading indicator when no detections exist yet */}
-          {detectionLoading && (!savedDetections || Object.keys(savedDetections).length === 0) && (
+          {detectionLoading && !hasDetections && (
             <>
               <span className="text-xs text-blue-600 flex items-center gap-1">
                 <div className="w-3 h-3 border-2 border-blue-200 border-t-blue-500 rounded-full animate-spin" />
