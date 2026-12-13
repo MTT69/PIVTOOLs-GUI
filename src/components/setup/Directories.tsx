@@ -13,6 +13,9 @@ import { CommitKind, PathSave, configIndexOf } from "@/lib/sourceFill";
 import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
 import { datasetRowCount, firstMispairedRow, removeDatasetRow, withNewDatasetRow } from "@/lib/datasetRows";
 import { resyncPathBoxes } from "@/lib/resync";
+import {
+  DirectoryList, NO_DIRECTORY_SAVES, directorySaveErrors, directorySaveIcon, savedListChanged, saveFinished, saveStarted,
+} from "@/lib/directorySaves";
 import { ValidationAlert } from "./ValidationAlert";
 import { SourceDiagnosis } from "./SourceDiagnosis";
 import { SourceDetectionNotice } from "./SourceDetectionNotice";
@@ -48,10 +51,12 @@ export default function Directories({ config, updateConfig, validation, reloadCo
   const detection = useSetupFill();
   const [sourceDirs, setSourceDirs] = useState<string[]>([]);
   const [baseDirs, setBaseDirs] = useState<string[]>([]);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
-  // What the last directory save said when it failed, shown under the heading: the red icon alone
-  // does not say what to fix. Cleared by the next save and when the saved paths change.
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // Each list's save status and, when its last save failed, what it said, shown under the heading:
+  // the red icon alone does not say what to fix. A list's error clears when that list saves again
+  // or its saved paths change, never when the other list saves.
+  const [saves, setSaves] = useState(NO_DIRECTORY_SAVES);
+  const saveIcon = directorySaveIcon(saves);
+  const saveErrors = directorySaveErrors(saves);
 
   const { updateConfig: updateConfigBackend } = useConfigUpdate();
   const configWriters = useConfigWriters(updateConfig);
@@ -68,8 +73,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
     shownSourcesRef.current = savedSources;
     if (before !== null && JSON.stringify(before) === savedSourcesKey) return;
     setSourceDirs((boxes) => [...resyncPathBoxes(boxes, before, savedSources)]);
-    setSaveStatus('idle');
-    setSaveError(null);
+    setSaves((s) => savedListChanged(s, 'sources'));
     // Keyed on the saved list's value: the page copies the whole config on every change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedSourcesKey]);
@@ -82,8 +86,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
     shownBasesRef.current = savedBases;
     if (before !== null && JSON.stringify(before) === savedBasesKey) return;
     setBaseDirs((boxes) => [...resyncPathBoxes(boxes, before, savedBases)]);
-    setSaveStatus('idle');
-    setSaveError(null);
+    setSaves((s) => savedListChanged(s, 'bases'));
     // As for the sources: keyed on the saved list's value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedBasesKey]);
@@ -106,8 +109,10 @@ export default function Directories({ config, updateConfig, validation, reloadCo
 
   /** Save the given box lists (empty boxes dropped) and, for a removal, the re-indexed selection. */
   const postPaths = async (update: PathsUpdate): Promise<PathSave> => {
-    setSaveStatus('saving');
-    setSaveError(null);
+    const lists: DirectoryList[] = [...(update.sources ? ['sources' as const] : []), ...(update.bases ? ['bases' as const] : [])];
+    setSaves((s) => saveStarted(s, lists));
+    // Which paths a failure sentence names: two failed lists may be shown at once.
+    const what = lists.length === 2 ? 'The directories' : update.sources ? 'The source directories' : 'The base paths';
     const posted = (boxes: readonly string[]) => boxes.filter(Boolean).map(sanitizePath);
     const sourcePaths = update.sources ? posted(update.sources) : null;
     const basePaths = update.bases ? posted(update.bases) : null;
@@ -120,8 +125,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
     };
 
     const fail = (error: string): PathSave => {
-      setSaveStatus('error');
-      setSaveError(error);
+      setSaves((s) => saveFinished(s, lists, error));
       return { ok: false, error };
     };
 
@@ -133,7 +137,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
       if (sourcePaths && shownSources) setSourceDirs((boxes) => [...resyncPathBoxes(boxes, sourcePaths, shownSources)]);
       const shownBases = shownBasesRef.current;
       if (basePaths && shownBases) setBaseDirs((boxes) => [...resyncPathBoxes(boxes, basePaths, shownBases)]);
-      return fail(`The directories were not saved: ${result.error}`);
+      return fail(`${what} were not saved: ${result.error}`);
     }
     // The save landed; a reply that breaks the contract leaves the page's paths unknown.
     try {
@@ -145,10 +149,10 @@ export default function Directories({ config, updateConfig, validation, reloadCo
       if (Array.isArray(answeredBases)) shownBasesRef.current = answeredBases;
       // A source change re-pairs the run: the response's `computed` carries the new pair status.
       mergeUpdatedSections(result.data, configWriters);
-      setSaveStatus('success');
+      setSaves((s) => saveFinished(s, lists, null));
       return { ok: true, config: saved };
     } catch (e) {
-      return fail(`The directories were saved, but the reply could not be read, so this page may show old paths; reload the page: ${errorMessage(e)}`);
+      return fail(`${what} were saved, but the reply could not be read, so this page may show old paths; reload the page: ${errorMessage(e)}`);
     }
   };
 
@@ -180,8 +184,8 @@ export default function Directories({ config, updateConfig, validation, reloadCo
   const removeRow = (index: number) => {
     const active: unknown = config.paths?.active_paths;
     if (configIndexOf(sourceDirs, index) !== null && active !== null && !Array.isArray(active)) {
-      setSaveStatus('error');
-      setSaveError(`The dataset was not removed: the loaded paths.active_paths is ${JSON.stringify(active)}, not a list or null; reload the page`);
+      // A removal saves both lists, so its refusal stands until each list saves.
+      setSaves((s) => saveFinished(s, ['sources', 'bases'], `The dataset was not removed: the loaded paths.active_paths is ${JSON.stringify(active)}, not a list or null; reload the page`));
       return;
     }
     const removal = removeDatasetRow(sourceDirs, baseDirs, index, active as number[] | null);
@@ -200,9 +204,9 @@ export default function Directories({ config, updateConfig, validation, reloadCo
         <CardTitle className="flex items-center gap-2">
           <Folder className="h-5 w-5 text-soton-blue" />
           Directories
-          {saveStatus === 'saving' && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
-          {saveStatus === 'success' && <CheckCircle className="h-4 w-4 text-green-500" />}
-          {saveStatus === 'error' && <XCircle className="h-4 w-4 text-red-500" />}
+          {saveIcon === 'saving' && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+          {saveIcon === 'success' && <CheckCircle className="h-4 w-4 text-green-500" />}
+          {saveIcon === 'error' && <XCircle className="h-4 w-4 text-red-500" />}
         </CardTitle>
         <CardDescription>
           One row per dataset: where its raw images are (the source) and where its results are written (the base path).
@@ -213,7 +217,9 @@ export default function Directories({ config, updateConfig, validation, reloadCo
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {saveError && <p className="text-sm text-red-600 whitespace-pre-wrap break-words">{saveError}</p>}
+        {saveErrors.map((error) => (
+          <p key={error} className="text-sm text-red-600 whitespace-pre-wrap break-words">{error}</p>
+        ))}
         {rows === 0 ? (
           <div className="text-center py-8 text-muted-foreground">
             <Folder className="h-12 w-12 mx-auto mb-3 opacity-50" />
