@@ -22,6 +22,7 @@ import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
+import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
@@ -307,6 +308,8 @@ export function useCalibrationCore({
   const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
+  // The running single-camera or pair Detect's last status (views detected of how many); null when none runs.
+  const [detectJob, setDetectJob] = useState<JobStatus | null>(null);
   // The view count the backend last resolved (detect_views / restore_detections / generate)
   // for the current inputs; null until one reports or after an input change.
   const [backendViewCount, setBackendViewCount] = useState<ViewCount | null>(null);
@@ -353,6 +356,8 @@ export function useCalibrationCore({
   const validateSeq = useRequestSeq();
   const modelSeq = useRequestSeq();
   const detectionsSeq = useRequestSeq();
+  // Unmounting supersedes every detection reply in flight: a running Detect's poll stops at its next tick.
+  useEffect(() => () => detectionsSeq.invalidate(), [detectionsSeq]);
   // A generate is issued under one selection; its response must not paint another.
   const generateSeq = useRequestSeq();
   const settingsSave = useDebouncedTask(SAVE_DEBOUNCE_MS);
@@ -1181,7 +1186,10 @@ export function useCalibrationCore({
     return () => clearTimeout(t);
   }, [configLoaded, withDetections, restoreDetections, clearDetections, viewerRefreshKey, sourceEpoch]);
 
-  /** Detect every view of every camera in one round-trip; replaces the overlay. */
+  /**
+   * Detect every view of every camera, replacing the overlay: a multi-camera rig in one request
+   * (`joint/resolve_grid`), one camera or a pair as a background job whose count shows as it runs.
+   */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
     setDetecting(true);
@@ -1216,18 +1224,25 @@ export function useCalibrationCore({
       return;
     }
     const body = detectionBody();
+    setDetectJob(JOB_STARTING);
     try {
-      const data = await postSettled('/backend/calibration/detect_views', body);
+      const start = readDetectViewsStart(await postSettled('/backend/calibration/detect_views', body));
       if (!detectionsSeq.isCurrent(token)) return;
-      if (typeof data.success !== 'boolean') {
-        throw new Error(`the detect reply's success is ${JSON.stringify(data.success)}, not true or false`);
-      }
-      if (!data.success) {
-        if (typeof data.error !== 'string') {
-          throw new Error(`the detect reply failed with error ${JSON.stringify(data.error)}, not a reason`);
-        }
-        setDetectError(`Detection failed: ${data.error}`);
+      if (start.kind === 'refused') {
+        setDetectError(`Detection failed: ${start.error}`);
         return;
+      }
+      const job = await pollJob(`/backend/calibration/detect_views/status/${start.jobId}`, 'detect_views/status', {
+        isCurrent: () => detectionsSeq.isCurrent(token), onStatus: setDetectJob,
+      });
+      if (job == null) return;
+      if (job.status === 'failed') {
+        setDetectError(`Detection failed: ${job.error}`);
+        return;
+      }
+      const data = job.body;
+      if (data.success !== true) {
+        throw new Error(`detect_views/status: a completed job's success is ${JSON.stringify(data.success)}, not true`);
       }
       if (typeof data.persisted !== 'boolean') {
         throw new Error(`the detect reply's persisted is ${JSON.stringify(data.persisted)}, not true or false`);
@@ -1239,8 +1254,9 @@ export function useCalibrationCore({
       setClicksIgnored(ignored);
       setDetectionsStale(null);
       const errs: string[] = [];
+      const byCamera = data.by_camera as Record<string, { n_detected?: unknown }> | undefined;
       for (const cam of cameras) {
-        if (data.by_camera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
+        if (byCamera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
       }
       // The backend persists these for Generate; say so when it could not. Clicks cannot be
       // saved over them either (they carry no stamp): the stored set is another one.
@@ -1256,7 +1272,10 @@ export function useCalibrationCore({
       if (!detectionsSeq.isCurrent(token)) return;
       setDetectError(`Detection failed: ${calibrationFailure(body.source_path_idx, e)}`);
     } finally {
-      if (detectionsSeq.isCurrent(token)) setDetecting(false);
+      if (detectionsSeq.isCurrent(token)) {
+        setDetecting(false);
+        setDetectJob(null);
+      }
     }
   }, [detectionsSeq, multiCamera, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
       clearDetections, cameras, calibrationFailure, postSettled]);
@@ -1478,7 +1497,7 @@ export function useCalibrationCore({
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,
     storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, postSettled,
     modelLoading, loadModel, changedSinceGenerate,
-    detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, detectJob, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,

@@ -27,6 +27,7 @@ import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
+import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { PairSaveRow, SameDotsPair, type SameDotsSide } from "@/components/setup/calibration/SameDotsPair";
@@ -329,12 +330,9 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                 <div className="flex items-center gap-3 flex-wrap">
                   <Button variant="outline" onClick={() => void s.detect()}
                     disabled={s.detecting || board == null || !core.validation?.valid}>
-                    {s.detecting && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
                     Detect both cameras
                   </Button>
-                  {s.detecting && s.detectProgress != null && (
-                    <span className="text-xs text-muted-foreground">{s.detectProgress.toFixed(0)}%</span>
-                  )}
+                  <DetectProgress job={s.detectJob} />
                   {board == null && <span className="text-xs text-muted-foreground">Choose a board first.</span>}
                 </div>
                 {s.detectError && (

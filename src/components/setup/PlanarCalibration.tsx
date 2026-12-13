@@ -30,6 +30,7 @@ import { JointJobProgress } from "@/components/setup/calibration/JointJobProgres
 import { JointModelResults } from "@/components/setup/calibration/JointModelResults";
 import { JointOriginInput } from "@/components/setup/calibration/JointOriginInput";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
+import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
@@ -343,8 +344,9 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
           <NumberInput id="planar-datum-frame" field={datumField} />
         </div>
         <Button variant="outline" size="sm" disabled={planar.detecting || !core.validation?.valid} onClick={() => void planar.detect()}>
-          {planar.detecting && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}{detectLabel}
+          {detectLabel}
         </Button>
+        <DetectProgress job={planar.detectJob} />
       </div>
       <p className="text-xs text-muted-foreground">
         The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face).

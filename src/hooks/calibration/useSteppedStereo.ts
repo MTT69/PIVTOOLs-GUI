@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
+import { JOB_STARTING, type JobStatus, pollJob } from '@/lib/detectJob';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
   type Pixel, type SnapAnswer, type StoredClicks, type ViewClickAnswer, type ViewClickEntry, type ViewState,
@@ -10,21 +11,12 @@ import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import type { ClickTarget } from './useViewClicks';
 import type { ModelData } from './shared';
 
-/** Poll interval of a stepped detect or fit job. */
-const JOB_POLL_MS = 500;
 /** Debounce of the saved-sequence probe after an input change (as for the flat routes). */
 const RESTORE_DEBOUNCE_MS = 400;
 /** The stepped routes answer stale saved detections (another board, an older detector) with 409. */
 const STALE_DETECTIONS_STATUS = 409;
 /** Stepped poses are numbered from the first calibration image. */
 const FIRST_POSE = 1;
-
-/** A stepped job's status reply: `complete_job`'s fields at top level once completed. */
-type JobReply = {
-  status: 'starting' | 'running' | 'completed' | 'failed';
-  progress?: number;
-  error?: string;
-} & Record<string, unknown>;
 
 /** How a camera's datum view was labelled for a fit: by the board's fiducials or by its clicks. */
 export type DatumAnchor = 'fiducials' | 'clicks';
@@ -108,7 +100,8 @@ export function useSteppedStereo({
   const [fitViewCounts, setFitViewCounts] = useState<Record<number, number> | null>(null);
   const [storedClicks, setStoredClicks] = useState<StoredClicks>({});
   const [detecting, setDetecting] = useState(false);
-  const [progress, setProgress] = useState<number | null>(null);
+  // The running Detect's last status (views detected of how many); null when none runs.
+  const [detectJob, setDetectJob] = useState<JobStatus | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Why the saved detections cannot be used and must be made again; null when they can. */
@@ -137,30 +130,20 @@ export function useSteppedStereo({
     setGenerateError(null);
     setDatumAnchor(null);
     setDetecting(false);
-    setProgress(null);
+    setDetectJob(null);
     setGenerating(false);
   }, []);
 
-  /** Poll a job until it completes or fails; resolves null when an input change superseded it. */
-  const pollJob = useCallback((statusUrl: string, onProgress?: (p: number) => void): Promise<JobReply | null> => {
+  // Unmounting supersedes every reply in flight: a running job's poll stops at its next tick.
+  useEffect(() => () => { gen.current += 1; }, []);
+
+  /**
+   * Poll a job until it completes or fails, reporting each status to `onStatus`; resolves null
+   * when an input change or unmount superseded it.
+   */
+  const poll = useCallback((url: string, where: string, onStatus: (status: JobStatus) => void = () => {}) => {
     const mine = gen.current;
-    return new Promise((resolve) => {
-      const tick = async () => {
-        if (gen.current !== mine) { resolve(null); return; }
-        let reply: JobReply;
-        try {
-          reply = await fetchJson<JobReply>(statusUrl);
-        } catch (e) {
-          resolve({ status: 'failed', error: errorMessage(e) });
-          return;
-        }
-        if (gen.current !== mine) { resolve(null); return; }
-        if (typeof reply.progress === 'number') onProgress?.(reply.progress);
-        if (reply.status === 'completed' || reply.status === 'failed') resolve(reply);
-        else setTimeout(() => { void tick(); }, JOB_POLL_MS);
-      };
-      void tick();
-    });
+    return pollJob(url, where, { isCurrent: () => gen.current === mine, onStatus });
   }, []);
 
   /** Take a detected or restored sequence: its id, stamp, both cameras' pose statuses and datum dots. */
@@ -243,7 +226,7 @@ export function useSteppedStereo({
   const detect = useCallback(async () => {
     if (pair == null || datumFrame == null) return;
     setDetecting(true);
-    setProgress(0);
+    setDetectJob(JOB_STARTING);
     setError(null);
     setRedetect(null);
     setClicksIgnored(null);
@@ -255,12 +238,13 @@ export function useSteppedStereo({
         image_format: imageFormat, image_type: imageType,
         ...(nViews != null ? { num_frames: nViews } : {}),
       });
-      const done = await pollJob(`/backend/calibration/stepped/detect_sequence/status/${start.job_id}`, setProgress);
-      if (done == null || gen.current !== mine) return;
-      if (done.status === 'failed') {
-        setError(`Detection failed: ${backendError(done.error, 'stepped/detect_sequence/status answered a failed job')}`);
+      const job = await poll(`/backend/calibration/stepped/detect_sequence/status/${start.job_id}`, 'stepped/detect_sequence/status', setDetectJob);
+      if (job == null || gen.current !== mine) return;
+      if (job.status === 'failed') {
+        setError(`Detection failed: ${job.error}`);
         return;
       }
+      const done = job.body;
       if (typeof done.persisted !== 'boolean') {
         throw new Error(`the detect reply's persisted is ${JSON.stringify(done.persisted)}, not true or false`);
       }
@@ -283,10 +267,10 @@ export function useSteppedStereo({
     } finally {
       if (gen.current === mine) {
         setDetecting(false);
-        setProgress(null);
+        setDetectJob(null);
       }
     }
-  }, [pair, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, pollJob, takeSequence, restore,
+  }, [pair, datumFrame, sourcePathIdx, imageFormat, imageType, nViews, poll, takeSequence, restore,
       calibrationFailure, post]);
 
   /**
@@ -373,12 +357,13 @@ export function useSteppedStereo({
         ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),
       });
-      const done = await pollJob(`/backend/calibration/stepped/generate_model/status/${start.job_id}`);
-      if (done == null || gen.current !== mine || !isGenerateCurrent(token)) return;
-      if (done.status === 'failed') {
-        setGenerateError(backendError(done.error, 'stepped/generate_model/status answered a failed job'));
+      const job = await poll(`/backend/calibration/stepped/generate_model/status/${start.job_id}`, 'stepped/generate_model/status');
+      if (job == null || gen.current !== mine || !isGenerateCurrent(token)) return;
+      if (job.status === 'failed') {
+        setGenerateError(job.error);
         return;
       }
+      const done = job.body;
       const anchors = readAnchors(done.datum_anchor, pair);
       // The fit is in the pair's order and names its angle relative_angle_deg.
       setGeneratedModel(
@@ -395,11 +380,11 @@ export function useSteppedStereo({
     } finally {
       if (gen.current === mine) setGenerating(false);
     }
-  }, [pair, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, pollJob,
+  }, [pair, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
       calibrationFailure, post]);
 
   return {
-    sequenceId, views, datumLevels, overlay, fitViewCounts, storedClicks, detecting, progress, generating, error, redetect,
+    sequenceId, views, datumLevels, overlay, fitViewCounts, storedClicks, detecting, detectJob, generating, error, redetect,
     clicksIgnored, generateError, datumAnchor, datumMoved,
     detect, loadPose, snap, saveClicks, generate,
   };

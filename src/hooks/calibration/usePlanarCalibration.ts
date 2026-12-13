@@ -171,6 +171,8 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     modelType, setModelType, minCorners, setMinCorners, modelRefused,
     ...boardClicks, generateBlocked, overlay, ties,
     detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
+    // The single-camera Detect's job (views detected of how many); a multi-camera Detect is one request.
+    detectJob: steppedRoutes ? stepped.detectJob : core.detectJob,
     detectError: steppedRoutes ? stepped.error : core.detectError,
     clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
     // A stepped sequence detected with another datum view is a reason to detect again, too.
