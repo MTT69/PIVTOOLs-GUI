@@ -20,6 +20,7 @@ import { commitCalibrationPath } from './commitCalibrationPath';
 import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
+import { createSupersedingSeq } from '@/lib/supersedingSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
@@ -355,7 +356,12 @@ export function useCalibrationCore({
   const settingsSeq = useRequestSeq();
   const validateSeq = useRequestSeq();
   const modelSeq = useRequestSeq();
-  const detectionsSeq = useRequestSeq();
+  // Every supersede (a restore, a source change, a new Detect) clears the busy Detect button and
+  // its progress line: the Detect it supersedes stops polling and would otherwise leave them frozen.
+  const detectionsSeq = useMemo(() => createSupersedingSeq(() => {
+    setDetecting(false);
+    setDetectJob(null);
+  }), []);
   // Unmounting supersedes every detection reply in flight: a running Detect's poll stops at its next tick.
   useEffect(() => () => detectionsSeq.invalidate(), [detectionsSeq]);
   // A generate is issued under one selection; its response must not paint another.
@@ -1179,16 +1185,22 @@ export function useCalibrationCore({
   // a board change has been saved.
   useEffect(() => {
     if (!configLoaded || !withDetections) return;
+    // The inputs changed: a Detect still running for the old ones is dropped now, not when the
+    // debounced restore takes its ticket.
+    detectionsSeq.invalidate();
     clearDetections();
     setClicksIgnored(null);
     setDetectError(null);
     const t = setTimeout(() => { void restoreDetections(); }, RESTORE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [configLoaded, withDetections, restoreDetections, clearDetections, viewerRefreshKey, sourceEpoch]);
+  }, [configLoaded, withDetections, restoreDetections, clearDetections, detectionsSeq, viewerRefreshKey, sourceEpoch]);
 
   /**
    * Detect every view of every camera, replacing the overlay: a multi-camera rig in one request
    * (`joint/resolve_grid`), one camera or a pair as a background job whose count shows as it runs.
+   * A Detect superseded while it runs (a camera or source change, a restore) is dropped: its busy
+   * state clears at once (`detectionsSeq`), and the server's job runs to its end and saves its
+   * detections as it always does, so a later restore of those same inputs shows them.
    */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
