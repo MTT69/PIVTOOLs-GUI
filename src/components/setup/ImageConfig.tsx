@@ -25,7 +25,7 @@ import { WHOLE_NUMBER, parseNumberField } from "@/lib/numberField";
 import { FieldError } from "@/components/shared/NumberField";
 import CameraSelector from "@/components/shared/CameraSelector";
 import { usePairCount } from "@/contexts/PairCountContext";
-import { deriveABPatterns, imageFormatForType, showsPatternBoxes, singlePatternFromAB } from "@/lib/imagePatterns";
+import { cameraCountReadOnly, deriveABPatterns, imageFormatForType, showsPatternBoxes, singlePatternFromAB } from "@/lib/imagePatterns";
 
 /** The settings the image settings card saves, as their failure toasts name them. */
 const IMAGE_SETTINGS = 'Image settings';
@@ -656,6 +656,7 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
                 min="1"
                 className={cn("mt-1", tint("paths.camera_count"))}
                 value={numCameras}
+                disabled={cameraCountReadOnly(imageType)}
                 onChange={e => setNumCameras(e.target.value)}
                 onBlur={() => {
                   const parsed = parseNumberField(numCameras, WHOLE_NUMBER);
@@ -680,7 +681,7 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
               />
               <FieldError error={fieldErrors.numCameras} />
               <p className="text-xs text-muted-foreground mt-1">
-                Total number of cameras in your setup
+                {cameraCountReadOnly(imageType) ? "Read from the run folder" : "Total number of cameras in your setup"}
               </p>
 
               {Number(numCameras) > 1 && imageType === "lavision_im7" && (

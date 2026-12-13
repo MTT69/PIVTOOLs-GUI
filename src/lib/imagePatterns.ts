@@ -19,6 +19,12 @@ export const PIVRAW_IMAGE_FORMAT = 'Camera%d.pivraw';
 export const showsPatternBoxes = (imageType: string): boolean =>
   imageType !== 'pivraw' && imageType !== 'lavision_set';
 
+/**
+ * Whether Setup's camera count is read-only for `imageType`. An acquisition run's cameras are
+ * its `Camera<k>.pivraw` files, so the count is read from the run folder, not typed.
+ */
+export const cameraCountReadOnly = (imageType: string): boolean => imageType === 'pivraw';
+
 /** The `image_format` a Setup save writes: the fixed run file names for `.pivraw`, else the typed patterns. */
 export const imageFormatForType = (imageType: string, typed: readonly string[]): string[] =>
   imageType === 'pivraw' ? [PIVRAW_IMAGE_FORMAT] : [...typed];

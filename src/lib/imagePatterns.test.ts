@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PIVRAW_IMAGE_FORMAT, imageFormatForType, showsPatternBoxes } from "@/lib/imagePatterns";
+import { PIVRAW_IMAGE_FORMAT, cameraCountReadOnly, imageFormatForType, showsPatternBoxes } from "@/lib/imagePatterns";
 import { buildSetupPayload, imageTypeDefaults } from "@/lib/sourceDiagnosis";
 
 const CONFIG = { paths: { source_paths: ["/data/run1"] }, images: { start_index: 1 } };
@@ -14,6 +14,18 @@ describe("showsPatternBoxes", () => {
   it("shows none for an acquisition run or a LaVision .set, whose files are not typed", () => {
     expect(showsPatternBoxes("pivraw")).toBe(false);
     expect(showsPatternBoxes("lavision_set")).toBe(false);
+  });
+});
+
+describe("cameraCountReadOnly", () => {
+  it("is read-only for an acquisition run, whose cameras come from the run folder", () => {
+    expect(cameraCountReadOnly("pivraw")).toBe(true);
+  });
+
+  it("stays editable for every other image type", () => {
+    for (const type of ["standard", "cine", "lavision_set", "lavision_im7"]) {
+      expect(cameraCountReadOnly(type)).toBe(false);
+    }
   });
 });
 
