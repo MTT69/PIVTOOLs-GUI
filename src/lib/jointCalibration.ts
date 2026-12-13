@@ -295,7 +295,7 @@ export function labelledImageCounts(images: readonly JointImage[]): Record<numbe
 
 /**
  * One camera's images as the viewers draw them, by 1-based frame: every image, so one with no
- * points still says whether its fiducials were read.
+ * points still says its state (refused, needs clicks).
  */
 export function jointOverlay(images: readonly JointImage[], camera: number): Record<number, ViewOverlay> {
   const out: Record<number, ViewOverlay> = {};

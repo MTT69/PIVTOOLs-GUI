@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIDUCIAL_COLOR, LEVEL_COLOR, UNKNOWN_LEVEL_COLOR, fiducialBanner, fiducialRings, levelledLines, levelledPoints } from "@/lib/boardOverlay";
+import { FIDUCIAL_COLOR, LEVEL_COLOR, UNKNOWN_LEVEL_COLOR, viewBanner, fiducialRings, levelledLines, levelledPoints } from "@/lib/boardOverlay";
 import { jointOverlay, readJointResolve } from "@/lib/jointCalibration";
 
 /** One image of a resolve_grid reply, as the backend sends it. */
@@ -26,7 +26,7 @@ describe("jointOverlay", () => {
     expect(new Set(levelledPoints(shown.dots).map((p) => p.color))).toEqual(new Set([LEVEL_COLOR[0]]));
     expect(levelledLines(shown.dots)).toHaveLength(4);
     expect(fiducialRings(shown).map(({ x, y }) => [x, y])).toEqual([[5, 5]]);
-    expect(fiducialBanner(shown)).toBeNull();
+    expect(viewBanner(shown)).toBeNull();
   });
 
   it("draws a stepped board's labelled image by level and lattice, never joining the two", () => {
@@ -37,14 +37,14 @@ describe("jointOverlay", () => {
     expect(levelledLines(shown.dots).map((l) => l.color)).toEqual([LEVEL_COLOR[0], LEVEL_COLOR[1]]);
   });
 
-  it("draws a flat board's image not labelled yet in blue without a grid, and says its fiducials were not read", () => {
+  it("draws a flat board's image not labelled yet in blue without a grid, and says it needs clicks", () => {
     const shown = jointOverlay(resolveOf([image({
       labelled_by: "unlabelled", status: "needs_clicks", global_index: null, fiducials: [], anchored_by: null, needs_tie: true,
     })]).images, 1)[1];
     expect(shown.dots.points).toHaveLength(4);
     expect(new Set(levelledPoints(shown.dots).map((p) => p.color))).toEqual(new Set([LEVEL_COLOR[0]]));
     expect(levelledLines(shown.dots)).toEqual([]);
-    expect(fiducialBanner(shown)).toBe("Fiducials not read");
+    expect(viewBanner(shown)).toBe("Needs 3 clicks");
   });
 
   it("draws a stepped board's image not placed yet in the unknown-level colour, never blue, orange or red", () => {
@@ -57,18 +57,19 @@ describe("jointOverlay", () => {
     expect(levelledLines(shown.dots)).toEqual([]);
   });
 
-  it("keeps an image with no dots, so its banner still shows", () => {
+  it("keeps an image with no dots, so its banner still says it was refused and why", () => {
     const shown = jointOverlay(resolveOf([image({
       status: "refused", labelled_by: "unlabelled", n: 0, points: [], global_index: null, fiducials: [], anchored_by: null,
+      reason: "no board found",
     })]).images, 1);
     expect(Object.keys(shown)).toEqual(["1"]);
-    expect(fiducialBanner(shown[1])).toBe("Fiducials not read");
+    expect(viewBanner(shown[1])).toBe("Refused: no board found");
   });
 
   it("draws nothing extra on a ChArUco board", () => {
     const shown = jointOverlay(resolveOf([image({ fiducials: null, anchored_by: null, labelled_by: "fiducials" })]).images, 1)[1];
     expect(fiducialRings(shown)).toEqual([]);
-    expect(fiducialBanner(shown)).toBeNull();
+    expect(viewBanner(shown)).toBeNull();
   });
 
   it("holds only the asked camera's images", () => {

@@ -275,7 +275,7 @@ export function useSteppedStereo({
 
   /**
    * Fetch one pose's overlay (each datum's comes with the sequence): its dots when labelled, and
-   * whether its fiducials were read, which a pose that is not labelled shows too.
+   * its state (refused, needs clicks, fiducials not read), which a pose that is not labelled shows too.
    */
   const loadPose = useCallback(async (camera: number, frame: number) => {
     if (sequenceId == null || overlay[camera]?.[frame]) return;

@@ -12,7 +12,7 @@ import {
   type CalibrationViewerImageFormat,
 } from '@/hooks/useCalibrationImageViewer';
 import ZoomableCanvas, { MarkerPoint, OverlayLine } from './zoomableCanvas';
-import { type ViewOverlay, fiducialBanner, fiducialRings, levelledLines, levelledPoints } from '@/lib/boardOverlay';
+import { type ViewOverlay, viewBanner, fiducialRings, levelledLines, levelledPoints } from '@/lib/boardOverlay';
 import * as Slider from '@radix-ui/react-slider';
 
 // Loading spinner component
@@ -35,7 +35,8 @@ export interface CalibrationImageViewerProps {
   compact?: boolean;
   /**
    * The detected board by 1-based frame: each view's dots in their level colours, each lattice's
-   * grid on its own, its fiducials ringed and, when they were not read, a line saying so.
+   * grid on its own, its fiducials ringed, and a line saying its state when it is refused, needs
+   * clicks, or was labelled without its fiducials.
    */
   detections?: Record<number, ViewOverlay>;
   showSavedOverlay?: boolean;
@@ -262,7 +263,7 @@ export default function CalibrationImageViewer({
     return lines.length > 0 ? lines : undefined;
   }, [shownDetection, externalOverlayLines]);
   const fiducialMarks = useMemo(() => (shownDetection ? fiducialRings(shownDetection) : undefined), [shownDetection]);
-  const banner = shownDetection ? fiducialBanner(shownDetection) : null;
+  const banner = shownDetection ? viewBanner(shownDetection) : null;
   const overlayProps = {
     overlayPointStyle: 'ring' as const,
     overlayLineColor: 'rgba(34, 211, 238, 0.5)',
@@ -280,7 +281,7 @@ export default function CalibrationImageViewer({
   // Frames whose detection has dots
   const framesWithDetections = useMemo(
     () => Object.values(detections ?? {}).filter((d) => d.dots.points.length > 0).length, [detections]);
-  // Any view detected, with dots or not (one without still says whether its fiducials were read).
+  // Any view detected, with dots or not (one without still says its state: refused, needs clicks).
   const hasDetections = Object.keys(detections ?? {}).length > 0;
 
   // Handle frame input

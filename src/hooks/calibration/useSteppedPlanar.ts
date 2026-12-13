@@ -114,7 +114,7 @@ export function useSteppedPlanar({
 
   /**
    * Take a detected or restored sequence: its id, stamp, pose statuses, fitted-pose counts and the
-   * datum's overlay (its dots, or none when it is not labelled, and whether its fiducials were read).
+   * datum's overlay (its dots, or none when it is not labelled, and its state).
    */
   const takeSequence = useCallback((data: Record<string, unknown>, cam: number, where: string) => {
     const poses = (data.poses as Record<string, unknown> | undefined)?.[String(cam)];
@@ -231,7 +231,7 @@ export function useSteppedPlanar({
 
   /**
    * Fetch one pose's overlay (the datum's comes with the sequence): its dots when labelled, and
-   * whether its fiducials were read, which a pose that is not labelled shows too.
+   * its state (refused, needs clicks, fiducials not read), which a pose that is not labelled shows too.
    */
   const loadPose = useCallback(async (frame: number) => {
     if (camera == null || sequenceId == null || overlay[frame]) return;

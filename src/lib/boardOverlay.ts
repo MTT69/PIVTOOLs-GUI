@@ -7,12 +7,13 @@
  * dots across the step. A one-level board (a flat dot board, ChArUco) is all level 0, so it is
  * drawn in the near level's colour only. Dots whose levels are not known (a stepped board's image
  * not yet placed on a multi-camera rig) are drawn grey, a colour no level claims. Each fiducial the detector labelled the view with is
- * ringed in red above the dots; a dot-board view whose fiducials were not read says so in words.
+ * ringed in red above the dots. A banner on the picture tells the view's state in words: refused,
+ * needs clicks, or labelled without its fiducials (`viewBanner`).
  */
 
 import type { OverlayLine, OverlayRing } from '@/components/viewer/zoomableCanvas';
 import type { BoardBackend } from '@/lib/calibrationBoard';
-import { LEVEL_LABEL, type Pixel } from '@/lib/calibrationClicks';
+import { LEVEL_LABEL, type Pixel, type ViewStatus, readViewStatus } from '@/lib/calibrationClicks';
 
 /** The detector's level nearest the camera; a one-level board is all on it. */
 export const NEAR_LEVEL = 0;
@@ -63,7 +64,11 @@ const CLICKS_ANCHOR = 'clicks';
 /** The anchor of a view labelled by clicks on the same three dots as another image (a tie). */
 const TIED_ANCHOR = 'tied';
 
-/** The banner of a dot-board view whose fiducials were not read, by what labelled it instead. */
+/** The banner of a view the detector refused, before its reason. */
+const REFUSED = 'Refused';
+/** The banner of a view that needs the user's three clicks, before its reason. */
+const NEEDS_CLICKS = 'Needs 3 clicks';
+/** The banner of a labelled dot-board view whose fiducials were not read, by what labelled it instead. */
 const NOT_READ = 'Fiducials not read';
 const NOT_READ_CLICKS = `${NOT_READ}: labelled by your clicks`;
 const NOT_READ_TIED = `${NOT_READ}: labelled by your clicks, tied to the other image`;
@@ -93,13 +98,17 @@ export interface Fiducial {
   level: number;
 }
 
-/** What a viewer draws over one image: its dots, the fiducials that labelled it, and what labelled it. */
+/** What a viewer draws over one image: its dots, the fiducials that labelled it, what labelled it, and its state. */
 export interface ViewOverlay {
   dots: LevelledDots;
   /** The fiducials that labelled the view (empty: none did); null on a ChArUco board, which has none. */
   fiducials: Fiducial[] | null;
   /** What labelled the view (`anchored_by`), null when nothing did. */
   anchoredBy: string | null;
+  /** The detection's state: labelled (ok), waiting for clicks, or refused. */
+  status: ViewStatus;
+  /** Why the view is not labelled, as the backend says it; null when it gives none (a labelled view). */
+  reason: string | null;
 }
 
 /** The line under a viewer saying what its overlay's colours mean, for the board's detection backend. */
@@ -221,11 +230,20 @@ function anchorKind(anchoredBy: string | null, where: string): 'fiducials' | 'cl
   throw new Error(`${where}: anchored_by is ${JSON.stringify(anchoredBy)}, not the fiducials, clicks, a tie or null`);
 }
 
+/** A banner's words, then its reason when there is one. */
+function withReason(words: string, reason: string | null): string {
+  return reason === null ? words : `${words}: ${reason}`;
+}
+
 /**
- * The words drawn on a dot-board view whose fiducials were not read, saying what labelled it
- * instead; null when they were read, and on a ChArUco board (no fiducials to read).
+ * The words drawn on the picture for a view's state: a refused view says it was refused, a view
+ * waiting for clicks says it needs them (each with the backend's reason), and a labelled dot-board
+ * view whose fiducials were not read says what labelled it instead. Null for a labelled view whose
+ * fiducials were read, and for a labelled ChArUco view (no fiducials to read).
  */
-export function fiducialBanner(view: ViewOverlay): string | null {
+export function viewBanner(view: ViewOverlay): string | null {
+  if (view.status === 'refused') return withReason(REFUSED, view.reason);
+  if (view.status === 'needs_clicks') return withReason(NEEDS_CLICKS, view.reason);
   if (view.fiducials === null || view.fiducials.length > 0) return null;
   const kind = anchorKind(view.anchoredBy, 'the overlay');
   if (kind === 'clicks') return NOT_READ_CLICKS;
@@ -315,9 +333,9 @@ export function levelledDots(
 
 /**
  * One view's overlay from a detection payload: a flat view (`_view_payload`, detect_views and
- * restore_detections) or a stepped pose (`_detection_payload`). Every payload carries
- * `fiducials` and `anchored_by`; one without them was made before the backend sent them, and is
- * refused naming the field. A view the fiducials labelled must name them, and fiducials need dots
+ * restore_detections) or a stepped pose (`_detection_payload`). Every payload carries `status`,
+ * `reason`, `fiducials` and `anchored_by`; one without them was made before the backend sent them,
+ * and is refused naming the field. A view the fiducials labelled must name them, and fiducials need dots
  * to size their rings by; anything else throws naming `where`.
  */
 export function readViewOverlay(payload: unknown, where: string): ViewOverlay {
@@ -326,12 +344,22 @@ export function readViewOverlay(payload: unknown, where: string): ViewOverlay {
 }
 
 /**
+ * A view's `reason`: text, or null when the backend gives none. Empty text (a labelled view's
+ * reason on the flat and stepped routes) is no reason.
+ */
+function readReason(v: unknown, where: string): string | null {
+  if (v === null || v === '') return null;
+  if (typeof v !== 'string') throw new Error(`${where}: reason is ${JSON.stringify(v)}, not text or null`);
+  return v;
+}
+
+/**
  * A view's overlay from its dots (read by the caller, as each route sends them) and the payload's
- * `fiducials` and `anchored_by`, checked as `readViewOverlay` checks them. The multi-camera
- * resolve's images send their dots under their own names, and come through here.
+ * `status`, `reason`, `fiducials` and `anchored_by`, checked as `readViewOverlay` checks them. The
+ * multi-camera resolve's images send their dots under their own names, and come through here.
  */
 export function withFiducials(dots: LevelledDots, payload: Record<string, unknown>, where: string): ViewOverlay {
-  for (const key of ['fiducials', 'anchored_by']) {
+  for (const key of ['status', 'reason', 'fiducials', 'anchored_by']) {
     if (!(key in payload)) throw new Error(`${where}: the detection carries no ${key}; detect again`);
   }
   const anchoredBy = payload.anchored_by;
@@ -346,5 +374,5 @@ export function withFiducials(dots: LevelledDots, payload: Record<string, unknow
   if (fiducials !== null && fiducials.length > 0 && dotSpacingPx(dots) === null) {
     throw new Error(`${where}: ${fiducials.length} fiducials, but no two dots of one lattice to size their rings by`);
   }
-  return { dots, fiducials, anchoredBy };
+  return { dots, fiducials, anchoredBy, status: readViewStatus(payload.status, where), reason: readReason(payload.reason, where) };
 }

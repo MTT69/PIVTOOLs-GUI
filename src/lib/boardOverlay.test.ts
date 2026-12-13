@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   FIDUCIAL_COLOR, FIDUCIAL_RING_RADIUS_PER_SPACING, LEVEL_COLOR, type LevelledDots, UNKNOWN_LEVEL_COLOR, type ViewOverlay,
-  dotSpacingPx, fiducialBanner, fiducialRings, levelledLines, levelledPoints, oneLevelDots, overlayLegend, readViewOverlay,
+  dotSpacingPx, viewBanner, fiducialRings, levelledLines, levelledPoints, oneLevelDots, overlayLegend, readViewOverlay,
   unknownLevelDots,
 } from "@/lib/boardOverlay";
 
@@ -41,7 +41,12 @@ const FLAT = oneLevelDots(
 
 const segment = (l: { x1: number; y1: number; x2: number; y2: number }) => `${l.x1},${l.y1}-${l.x2},${l.y2}`;
 
-const view = (over: Partial<ViewOverlay>): ViewOverlay => ({ dots: FLAT, fiducials: [], anchoredBy: null, ...over });
+const view = (over: Partial<ViewOverlay>): ViewOverlay => ({
+  dots: FLAT, fiducials: [], anchoredBy: null, status: "ok", reason: null, ...over,
+});
+
+/** View 13 of the rig day's Type 7 set: motion-blurred, refused outright. */
+const NO_LATTICE = "no lattice whose marks the mark model explains";
 
 describe("level colours", () => {
   it("are blue for the near level and orange for the far one", () => {
@@ -181,25 +186,42 @@ describe("fiducialRings", () => {
   });
 });
 
-describe("fiducialBanner", () => {
-  it("says nothing on a ChArUco board", () => {
-    expect(fiducialBanner(view({ fiducials: null }))).toBeNull();
+describe("viewBanner", () => {
+  it("says a refused view was refused, with its reason, not that its fiducials were not read", () => {
+    const refused = view({ status: "refused", reason: NO_LATTICE, dots: oneLevelDots([], null) });
+    expect(viewBanner(refused)).toBe(`Refused: ${NO_LATTICE}`);
+    expect(viewBanner({ ...refused, reason: null })).toBe("Refused");
+  });
+
+  it("says a refused ChArUco view was refused too: the status is the board's, whatever its kind", () => {
+    expect(viewBanner(view({ status: "refused", reason: "board not detected", fiducials: null, dots: oneLevelDots([], null) })))
+      .toBe("Refused: board not detected");
+  });
+
+  it("says a view that needs clicks needs them, with its reason", () => {
+    const needs = view({ status: "needs_clicks", reason: "fiducials not found", dots: oneLevelDots([], null) });
+    expect(viewBanner(needs)).toBe("Needs 3 clicks: fiducials not found");
+    expect(viewBanner({ ...needs, reason: null })).toBe("Needs 3 clicks");
+  });
+
+  it("says nothing on a labelled ChArUco view", () => {
+    expect(viewBanner(view({ fiducials: null }))).toBeNull();
   });
 
   it("says nothing when fiducials were read", () => {
-    expect(fiducialBanner(view({ fiducials: [{ kind: "cross", x: 1, y: 2, level: 0 }], anchoredBy: "rings" }))).toBeNull();
+    expect(viewBanner(view({ fiducials: [{ kind: "cross", x: 1, y: 2, level: 0 }], anchoredBy: "rings" }))).toBeNull();
   });
 
-  it("says the fiducials were not read when nothing labelled the view", () => {
-    expect(fiducialBanner(view({ fiducials: [], anchoredBy: null }))).toBe("Fiducials not read");
+  it("says the fiducials were not read on a labelled view nothing named as its anchor", () => {
+    expect(viewBanner(view({ fiducials: [], anchoredBy: null }))).toBe("Fiducials not read");
   });
 
   it("says the clicks labelled the view instead", () => {
-    expect(fiducialBanner(view({ fiducials: [], anchoredBy: "clicks" }))).toBe("Fiducials not read: labelled by your clicks");
+    expect(viewBanner(view({ fiducials: [], anchoredBy: "clicks" }))).toBe("Fiducials not read: labelled by your clicks");
   });
 
   it("says a tie to the other image labelled the view", () => {
-    expect(fiducialBanner(view({ fiducials: [], anchoredBy: "tied" })))
+    expect(viewBanner(view({ fiducials: [], anchoredBy: "tied" })))
       .toBe("Fiducials not read: labelled by your clicks, tied to the other image");
   });
 });
@@ -230,14 +252,33 @@ describe("readViewOverlay", () => {
       },
       fiducials: [{ kind: "opencircle", x: 5, y: 5, level: 0 }],
       anchoredBy: "rings",
+      status: "ok",
+      reason: null,
     });
   });
 
-  it("reads a stepped pose that is not labelled (no dot keys) as no dots, fiducials not read", () => {
+  it("reads a stepped pose that is not labelled (no dot keys) as no dots, with its status and reason", () => {
     const pose = { ok: false, status: "needs_clicks", reason: "click", image_size: [640, 480], n_points: 0, fiducials: [], anchored_by: null };
     expect(readViewOverlay(pose, "pose")).toEqual({
       dots: { points: [], indices: null, lattice: [], level: [] }, fiducials: [], anchoredBy: null,
+      status: "needs_clicks", reason: "click",
     });
+  });
+
+  it("reads a refused flat view (no dots) with its reason, so its banner says it was refused", () => {
+    const read = readViewOverlay(flatPayload({
+      status: "refused", reason: NO_LATTICE, n_points: 0, image_points: [], grid_indices: [], lattice: [], level: [],
+      anchored: false, fiducials: [], anchored_by: null,
+    }), "v");
+    expect(read.status).toBe("refused");
+    expect(read.reason).toBe(NO_LATTICE);
+    expect(viewBanner(read)).toBe(`Refused: ${NO_LATTICE}`);
+  });
+
+  it("refuses a view without a known status, or a reason that is not text", () => {
+    expect(() => readViewOverlay(without(flatPayload(), "status"), "v")).toThrow(/v/);
+    expect(() => readViewOverlay(flatPayload({ status: "maybe" }), "v")).toThrow(/maybe/);
+    expect(() => readViewOverlay(flatPayload({ reason: 3 }), "v")).toThrow(/reason/);
   });
 
   it("reads a ChArUco view (no lattices, levels or fiducials) as one level", () => {
@@ -295,7 +336,7 @@ describe("readViewOverlay", () => {
   it("reads a click anchor that agrees with the fiducials, rings drawn and no banner", () => {
     const read = readViewOverlay(flatPayload({ anchored_by: "clicks (agrees with rings)" }), "v");
     expect(fiducialRings(read)).toHaveLength(1);
-    expect(fiducialBanner(read)).toBeNull();
+    expect(viewBanner(read)).toBeNull();
   });
 });
 

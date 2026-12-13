@@ -118,7 +118,7 @@ function readViewState(payload: Record<string, unknown>, camera: number, frame: 
 /**
  * One camera's views of a detect or restore reply (`by_camera[cam]`): each view's overlay (its dots,
  * the fiducials that labelled it, what labelled it; a view that is not ok has no dots, and still
- * says whether its fiducials were read), statuses, and `n_fit_views`, the views a generate from
+ * says its state: refused or needs clicks), statuses, and `n_fit_views`, the views a generate from
  * these detections fits (the few-view k2 rule's count).
  */
 function readCameraViews(byCamera: unknown, camera: number, where: string): {
