@@ -178,6 +178,15 @@ export interface ViewState {
   nPoints: number;
 }
 
+/**
+ * One camera's labelled views in the detection's status rows: what the viewer counts beside Show
+ * Overlay. Read from the rows, which hold every view at once, not from the overlays loaded so far
+ * (a stepped board loads each pose's dots as it is shown).
+ */
+export function labelledViewCount(views: readonly ViewState[], camera: number): number {
+  return views.filter((v) => v.camera === camera && v.status === 'ok').length;
+}
+
 /** The key of a (camera, view) pair in maps and sets. */
 export const viewKey = (camera: number, frame: number): string => `${camera}:${frame}`;
 

@@ -3,7 +3,8 @@ import { backendError } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { boardBackend } from '@/lib/calibrationBoard';
 import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
-import { type FrameDetection, type ModelData, type SidecarSettings, numOrNull } from './shared';
+import type { ViewOverlay } from '@/lib/boardOverlay';
+import { type ModelData, type SidecarSettings, numOrNull } from './shared';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
 import { useSteppedPlanar } from './useSteppedPlanar';
@@ -105,7 +106,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   const generateBlocked = modelRefused ?? boardClicks.generateBlocked;
   const ties = useJointTies({ core, snap: boardClicks.snap, stepped: isStepped, selectionKey });
 
-  const overlay: Record<number, FrameDetection> = steppedRoutes
+  const overlay: Record<number, ViewOverlay> = steppedRoutes
     ? stepped.overlay
     : (camera != null ? core.detections[camera] ?? {} : {});
 
@@ -170,6 +171,8 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     modelType, setModelType, minCorners, setMinCorners, modelRefused,
     ...boardClicks, generateBlocked, overlay, ties,
     detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
+    // The single-camera Detect's job (views detected of how many); a multi-camera Detect is one request.
+    detectJob: steppedRoutes ? stepped.detectJob : core.detectJob,
     detectError: steppedRoutes ? stepped.error : core.detectError,
     clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
     // A stepped sequence detected with another datum view is a reason to detect again, too.

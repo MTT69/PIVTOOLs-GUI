@@ -4,6 +4,7 @@
  * `APPLY_FIELDS` (`source_diagnosis.py`).
  */
 
+import { PIVRAW_IMAGE_FORMAT } from './imagePatterns';
 import { sanitizePath, withSourceAt } from './sourcePath';
 
 export const APPLY_FIELDS = [
@@ -123,6 +124,14 @@ export function parseApply(raw: unknown): SuggestionApply {
   }
   if ('camera_count' in obj && !('camera_numbers' in obj)) {
     throw new Error('Suggestion field "camera_count" must come with "camera_numbers"');
+  }
+  // The backend refuses a .pivraw config with any other pattern, so applying one would only be refused.
+  if (obj.image_type === 'pivraw' && 'image_format' in obj
+      && JSON.stringify(obj.image_format) !== JSON.stringify([PIVRAW_IMAGE_FORMAT])) {
+    throw new Error(
+      `Suggestion sets the .pivraw type with pattern ${JSON.stringify(obj.image_format)}; `
+      + `an acquisition run is always read as ["${PIVRAW_IMAGE_FORMAT}"]`,
+    );
   }
   return { ...obj } as SuggestionApply;
 }
@@ -287,7 +296,7 @@ export function imageTypeDefaults(imageType: string, currentStartIndex: number):
       // from file entry 1. A double-frame run (A, B per trigger) pairs with strides 1, 2,
       // the only pairing the reader accepts for it; a time-resolved run takes time_resolved.
       return {
-        image_type: imageType, image_format: ['Camera%d.pivraw'], pairing_preset: 'skip_frames',
+        image_type: imageType, image_format: [PIVRAW_IMAGE_FORMAT], pairing_preset: 'skip_frames',
         frame_stride: 1, pair_stride: 2, start_index: 1,
       };
     case 'lavision_set':

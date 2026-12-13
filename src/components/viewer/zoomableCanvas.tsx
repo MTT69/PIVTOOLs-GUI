@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { RawImage, buildColormap } from "@/lib/imageUtils";
+import {
+  DOT_CENTRE_MIN_RADIUS_CSS_PX, DOT_RING_MIN_RADIUS_CSS_PX, DOT_RING_MIN_WIDTH_CSS_PX, LINE_MIN_CSS_PX,
+  SOLID_DOT_MIN_RADIUS_CSS_PX, drawSize, overlayTransform, screenFixedSize,
+} from "@/lib/overlaySize";
 
 export interface OverlayPoint {
   x: number;
@@ -21,6 +25,18 @@ export interface OverlayLine {
   x1: number; y1: number;
   x2: number; y2: number;
   color?: string;
+}
+
+/**
+ * A hollow ring drawn above the overlay points, centred on an image pixel, its radius and line
+ * width in CSS pixels on screen: the same size at every zoom (`screenFixedSize`).
+ */
+export interface OverlayRing {
+  x: number;
+  y: number;
+  radiusCssPx: number;
+  widthCssPx: number;
+  color: string;
 }
 
 interface ZoomableCanvasProps {
@@ -42,13 +58,17 @@ interface ZoomableCanvasProps {
   overlayPoints?: OverlayPoint[];
   overlayColor?: string;
   overlayRadius?: number;
-  // 'solid' (default) fills each point; 'ring' draws a hollow ring + a small solid centre dot
-  // (the "minimal mesh" calibration overlay). Other viewers keep the historic solid style.
+  // 'solid' (default) fills each point; 'ring' draws a hollow ring + a small solid centre dot in
+  // the point's colour (the calibration overlay: the dot underneath shows). Other viewers keep
+  // the historic solid style.
   overlayPointStyle?: 'solid' | 'ring';
-  overlayCenterColor?: string;
   overlayLines?: OverlayLine[];
   overlayLineColor?: string;
   overlayLineWidth?: number;
+  // Rings drawn above the points (a calibration board's fiducials)
+  overlayRings?: OverlayRing[];
+  // A line of text drawn across the top of the picture, null for none
+  overlayBanner?: string | null;
   // Click mode for point selection
   onImageClick?: (imageX: number, imageY: number) => void;
   clickMode?: boolean;
@@ -62,8 +82,9 @@ export default function ZoomableCanvas({
   useGrid, gridSize = 16, gridThickness = 1,
   zoomLevel, panX, panY, onZoomChange,
   overlayPoints, overlayColor = '#ff0000', overlayRadius = 8,
-  overlayPointStyle = 'solid', overlayCenterColor = '#ff3b30',
+  overlayPointStyle = 'solid',
   overlayLines, overlayLineColor = 'rgba(0, 220, 0, 0.9)', overlayLineWidth = 2,
+  overlayRings, overlayBanner = null,
   onImageClick, clickMode = false, markerPoints,
   measureLine
 }: ZoomableCanvasProps) {
@@ -192,19 +213,55 @@ export default function ZoomableCanvas({
     }
   }, [raw, imgEl, vmin, vmax, colormap, cmap, cmapLUT]);
 
-  // Draw overlay lines + dots on a dedicated canvas (much faster than SVG)
+  // The picture's size in CSS pixels and the screen's device pixels per CSS pixel: the overlay
+  // canvas covers the picture at the screen's own resolution.
+  const [viewport, setViewport] = useState({ w: 0, h: 0, dpr: 1 });
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const read = () => setViewport({ w: wrapper.clientWidth, h: wrapper.clientHeight, dpr: window.devicePixelRatio });
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(wrapper);
+    // A window moved to a screen of another density changes the ratio without a resize.
+    let media = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const onDensity = () => {
+      media.removeEventListener('change', onDensity);
+      read();
+      media = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      media.addEventListener('change', onDensity);
+    };
+    media.addEventListener('change', onDensity);
+    return () => {
+      observer.disconnect();
+      media.removeEventListener('change', onDensity);
+    };
+  }, []);
+
+  // Draw overlay lines + dots on a dedicated canvas (much faster than SVG). The canvas covers the
+  // picture in screen pixels and is drawn through the zoom and pan, not drawn at image size and
+  // shrunk: shrinking a 5312 px wide drawing to a few hundred pixels drops most of its thin lines.
+  // Each size is given in image pixels and held to a floor on screen (drawSize).
   useEffect(() => {
     const canvas = overlayCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Size canvas to match the image dimensions (not the display dimensions)
+    const { w: viewW, h: viewH, dpr } = viewport;
+    const backingW = Math.round(viewW * dpr);
+    const backingH = Math.round(viewH * dpr);
+    if (canvas.width !== backingW) canvas.width = backingW;
+    if (canvas.height !== backingH) canvas.height = backingH;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, backingW, backingH);
+
     const w = raw?.width || imgEl?.naturalWidth || 0;
     const h = raw?.height || imgEl?.naturalHeight || 0;
-    canvas.width = w;
-    canvas.height = h;
-    ctx.clearRect(0, 0, w, h);
+    if (w === 0 || h === 0 || backingW === 0 || backingH === 0) return;
+    // Image pixels to device pixels: the picture's zoom and pan, at the screen's density.
+    ctx.setTransform(...overlayTransform(scale, { x: offset.x, y: offset.y }, dpr));
+    const size = (imagePx: number, minCssPx: number) => drawSize(imagePx, scale, minCssPx, dpr);
 
     const baseDim = Math.max(w, h);
     const ring = overlayPointStyle === 'ring';
@@ -213,9 +270,9 @@ export default function ZoomableCanvas({
     // solid style keeps the historic floor for thick connecting lines (stepped board etc.).
     if (overlayLines && overlayLines.length > 0) {
       ctx.globalAlpha = ring ? 1 : 0.8;
-      ctx.lineWidth = ring
+      ctx.lineWidth = size(ring
         ? Math.max(overlayLineWidth, baseDim * 0.0009)
-        : Math.max(overlayLineWidth, baseDim * 0.002);
+        : Math.max(overlayLineWidth, baseDim * 0.002), LINE_MIN_CSS_PX);
       for (const line of overlayLines) {
         ctx.strokeStyle = line.color || overlayLineColor;
         ctx.beginPath();
@@ -229,34 +286,50 @@ export default function ZoomableCanvas({
     if (overlayPoints && overlayPoints.length > 0) {
       if (ring) {
         // Hollow ring at each detected dot + a small solid centre marking its measured centroid.
-        const ringWidth = Math.max(1.25, baseDim * 0.0011);
-        const centreR = Math.max(1.5, overlayRadius * 0.32);
+        const ringRadius = size(overlayRadius, DOT_RING_MIN_RADIUS_CSS_PX);
+        const ringWidth = size(Math.max(1.25, baseDim * 0.0011), DOT_RING_MIN_WIDTH_CSS_PX);
+        const centreR = size(Math.max(1.5, overlayRadius * 0.32), DOT_CENTRE_MIN_RADIUS_CSS_PX);
         for (const pt of overlayPoints) {
           ctx.globalAlpha = 0.95;
           ctx.lineWidth = ringWidth;
           ctx.strokeStyle = pt.color || overlayColor;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, overlayRadius, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, ringRadius, 0, Math.PI * 2);
           ctx.stroke();
 
           ctx.globalAlpha = 1;
-          ctx.fillStyle = overlayCenterColor;
+          ctx.fillStyle = pt.color || overlayColor;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, centreR, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
+        const dotRadius = size(overlayRadius, SOLID_DOT_MIN_RADIUS_CSS_PX);
         ctx.globalAlpha = 0.8;
         for (const pt of overlayPoints) {
           ctx.fillStyle = pt.color || overlayColor;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, overlayRadius, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, dotRadius, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
-  }, [overlayPoints, overlayColor, overlayRadius, overlayPointStyle, overlayCenterColor,
-      overlayLines, overlayLineColor, overlayLineWidth, raw, imgEl]);
+
+    // Rings last, above the dots: hollow, so what they mark stays visible. A fixed size on screen,
+    // so zooming in never makes a ring cover the neighbouring dots.
+    if (overlayRings && overlayRings.length > 0) {
+      ctx.globalAlpha = 1;
+      for (const ringMark of overlayRings) {
+        ctx.lineWidth = screenFixedSize(ringMark.widthCssPx, scale, dpr);
+        ctx.strokeStyle = ringMark.color;
+        ctx.beginPath();
+        ctx.arc(ringMark.x, ringMark.y, screenFixedSize(ringMark.radiusCssPx, scale, dpr), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }, [overlayPoints, overlayColor, overlayRadius, overlayPointStyle,
+      overlayLines, overlayLineColor, overlayLineWidth, overlayRings, raw, imgEl,
+      viewport, scale, offset.x, offset.y]);
 
   // Draw marker points (labeled circles + crosshairs for point selection)
   useEffect(() => {
@@ -537,15 +610,17 @@ export default function ZoomableCanvas({
           <>
             <div style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`, transformOrigin: "0 0" }}>
               <canvas ref={canvasRef} />
-              {/* Detection overlay points (canvas-based for performance) */}
-              <canvas
-                ref={overlayCanvasRef}
-                className="absolute top-0 left-0 pointer-events-none"
-                style={{
-                  width: raw?.width || imgEl?.naturalWidth || 0,
-                  height: raw?.height || imgEl?.naturalHeight || 0,
-                }}
-              />
+            </div>
+            {/* Detection overlay (canvas-based for performance): covers the picture in screen pixels, drawn through the zoom and pan */}
+            <canvas
+              ref={overlayCanvasRef}
+              className="absolute top-0 left-0 pointer-events-none"
+              style={{ width: viewport.w, height: viewport.h }}
+            />
+            <div
+              className="absolute top-0 left-0"
+              style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`, transformOrigin: "0 0" }}
+            >
               {/* Marker points (labeled circles for point selection) */}
               <canvas
                 ref={markerCanvasRef}
@@ -573,6 +648,12 @@ export default function ZoomableCanvas({
             {selectionRect && <div className="absolute pointer-events-none border-2 border-dashed border-white bg-blue-500/20" style={{
               left: selectionRect.x, top: selectionRect.y, width: selectionRect.w, height: selectionRect.h
             }} />}
+            {/* Fixed to the picture's top, not the zoomed image: readable at any zoom, over a bright or dark image. */}
+            {overlayBanner && (
+              <div role="status" className="absolute top-2 left-1/2 -translate-x-1/2 max-w-[90%] pointer-events-none rounded bg-black/75 px-2 py-1 text-xs font-medium text-white shadow ring-1 ring-white/40">
+                {overlayBanner}
+              </div>
+            )}
           </>
         }
       </div>

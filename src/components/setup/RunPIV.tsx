@@ -28,6 +28,7 @@ import { usePivJobContext, CODE_VERSION_CHANGED } from '@/contexts/PivJobContext
 import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
 import { runFailureLines } from '@/lib/configRefusal';
 import { RefusalLines } from '@/components/shared/RefusalLines';
+import { launchedPathLines, launchedPathsMatch } from '@/lib/jobPaths';
 
 // Helper to display a user-friendly path name
 const basename = (p: string) => p?.replace(/\\/g, "/").split("/").filter(Boolean).pop() || p;
@@ -62,7 +63,12 @@ const RunPIV: React.FC<RunPIVProps> = ({
   // Select the appropriate job and settings based on mode
   const job = mode === 'ensemble' ? ensembleJob : instantaneousJob;
   const settings = mode === 'ensemble' ? ensembleSettings : instantaneousSettings;
-  const { isLoading, isPolling, progress, statusImage, logs, datasetNumber, datasetTotal, datasetLabel, jobState, jobError, failedUnits } = job;
+  const { isLoading, isPolling, progress, statusImage, logs, datasetNumber, datasetTotal, datasetLabel, jobState, jobError, failedUnits, launchedPaths } = job;
+  // A running job is named by the folders it was launched on, which Setup may since have changed.
+  const running = isPolling || isLoading;
+  const pathsMoved = running && !launchedPathsMatch(launchedPaths, config.paths);
+  /** The source text dataset `idx` had when the job was launched. */
+  const launchedSource = (idx: number) => launchedPaths.find(d => d.index === idx)?.source ?? null;
   // Only an instantaneous run has a live preview. An ensemble run rewrites its
   // result after every pass, but the result folder is refused for viewing until
   // the run's manifest says complete.
@@ -507,6 +513,21 @@ const RunPIV: React.FC<RunPIVProps> = ({
           </div>
         )}
 
+        {running && launchedPaths.length > 0 && (
+          <div className="text-xs text-gray-600 space-y-0.5">
+            <p className="font-medium">Running on:</p>
+            {launchedPathLines(launchedPaths).map(line => (
+              <p key={line} className="font-mono break-all">{line}</p>
+            ))}
+            {pathsMoved && (
+              <p className="text-amber-700">
+                Setup now names other folders than this run&apos;s. Its log is still this run&apos;s, but its progress
+                is counted in the folders Setup names now, so it may be wrong. This panel clears when the run ends.
+              </p>
+            )}
+          </div>
+        )}
+
         {showProgressBar && (
           <div className="space-y-2">
             <Progress value={progress} />
@@ -560,7 +581,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
             <AlertDescription className="text-sm whitespace-pre-wrap">
               {failedUnits.map(u => (
                 <div key={`${u.pathIdx}-${u.camera}`}>
-                  {basename(sourcePaths[u.pathIdx] ?? `path ${u.pathIdx + 1}`)}, camera {u.camera}: {u.error ?? "no error recorded"}
+                  {basename(launchedSource(u.pathIdx) ?? `path ${u.pathIdx + 1}`)}, camera {u.camera}: {u.error ?? "no error recorded"}
                 </div>
               ))}
             </AlertDescription>

@@ -8,7 +8,7 @@ import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from '@/lib/sourceDia
 import { CommitKind } from '@/lib/sourceFill';
 import { sanitizePath, withSourceAt } from '@/lib/sourcePath';
 import { NO_IDENTITIES } from '@/lib/cameraIdentity';
-import { CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
+import { CalibrationFamilyJob, CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
 import {
   calibrationViewerRefreshKey,
   clearCalibrationFrameCache,
@@ -20,7 +20,10 @@ import { commitCalibrationPath } from './commitCalibrationPath';
 import { useDebouncedTask } from './useDebouncedTask';
 import { clearSaveError, toastSaveError } from '@/lib/saveErrorToast';
 import { useRequestSeq } from './useRequestSeq';
+import { createSupersedingSeq } from '@/lib/supersedingSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
+import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
+import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
@@ -37,7 +40,6 @@ import {
   CalibrationValidation,
   CameraValidationResult,
   DetectionsByCamera,
-  FrameDetection,
   ModelData,
   SidecarSettings,
   INTERPOLATORS,
@@ -114,11 +116,13 @@ function readViewState(payload: Record<string, unknown>, camera: number, frame: 
 }
 
 /**
- * One camera's views of a detect or restore reply (`by_camera[cam]`): overlay points, statuses,
- * and `n_fit_views`, the views a generate from these detections fits (the few-view k2 rule's count).
+ * One camera's views of a detect or restore reply (`by_camera[cam]`): each view's overlay (its dots,
+ * the fiducials that labelled it, what labelled it; a view that is not ok has no dots, and still
+ * says its state: refused or needs clicks), statuses, and `n_fit_views`, the views a generate from
+ * these detections fits (the few-view k2 rule's count).
  */
 function readCameraViews(byCamera: unknown, camera: number, where: string): {
-  overlay: Record<number, FrameDetection>;
+  overlay: Record<number, ViewOverlay>;
   views: ViewState[];
   nFitViews: number;
 } {
@@ -130,16 +134,12 @@ function readCameraViews(byCamera: unknown, camera: number, where: string): {
   if (typeof nFitViews !== 'number' || !Number.isInteger(nFitViews)) {
     throw new Error(`${where}: camera ${camera}'s n_fit_views is ${JSON.stringify(nFitViews)}, not a count`);
   }
-  const overlay: Record<number, FrameDetection> = {};
+  const overlay: Record<number, ViewOverlay> = {};
   const views: ViewState[] = [];
   for (const [f, payload] of Object.entries(frames)) {
     const frame = Number(f);
     views.push(readViewState(payload, camera, frame, where));
-    // A view that is not ok carries no points.
-    const points = payload.image_points as [number, number][];
-    if (points.length > 0) {
-      overlay[frame] = { grid_points: points, grid_indices: payload.grid_indices as [number, number][] };
-    }
+    overlay[frame] = readViewOverlay(payload, `${where}: camera ${camera}, view ${frame}`);
   }
   views.sort((a, b) => a.frame - b.frame);
   return { overlay, views, nFitViews };
@@ -309,6 +309,8 @@ export function useCalibrationCore({
   const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
+  // The running single-camera or pair Detect's last status (views detected of how many); null when none runs.
+  const [detectJob, setDetectJob] = useState<JobStatus | null>(null);
   // The view count the backend last resolved (detect_views / restore_detections / generate)
   // for the current inputs; null until one reports or after an input change.
   const [backendViewCount, setBackendViewCount] = useState<ViewCount | null>(null);
@@ -354,7 +356,14 @@ export function useCalibrationCore({
   const settingsSeq = useRequestSeq();
   const validateSeq = useRequestSeq();
   const modelSeq = useRequestSeq();
-  const detectionsSeq = useRequestSeq();
+  // Every supersede (a restore, a source change, a new Detect) clears the busy Detect button and
+  // its progress line: the Detect it supersedes stops polling and would otherwise leave them frozen.
+  const detectionsSeq = useMemo(() => createSupersedingSeq(() => {
+    setDetecting(false);
+    setDetectJob(null);
+  }), []);
+  // Unmounting supersedes every detection reply in flight: a running Detect's poll stops at its next tick.
+  useEffect(() => () => detectionsSeq.invalidate(), [detectionsSeq]);
   // A generate is issued under one selection; its response must not paint another.
   const generateSeq = useRequestSeq();
   const settingsSave = useDebouncedTask(SAVE_DEBOUNCE_MS);
@@ -365,7 +374,8 @@ export function useCalibrationCore({
     ?? (validation && validation.matching_count > 0 ? validation.matching_count : null);
   // The flat detection routes serve a dot or ChArUco board, and the joint routes any board of a
   // multi-camera rig; a single camera or a stereo pair on a stepped board has the stepped routes.
-  const withDetections = board != null && (multiCamera || boardBackend(board) !== 'stepped');
+  const steppedBoard = board != null && boardBackend(board) === 'stepped';
+  const withDetections = board != null && (multiCamera || !steppedBoard);
 
   // ---------- Settings payload (what the sidecar save writes) ----------
   // Only read once the form is hydrated (the save waits for it), so no field is null then.
@@ -1119,7 +1129,7 @@ export function useCalibrationCore({
       try {
         const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), cached_only: true,
-        }));
+        }), steppedBoard);
         if (!detectionsSeq.isCurrent(token)) return;
         if (answer.kind === 'resolved') {
           setDetectionsStale(null);
@@ -1167,7 +1177,7 @@ export function useCalibrationCore({
       setDetectionsStale(null);
       setDetectError(`Could not read saved detections: ${calibrationFailure(body.source_path_idx, e)}`);
     }
-  }, [cameras, board, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
+  }, [cameras, board, steppedBoard, detectionsSeq, multiCamera, frameCount, jointResolveBody, takeJointResolve, sourcePathIdx,
       storedDetectionsBody, takeViews, clearDetections, calibrationFailure, postSettled]);
 
   // Overlay is valid only for the inputs that produced it. viewerRefreshKey is a dependency
@@ -1176,14 +1186,23 @@ export function useCalibrationCore({
   // a board change has been saved.
   useEffect(() => {
     if (!configLoaded || !withDetections) return;
+    // The inputs changed: a Detect still running for the old ones is dropped now, not when the
+    // debounced restore takes its ticket.
+    detectionsSeq.invalidate();
     clearDetections();
     setClicksIgnored(null);
     setDetectError(null);
     const t = setTimeout(() => { void restoreDetections(); }, RESTORE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [configLoaded, withDetections, restoreDetections, clearDetections, viewerRefreshKey, sourceEpoch]);
+  }, [configLoaded, withDetections, restoreDetections, clearDetections, detectionsSeq, viewerRefreshKey, sourceEpoch]);
 
-  /** Detect every view of every camera in one round-trip; replaces the overlay. */
+  /**
+   * Detect every view of every camera, replacing the overlay: a multi-camera rig in one request
+   * (`joint/resolve_grid`), one camera or a pair as a background job whose count shows as it runs.
+   * A Detect superseded while it runs (a camera or source change, a restore) is dropped: its busy
+   * state clears at once (`detectionsSeq`), and the server's job runs to its end and saves its
+   * detections as it always does, so a later restore of those same inputs shows them.
+   */
   const detectAllViews = useCallback(async () => {
     const token = detectionsSeq.next();
     setDetecting(true);
@@ -1196,7 +1215,7 @@ export function useCalibrationCore({
       try {
         const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
           ...jointResolveBody(), refresh: true,
-        }));
+        }), steppedBoard);
         if (!detectionsSeq.isCurrent(token)) return;
         if (answer.kind === 'not_detected' || answer.kind === 'stale') {
           throw new Error(`resolve_grid answered a Detect with ${answer.kind}, which only a cached read may answer`);
@@ -1218,18 +1237,25 @@ export function useCalibrationCore({
       return;
     }
     const body = detectionBody();
+    setDetectJob(JOB_STARTING);
     try {
-      const data = await postSettled('/backend/calibration/detect_views', body);
+      const start = readDetectViewsStart(await postSettled('/backend/calibration/detect_views', body));
       if (!detectionsSeq.isCurrent(token)) return;
-      if (typeof data.success !== 'boolean') {
-        throw new Error(`the detect reply's success is ${JSON.stringify(data.success)}, not true or false`);
-      }
-      if (!data.success) {
-        if (typeof data.error !== 'string') {
-          throw new Error(`the detect reply failed with error ${JSON.stringify(data.error)}, not a reason`);
-        }
-        setDetectError(`Detection failed: ${data.error}`);
+      if (start.kind === 'refused') {
+        setDetectError(`Detection failed: ${start.error}`);
         return;
+      }
+      const job = await pollJob(`/backend/calibration/detect_views/status/${start.jobId}`, 'detect_views/status', {
+        isCurrent: () => detectionsSeq.isCurrent(token), onStatus: setDetectJob,
+      });
+      if (job == null) return;
+      if (job.status === 'failed') {
+        setDetectError(`Detection failed: ${job.error}`);
+        return;
+      }
+      const data = job.body;
+      if (data.success !== true) {
+        throw new Error(`detect_views/status: a completed job's success is ${JSON.stringify(data.success)}, not true`);
       }
       if (typeof data.persisted !== 'boolean') {
         throw new Error(`the detect reply's persisted is ${JSON.stringify(data.persisted)}, not true or false`);
@@ -1241,8 +1267,9 @@ export function useCalibrationCore({
       setClicksIgnored(ignored);
       setDetectionsStale(null);
       const errs: string[] = [];
+      const byCamera = data.by_camera as Record<string, { n_detected?: unknown }> | undefined;
       for (const cam of cameras) {
-        if (data.by_camera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
+        if (byCamera?.[String(cam)]?.n_detected === 0) errs.push(`No board detected on camera ${cam}`);
       }
       // The backend persists these for Generate; say so when it could not. Clicks cannot be
       // saved over them either (they carry no stamp): the stored set is another one.
@@ -1258,9 +1285,12 @@ export function useCalibrationCore({
       if (!detectionsSeq.isCurrent(token)) return;
       setDetectError(`Detection failed: ${calibrationFailure(body.source_path_idx, e)}`);
     } finally {
-      if (detectionsSeq.isCurrent(token)) setDetecting(false);
+      if (detectionsSeq.isCurrent(token)) {
+        setDetecting(false);
+        setDetectJob(null);
+      }
     }
-  }, [detectionsSeq, multiCamera, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
+  }, [detectionsSeq, multiCamera, steppedBoard, jointResolveBody, takeJointResolve, sourcePathIdx, detectionBody, takeViews,
       clearDetections, cameras, calibrationFailure, postSettled]);
 
   /**
@@ -1418,11 +1448,13 @@ export function useCalibrationCore({
 
   // ---------- Apply (persistent job) ----------
   const jobs = useCalibrationJobs();
+  const calibrationSource = calibrationSources[sourcePathIdx] ?? '';
   const applyFamily: CalibrationJobFamily = useMemo(() => ({
     method,
     sourcePathIdx,
+    calibrationSource,
     cameras: mode === 'mono' ? [] : cameras,
-  }), [method, mode, sourcePathIdx, cameras]);
+  }), [method, mode, sourcePathIdx, calibrationSource, cameras]);
   const applyJobs = jobs.jobsFor(applyFamily);
 
   /**
@@ -1442,8 +1474,7 @@ export function useCalibrationCore({
     }, postSettled);
   }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt, postSettled]);
 
-  const cancelApply = useCallback(
-    (datasets: number[]) => jobs.cancelApply({ ...applyFamily, datasets }), [jobs, applyFamily]);
+  const cancelApply = useCallback((job: CalibrationFamilyJob) => jobs.cancelApply(job), [jobs]);
 
   // ---------- Stored clicks the tab shows ----------
   // A joint rig's datum click record is shown on the camera and image it was clicked on (which
@@ -1479,7 +1510,7 @@ export function useCalibrationCore({
     modelData, figuresUnwritten, beginGenerate, setGeneratedModel, isGenerateCurrent, loadedWorldFrame,
     storedClicks: shownStoredClicks, storedOriginMm, jointModel, jointInputs, postSettled,
     modelLoading, loadModel, changedSinceGenerate,
-    detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, showOverlay, setShowOverlay,
+    detections, views, jointResolve, detectionsStale, detectError, setDetectError, detecting, detectJob, showOverlay, setShowOverlay,
     detectionStamp, noteSavedStamp, fitViewCounts, redetect, noteRedetect: setRedetect,
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,

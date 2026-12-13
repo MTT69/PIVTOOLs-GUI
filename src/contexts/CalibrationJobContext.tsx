@@ -7,12 +7,16 @@
  * tab switch while the backend job kept running. This provider sits above the tabs (beside
  * `PivJobProvider` in `app/page.tsx`) and owns every calibration apply job:
  *
- *   - one job per *slot* (method + calibration source + cameras + target datasets), keyed by
- *     {@link slotKey}. Slots sharing method, source and cameras form a *family* (one tab's apply
- *     action): applying to dataset b while dataset a runs is a different slot, so both run;
+ *   - one job per *slot* (method + calibration source + cameras + target datasets, and the folder
+ *     text they had at launch), keyed by {@link slotKey}. Slots sharing method, source index and
+ *     cameras form a *family* (one tab's apply action): applying to dataset b while dataset a runs
+ *     is a different slot, so both run;
+ *   - a finished job is shown only while the calibration source folder and the target datasets'
+ *     source and base paths still hold the text it was launched on (`applyJobShown`); a running
+ *     job is always shown, named by the folders it was launched on;
  *   - polled here, so progress continues while the tab is hidden;
- *   - persisted to localStorage, so a page reload resumes polling (same pattern and 24 h
- *     cutoff as `PivJobContext`);
+ *   - persisted to localStorage with its slot and launch folders, so a page reload resumes
+ *     polling (same pattern and 24 h cutoff as `PivJobContext`);
  *   - cancellable through `POST /calibration/apply/cancel/<job_id>`.
  *
  * Starting a job while its slot is running is refused here; the backend's overlap guard in
@@ -31,6 +35,7 @@ import {
   parseJobStart,
   readApplyJobStatus,
 } from "@/lib/applyJob";
+import { ApplyLaunch, ConfigPaths, applyJobShown, launchedPaths } from "@/lib/jobPaths";
 
 const STALE_JOB_HOURS = 24;
 const STORAGE_KEY = "pivtools_calibration_jobs";
@@ -39,6 +44,8 @@ const STORAGE_KEY = "pivtools_calibration_jobs";
 export interface CalibrationJobFamily {
   method: string;
   sourcePathIdx: number;
+  /** The calibration source folder at `sourcePathIdx`, as the tab shows it. */
+  calibrationSource: string;
   /** Stereo pair, or empty for a mono apply (the backend applies every camera of the method). */
   cameras?: number[];
 }
@@ -49,9 +56,15 @@ export interface CalibrationJobSlot extends CalibrationJobFamily {
   datasets: number[];
 }
 
-/** A family member that has run this session: its target datasets and latest state. */
+/** A family member that has run this session and is shown: its target datasets and latest state. */
 export interface CalibrationFamilyJob {
+  /** The slot's key, which {@link CalibrationJobContextType.cancelApply} takes. */
+  key: string;
   datasets: number[];
+  /** The folders it was launched on. */
+  launch: ApplyLaunch;
+  /** The config and the tab still name those folders (false only for a running job). */
+  pathsMatch: boolean;
   status: ApplyJobStatus;
   /** True between the cancel request and the backend reporting the job settled. */
   cancelRequested: boolean;
@@ -60,6 +73,8 @@ export interface CalibrationFamilyJob {
 }
 
 interface SlotState {
+  slot: CalibrationJobSlot;
+  launch: ApplyLaunch;
   jobId: string | null;
   status: ApplyJobStatus | null;
   /** True between the cancel request and the backend reporting the job settled. */
@@ -71,10 +86,15 @@ interface SlotState {
 interface StoredJob {
   jobId: string;
   timestamp: number;
+  slot: CalibrationJobSlot;
+  launch: ApplyLaunch;
 }
 
 interface CalibrationJobContextType {
-  /** Every slot of the family that has a status this session, in first-start order. */
+  /**
+   * Every slot of the family that has a status this session and is shown, in first-start
+   * order: running ones always, finished ones while their folders match (`applyJobShown`).
+   */
   jobsFor: (family: CalibrationJobFamily) => CalibrationFamilyJob[];
   /**
    * POST `/calibration/apply` with `payload` through `post` and poll the job under `slot`. The
@@ -82,8 +102,8 @@ interface CalibrationJobContextType {
    * `post` that lands that save first; a `post` that throws is shown as the job's failure.
    */
   startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson) => Promise<void>;
-  /** Ask the backend to stop the slot's running job; polling reports the final state. */
-  cancelApply: (slot: CalibrationJobSlot) => Promise<void>;
+  /** Ask the backend to stop the job's run; polling reports the final state. */
+  cancelApply: (job: CalibrationFamilyJob) => Promise<void>;
 }
 
 const CalibrationJobContext = createContext<CalibrationJobContextType | null>(null);
@@ -93,9 +113,9 @@ function familyKey(family: CalibrationJobFamily): string {
   return `${family.method}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
 }
 
-/** Stable identity of a slot: its family key, then the target datasets. */
-export function slotKey(slot: CalibrationJobSlot): string {
-  return `${familyKey(slot)}|${slot.datasets.join(",")}`;
+/** Stable identity of a slot: its family key, the target datasets, then the folder text at launch. */
+function slotKey(slot: CalibrationJobSlot, launch: ApplyLaunch): string {
+  return `${familyKey(slot)}|${slot.datasets.join(",")}|${JSON.stringify(launch)}`;
 }
 
 function failedStatus(error: string): ApplyJobStatus {
@@ -137,8 +157,8 @@ function writeStored(jobs: Record<string, StoredJob>): void {
   }
 }
 
-function storeJob(key: string, jobId: string): void {
-  writeStored({ ...readStored(), [key]: { jobId, timestamp: Date.now() } });
+function storeJob(key: string, job: StoredJob): void {
+  writeStored({ ...readStored(), [key]: job });
 }
 
 function forgetJob(key: string): void {
@@ -153,17 +173,33 @@ export function useCalibrationJobs(): CalibrationJobContextType {
   return ctx;
 }
 
-export function CalibrationJobProvider({ children }: { children: ReactNode }) {
+interface CalibrationJobProviderProps {
+  children: ReactNode;
+  /** The config's dataset lists (`paths.source_paths`, `paths.base_paths`) as saved. */
+  paths: ConfigPaths;
+}
+
+export function CalibrationJobProvider({ children, paths }: CalibrationJobProviderProps) {
   const [slots, setSlots] = useState<Record<string, SlotState>>({});
+  // Read when a job starts, to record the folders it is launched on.
+  const pathsRef = useRef(paths);
+  useEffect(() => {
+    pathsRef.current = paths;
+  }, [paths]);
   // Mirror for the poll loop and the start guard, which must not read a stale closure.
   const slotsRef = useRef(slots);
   useEffect(() => {
     slotsRef.current = slots;
   }, [slots]);
 
-  const setSlot = useCallback((key: string, patch: Partial<SlotState>) => {
+  // A patch to a slot that exists; `create` names the slot and launch of a new one.
+  const setSlot = useCallback((
+    key: string, patch: Partial<SlotState>, create?: { slot: CalibrationJobSlot; launch: ApplyLaunch },
+  ) => {
     setSlots(prev => {
-      const base: SlotState = prev[key] ?? { jobId: null, status: null, cancelRequested: false, cancelError: null };
+      const base: SlotState | undefined = prev[key]
+        ?? (create && { ...create, jobId: null, status: null, cancelRequested: false, cancelError: null });
+      if (!base) throw new Error(`calibration job slot ${key} was patched before it was created`);
       return { ...prev, [key]: { ...base, ...patch } };
     });
   }, []);
@@ -214,7 +250,13 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
     const fresh: Record<string, StoredJob> = {};
     for (const [key, job] of Object.entries(stored)) {
       const hours = (Date.now() - job.timestamp) / (1000 * 60 * 60);
-      if (hours <= STALE_JOB_HOURS) fresh[key] = job;
+      if (hours > STALE_JOB_HOURS) continue;
+      // A record without its slot and launch folders cannot be named or matched to a tab.
+      if (!job.slot || !job.launch) {
+        console.warn(`Stored calibration job ${job.jobId} has no slot or launch folders; not resuming.`);
+        continue;
+      }
+      fresh[key] = job;
     }
     writeStored(fresh);
     for (const [key, job] of Object.entries(fresh)) {
@@ -224,29 +266,38 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
         status: { status: "starting", progress: 0, processed_units: 0, total_units: null },
         cancelRequested: false,
         cancelError: null,
-      });
+      }, { slot: job.slot, launch: job.launch });
     }
   }, [setSlot]);
 
   const jobsFor = useCallback((family: CalibrationJobFamily): CalibrationFamilyJob[] => {
-    const prefix = `${familyKey(family)}|`;
+    const wanted = familyKey(family);
     const out: CalibrationFamilyJob[] = [];
     for (const [key, s] of Object.entries(slots)) {
-      if (!key.startsWith(prefix) || !s.status) continue;
+      if (familyKey(s.slot) !== wanted || !s.status) continue;
+      const pathsMatch = applyJobShown(false, s.launch, family.calibrationSource, paths);
+      if (!applyJobShown(isApplyJobActive(s.status), s.launch, family.calibrationSource, paths)) continue;
       out.push({
-        datasets: key.slice(prefix.length).split(",").map(Number),
+        key,
+        datasets: s.slot.datasets,
+        launch: s.launch,
+        pathsMatch,
         status: s.status,
         cancelRequested: s.cancelRequested,
         cancelError: s.cancelError,
       });
     }
     return out;
-  }, [slots]);
+  }, [slots, paths]);
 
   const startApply = useCallback(async (
     slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson,
   ) => {
-    const key = slotKey(slot);
+    const launch: ApplyLaunch = {
+      calibrationSource: slot.calibrationSource,
+      datasets: launchedPaths(slot.datasets, pathsRef.current),
+    };
+    const key = slotKey(slot, launch);
     const current = slotsRef.current[key]?.status;
     if (current && isApplyJobActive(current)) return; // one job per slot; button is disabled too
     setSlot(key, {
@@ -254,7 +305,7 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
       status: { status: "starting", progress: 0, processed_units: 0, total_units: null },
       cancelRequested: false,
       cancelError: null,
-    });
+    }, { slot, launch });
     let start: JobStart;
     try {
       start = parseJobStart(await post("/backend/calibration/apply", payload), "calibration apply");
@@ -268,15 +319,15 @@ export function CalibrationJobProvider({ children }: { children: ReactNode }) {
       setSlot(key, { status: refusedStatus(start.error) });
       return;
     }
-    storeJob(key, start.jobId);
+    storeJob(key, { jobId: start.jobId, timestamp: Date.now(), slot, launch });
     setSlot(key, {
       jobId: start.jobId,
       status: { status: "starting", progress: 0, processed_units: 0, total_units: null },
     });
   }, [setSlot]);
 
-  const cancelApply = useCallback(async (slot: CalibrationJobSlot) => {
-    const key = slotKey(slot);
+  const cancelApply = useCallback(async (job: CalibrationFamilyJob) => {
+    const key = job.key;
     const jobId = slotsRef.current[key]?.jobId;
     if (!jobId) return;
     setSlot(key, { cancelRequested: true, cancelError: null });

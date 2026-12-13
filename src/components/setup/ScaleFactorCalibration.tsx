@@ -899,8 +899,9 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // target dataset selection, so different datasets can run side by side.
   const jobs = useCalibrationJobs();
   const basePaths: string[] = config.paths.base_paths;
+  const calibrationSource = calibrationSources[sourcePathIdx] ?? "";
   const applyFamily: CalibrationJobFamily = useMemo(
-    () => ({ method: SCALE_FACTOR_METHOD, sourcePathIdx }), [sourcePathIdx]);
+    () => ({ method: SCALE_FACTOR_METHOD, sourcePathIdx, calibrationSource }), [sourcePathIdx, calibrationSource]);
   const applyJobs = jobs.jobsFor(applyFamily);
   const applyRunning = applyJobs.some(j => isApplyJobActive(j.status));
   const runApply = useCallback(async (datasets: number[]) => {
@@ -1297,7 +1298,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
           {/* Apply progress / results (shared with every other calibration tab) */}
           <ApplyJobsStatus jobs={applyJobs} basePaths={basePaths} title="Vector calibration"
-            onCancel={datasets => jobs.cancelApply({ ...applyFamily, datasets })} />
+            onCancel={job => void jobs.cancelApply(job)} />
 
           <GlobalFrameSummary
             gc={gc} cameraOptions={cameraOptions} method={SCALE_FACTOR_METHOD} sourcePathIdx={sourcePathIdx} />

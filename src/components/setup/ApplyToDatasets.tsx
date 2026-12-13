@@ -14,9 +14,10 @@ import { formatDtUsed, isApplyJobActive } from "@/lib/applyJob";
  *     all N datasets" (a single "Apply" when one dataset is configured). Both send an explicit
  *     `active_paths`, never an omitted one. A mono (planar) apply calibrates EVERY configured
  *     camera, so on a multi-camera rig the labels say so ("(all N cameras)").
- *   - {@link ApplyJobsStatus}: progress / result of every job of the tab's family, each named
- *     by its target datasets, so a run on dataset b beside one on dataset a stays visible and
- *     cancellable.
+ *   - {@link ApplyJobsStatus}: progress / result of every shown job of the tab's family, each
+ *     named by its target datasets as they were when it started, so a run on dataset b beside
+ *     one on dataset a stays visible and cancellable, and a run started before the folders
+ *     changed says so.
  */
 
 const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
@@ -26,13 +27,17 @@ export function datasetName(basePaths: string[], idx: number): string {
   return idx < basePaths.length ? `#${idx} ${basename(basePaths[idx])}` : `#${idx}`;
 }
 
-/** Human list of a job's targets: "all N datasets" when it covers every configured one. */
-function targetsText(basePaths: string[], datasets: number[]): string {
-  if (basePaths.length > 1 && datasets.length === basePaths.length
+/**
+ * Human list of a job's targets, named by the base paths it was launched on: "all N datasets"
+ * when it covers every configured one and those are still the configured folders.
+ */
+function targetsText(basePaths: string[], job: CalibrationFamilyJob): string {
+  const datasets = job.datasets;
+  if (job.pathsMatch && basePaths.length > 1 && datasets.length === basePaths.length
       && datasets.every((d, i) => d === i)) {
     return `all ${basePaths.length} datasets`;
   }
-  return datasets.map(d => datasetName(basePaths, d)).join(", ");
+  return job.launch.datasets.map(d => (d.base === null ? `#${d.index}` : `#${d.index} ${basename(d.base)}`)).join(", ");
 }
 
 const sameTargets = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -54,7 +59,9 @@ interface ApplyDatasetButtonsProps {
   defaultIdx: number;
   /**
    * The family's jobs: a button is busy while a job with exactly its targets runs, and disabled
-   * while any job on one of its targets runs.
+   * while any job on one of its targets runs. Only jobs on the folders configured now count: a
+   * run started before a target's base path changed writes elsewhere, and the backend's overlap
+   * guard judges any real clash.
    */
   jobs: CalibrationFamilyJob[];
   /** Start an apply on these base-path indices (sorted ascending). */
@@ -79,7 +86,7 @@ export const ApplyDatasetButtons: React.FC<ApplyDatasetButtonsProps> = ({
   const n = basePaths.length;
   const idx = picked < n ? picked : 0;
   const all = Array.from({ length: n }, (_, i) => i);
-  const active = jobs.filter(j => isApplyJobActive(j.status));
+  const active = jobs.filter(j => j.pathsMatch && isApplyJobActive(j.status));
 
   const button = (label: string, targets: number[]) => {
     const busy = active.some(j => sameTargets(j.datasets, targets));
@@ -126,15 +133,15 @@ interface ApplyJobsStatusProps {
   basePaths: string[];
   /** Heading, e.g. "Vector calibration" or "3D reconstruction". */
   title: string;
-  onCancel: (datasets: number[]) => void;
+  onCancel: (job: CalibrationFamilyJob) => void;
 }
 
 /** Progress, cancel and result of each job in the family, named by its target datasets. */
 export const ApplyJobsStatus: React.FC<ApplyJobsStatusProps> = ({ jobs, basePaths, title, onCancel }) => (
   <>
     {jobs.map(job => {
-      const targets = targetsText(basePaths, job.datasets);
-      const key = job.datasets.join(",");
+      const targets = targetsText(basePaths, job);
+      const key = job.key;
       if (job.status.status === "completed") {
         const dtUsed = formatDtUsed(job.status);
         const outDirs = job.status.out_dirs ?? [];
@@ -183,9 +190,18 @@ export const ApplyJobsStatus: React.FC<ApplyJobsStatusProps> = ({ jobs, basePath
         );
       }
       return (
-        <CalibrationJobProgress key={key} job={job.status} title={`${title} (${targets})`}
-          onCancel={() => onCancel(job.datasets)} cancelling={job.cancelRequested}
-          cancelError={job.cancelError} />
+        <div key={key}>
+          <CalibrationJobProgress job={job.status} title={`${title} (${targets})`}
+            onCancel={() => onCancel(job)} cancelling={job.cancelRequested}
+            cancelError={job.cancelError} />
+          {!job.pathsMatch && (
+            <p className="mt-1 text-xs text-amber-700 break-all">
+              Started before the folders changed: calibration source {job.launch.calibrationSource || "(none)"},
+              results in {job.launch.datasets.map(d => d.base ?? `(no base path ${d.index + 1})`).join(", ")}.
+              This entry is hidden once the run ends.
+            </p>
+          )}
+        </div>
       );
     })}
   </>

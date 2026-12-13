@@ -6,6 +6,7 @@ import { Diagnosis } from '@/lib/sourceDiagnosis';
 import { errorMessage } from '@/lib/api';
 import { CameraIdentities, NO_IDENTITIES, recordingIdentities } from '@/lib/cameraIdentity';
 import { ANY_NUMBER_OR_AUTO, parseNumberField, type NumberFieldRule } from '@/lib/numberField';
+import type { ViewOverlay } from '@/lib/boardOverlay';
 
 /*
  * The calibration form holds its number settings (Δt, px/mm, board geometry, view count) as
@@ -221,14 +222,8 @@ export function autoViewCountText(count: ViewCount | null): string | null {
   return text == null ? null : `auto: ${count.n} (from ${text})`;
 }
 
-/** Board detection on one frame (overlay points + their grid indices). */
-export interface FrameDetection {
-  grid_points: [number, number][];
-  grid_indices?: [number, number][];
-}
-
-/** Per-camera, per-frame detections. */
-export type DetectionsByCamera = Record<number, Record<number, FrameDetection>>;
+/** Per-camera, per-frame detections as the viewers draw them (dots, fiducials, what labelled each view). */
+export type DetectionsByCamera = Record<number, Record<number, ViewOverlay>>;
 
 /**
  * The per-source settings sidecar (`GET /calibration/settings`). The backend's schema refuses a

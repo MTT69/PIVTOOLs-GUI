@@ -3,8 +3,9 @@
 import React, { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import CalibrationImageViewer, { type FrameDetectionData } from "@/components/viewer/CalibrationImageViewer";
-import type { MarkerPoint, OverlayLine } from "@/components/viewer/zoomableCanvas";
+import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
+import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
+import type { ViewOverlay } from "@/lib/boardOverlay";
 import type { ClickPicks } from "@/hooks/calibration/useViewClicks";
 import { ClickPickControls, clickInstruction } from "./ClickPanel";
 
@@ -16,11 +17,8 @@ export interface SameDotsSide {
   title: React.ReactNode;
   /** A line under the heading (the clicks also set the world frame), null for none. */
   note: string | null;
-  /** The camera's detected points by 1-based image, drawn over its images. */
-  detections: Record<number, FrameDetectionData> | undefined;
-  /** Points drawn in place of `detections` (a stepped board's levels in their colours). */
-  overlayPoints?: { x: number; y: number; color?: string }[];
-  overlayLines?: OverlayLine[];
+  /** The camera's detections by 1-based image (dots by level and lattice, fiducials), drawn over its images. */
+  detections: Record<number, ViewOverlay> | undefined;
 }
 
 /** What the viewers of a pair (or a placement's one viewer) take from the tab. */
@@ -64,11 +62,9 @@ export function ClickedImage({ side, viewer, busy, pointNoun }: {
         refreshKey={viewer.refreshKey}
         onFrameChange={setShown}
         externalFrame={target.frame}
-        savedDetections={side.detections}
+        detections={side.detections}
         showSavedOverlay={viewer.showOverlay}
         onSavedOverlayChange={viewer.onShowOverlayChange}
-        externalOverlayPoints={side.overlayPoints}
-        externalOverlayLines={side.overlayLines}
         pointSelectMode={onTarget && picks.role !== null}
         onPointSelect={(px, py) => { if (onTarget) void picks.handlePoint(px, py); }}
         selectedMarkers={markers}
