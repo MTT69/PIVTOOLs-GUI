@@ -31,6 +31,15 @@ describe("readJobStatus", () => {
       .toMatchObject({ status: "failed", error: "ViewDetectionFailed: camera 1 frame 2: x" });
   });
 
+  it("reads the job's stage, null when it sends none", () => {
+    expect(readJobStatus(body({ status: "running", stage: "cam1_loading" }), ROUTE).stage).toBe("cam1_loading");
+    expect(readJobStatus({ status: "starting" }, ROUTE).stage).toBeNull();
+  });
+
+  it("refuses a stage that is not text", () => {
+    expect(() => readJobStatus(body({ status: "running", stage: 3 }), ROUTE)).toThrow(/stage/);
+  });
+
   it("refuses a status it does not know, a count that is not a count, and a failure without its error", () => {
     expect(() => readJobStatus({ status: "paused" }, ROUTE)).toThrow(/detect_views\/status.*paused/);
     expect(() => readJobStatus(body({ status: "running", processed: -1, total: 14 }), ROUTE)).toThrow(/processed/);
@@ -41,7 +50,7 @@ describe("readJobStatus", () => {
 });
 
 const status = (s: Partial<JobStatus>): JobStatus => ({
-  status: "running", processed: null, total: null, error: null, body: {}, ...s,
+  status: "running", processed: null, total: null, stage: null, error: null, body: {}, ...s,
 });
 
 describe("detectProgressText", () => {
@@ -49,18 +58,47 @@ describe("detectProgressText", () => {
     expect(detectProgressText(null)).toBeNull();
   });
 
-  it("says the detection is starting before the job counts anything, and before the job exists", () => {
-    expect(detectProgressText(status({ status: "starting" }))).toBe("Starting detection");
-    expect(detectProgressText(JOB_STARTING)).toBe("Starting detection");
+  it("says the detection is starting before the job exists, and while it starts", () => {
+    expect(detectProgressText(JOB_STARTING)).toBe("Starting detection…");
+    expect(detectProgressText(status({ status: "starting", processed: 0, total: 14, stage: "starting" }))).toBe("Starting detection…");
   });
 
-  it("counts the views detected so far, from 0", () => {
-    expect(detectProgressText(status({ status: "starting", processed: 0, total: 14 }))).toBe("Detecting 0 of 14");
-    expect(detectProgressText(status({ status: "running", processed: 3, total: 14 }))).toBe("Detecting 3 of 14");
+  it("says the images are being read while nothing is detected yet, not a count stuck at 0", () => {
+    // Flat Detect: every image of the set first; stepped Detect: every pose's image first.
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: "loading" }))).toBe("Reading 14 images…");
+    expect(detectProgressText(status({ processed: null, total: null, stage: "loading" }))).toBe("Reading images…");
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: "cam1_loading" }))).toBe("Reading camera 1's images…");
+  });
+
+  it("says detection is starting once the images are read, before the first view lands", () => {
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: "cam1_detecting" }))).toBe("Starting detection on camera 1…");
+  });
+
+  it("keeps the count beside the words once views are done (a second camera being read)", () => {
+    expect(detectProgressText(status({ processed: 7, total: 14, stage: "cam2_loading" })))
+      .toBe("Reading camera 2's images… (7 of 14 done)");
+    expect(detectProgressText(status({ processed: 7, total: 14, stage: "cam2_detecting" })))
+      .toBe("Starting detection on camera 2… (7 of 14 done)");
+  });
+
+  it("counts the views detected so far as they land", () => {
+    expect(detectProgressText(status({ processed: 3, total: 14, stage: "cam1_frame3" }))).toBe("Detecting 3 of 14");
+    expect(detectProgressText(status({ processed: 9, total: 16, stage: "cam2_frame1" }))).toBe("Detecting 9 of 16");
+  });
+
+  it("says the detections are being saved at the end", () => {
+    expect(detectProgressText(status({ processed: 14, total: 14, stage: "saving" }))).toBe("Saving…");
+  });
+
+  it("falls back to the count on a stage it does not know, never to nothing", () => {
+    expect(detectProgressText(status({ processed: 3, total: 14, stage: "fitting" }))).toBe("Detecting 3 of 14");
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: "cam1_framex" }))).toBe("Detecting 0 of 14");
+    expect(detectProgressText(status({ processed: 3, total: 14, stage: null }))).toBe("Detecting 3 of 14");
+    expect(detectProgressText(status({ stage: "mystery" }))).toBe("Starting detection…");
   });
 
   it("says when every view is detected", () => {
-    expect(detectProgressText(status({ status: "completed", processed: 14, total: 14 }))).toBe("Detected 14 of 14");
+    expect(detectProgressText(status({ status: "completed", processed: 14, total: 14, stage: "saving" }))).toBe("Detected 14 of 14");
   });
 
   it("says how far a failed detection got", () => {
@@ -93,15 +131,15 @@ describe("pollJob", () => {
     vi.useFakeTimers();
     const replies = [
       body({ status: "starting", processed: 0, total: 2 }),
-      body({ status: "running", processed: 1, total: 2 }),
-      body({ status: "completed", processed: 2, total: 2, success: true }),
+      body({ status: "running", processed: 1, total: 2, stage: "cam1_frame1" }),
+      body({ status: "completed", processed: 2, total: 2, stage: "saving", success: true }),
     ];
     const fetcher = vi.fn(async () => replies.shift());
     const seen: string[] = [];
     const done = pollJob("/s", ROUTE, { isCurrent: () => true, onStatus: (s) => seen.push(detectProgressText(s) ?? ""), fetcher });
     await vi.advanceTimersByTimeAsync(JOB_POLL_MS * 3);
     await expect(done).resolves.toMatchObject({ status: "completed", processed: 2 });
-    expect(seen).toEqual(["Detecting 0 of 2", "Detecting 1 of 2", "Detected 2 of 2"]);
+    expect(seen).toEqual(["Starting detection…", "Detecting 1 of 2", "Detected 2 of 2"]);
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 

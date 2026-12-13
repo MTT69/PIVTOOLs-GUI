@@ -2,7 +2,7 @@
  * The calibration's background jobs as the GUI reads them: the flat Detect's start reply, every
  * job's status poll (`_job_status_response`: the job's record, a completed job's result at top
  * level, 404 once the server no longer holds the job), the poll loop itself and the line shown
- * beside Detect while it runs ("Detecting 3 of 14").
+ * beside Detect while it runs ("Reading 14 images…", "Detecting 3 of 14", "Saving…").
  */
 import { ApiError, backendError, errorMessage, fetchJson } from '@/lib/api';
 
@@ -25,6 +25,8 @@ export interface JobStatus {
   processed: number | null;
   /** Views (or poses) the job will detect; null while it has not said. */
   total: number | null;
+  /** What the job is doing (`stage`: loading, cam1_detecting, cam1_frame3, saving, …); null when it has not said. */
+  stage: string | null;
   /** A failed job's "Type: message"; null otherwise. */
   error: string | null;
   /** The whole reply: a completed job's result is in it. */
@@ -32,7 +34,7 @@ export interface JobStatus {
 }
 
 /** What a Detect shows from the press until its job's first poll answers. */
-export const JOB_STARTING: JobStatus = { status: 'starting', processed: null, total: null, error: null, body: {} };
+export const JOB_STARTING: JobStatus = { status: 'starting', processed: null, total: null, stage: null, error: null, body: {} };
 
 /** A count field of a job reply: a whole number from 0, or null while the job has not set it. */
 function readCount(value: unknown, field: string, where: string): number | null {
@@ -54,23 +56,62 @@ export function readJobStatus(reply: unknown, where: string): JobStatus {
     throw new Error(`${where}: status is ${JSON.stringify(status)}, not ${JOB_STATES.join(', ')}`);
   }
   const state = status as JobState;
+  const stage = body.stage ?? null;
+  if (stage !== null && typeof stage !== 'string') throw new Error(`${where}: stage is ${JSON.stringify(stage)}, not text`);
   return {
     status: state,
     processed: readCount(body.processed, 'processed', where),
     total: readCount(body.total, 'total', where),
+    stage,
     error: state === 'failed' ? backendError(body.error, `${where} answered a failed job`) : null,
     body,
   };
 }
 
-/** The line beside Detect for the job's last poll; null when no job runs. */
+/**
+ * A camera's stage of a detect job: `cam<n>_loading` (its images being read), `cam<n>_detecting`
+ * (its views handed to the detection, none back yet) or `cam<n>_frame<f>` (view f just landed).
+ */
+const CAMERA_STAGE = /^cam(\d+)_(loading|detecting|frame\d+)$/;
+
+/** The detection is starting: before the job exists, and before it reads an image. */
+const STARTING_TEXT = 'Starting detection…';
+
+/**
+ * What a running job is doing in words, from its `stage`, or null when the count says it best (a
+ * view just landed, or a stage it does not know). The flat job reads each camera's images
+ * (`cam<n>_loading`), hands them to the detection (`cam<n>_detecting`), counts each view as it
+ * lands (`cam<n>_frame<f>`) and saves (`saving`); the stepped job reads every image (`loading`),
+ * then counts each pose. The first views take seconds to land while worker processes start.
+ */
+function stageWords(stage: string | null, total: number | null): string | null {
+  if (stage === 'starting') return STARTING_TEXT;
+  if (stage === 'loading') return total === null ? 'Reading images…' : `Reading ${total} images…`;
+  if (stage === 'saving') return 'Saving…';
+  const camera = stage === null ? null : CAMERA_STAGE.exec(stage);
+  if (camera === null) return null;
+  if (camera[2] === 'loading') return `Reading camera ${camera[1]}'s images…`;
+  if (camera[2] === 'detecting') return `Starting detection on camera ${camera[1]}…`;
+  return null;
+}
+
+/**
+ * The line beside Detect for the job's last poll; null when no job runs. While the job reads
+ * images, starts the detection or saves, it says so in words (with the count once views are done);
+ * while views land it counts them. A stage it does not know shows the count, never nothing.
+ */
 export function detectProgressText(job: JobStatus | null): string | null {
   if (job == null) return null;
   const counted = job.processed != null && job.total != null;
   const count = counted ? `${job.processed} of ${job.total}` : null;
   if (job.status === 'failed') return count ? `Detection failed after ${count}` : 'Detection failed';
   if (job.status === 'completed') return count ? `Detected ${count}` : 'Detected';
-  return count ? `Detecting ${count}` : 'Starting detection';
+  const words = stageWords(job.stage, job.total);
+  if (words !== null) {
+    const done = job.stage !== 'saving' && count !== null && job.processed !== 0 ? ` (${count} done)` : '';
+    return `${words}${done}`;
+  }
+  return count ? `Detecting ${count}` : STARTING_TEXT;
 }
 
 /** The flat Detect's start reply: a job to poll, or the reason it was refused before one started. */
