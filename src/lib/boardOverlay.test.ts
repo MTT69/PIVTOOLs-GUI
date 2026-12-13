@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  FIDUCIAL_COLOR, FIDUCIAL_RING_RADIUS_PER_SPACING, LEVEL_COLOR, type LevelledDots, UNKNOWN_LEVEL_COLOR, type ViewOverlay,
-  dotSpacingPx, viewBanner, fiducialRings, levelledLines, levelledPoints, oneLevelDots, overlayLegend, readViewOverlay,
+  FIDUCIAL_COLOR, FIDUCIAL_RING_RADIUS_CSS_PX, FIDUCIAL_RING_WIDTH_CSS_PX, LEVEL_COLOR, type LevelledDots,
+  UNKNOWN_LEVEL_COLOR, type ViewOverlay, viewBanner, fiducialRings, levelledLines, levelledPoints, oneLevelDots, overlayLegend, readViewOverlay,
   unknownLevelDots,
 } from "@/lib/boardOverlay";
 
@@ -140,21 +140,6 @@ describe("levelledLines", () => {
   });
 });
 
-describe("dotSpacingPx", () => {
-  it("is the pitch of a flat grid", () => {
-    expect(dotSpacingPx(FLAT)).toBe(20);
-  });
-
-  it("measures within a lattice, not across the step to the other level", () => {
-    // The far lattice sits 5 px from the near one; the pitch within each lattice is 10 px.
-    expect(dotSpacingPx(STEPPED)).toBe(10);
-  });
-
-  it("is null when no lattice holds two dots", () => {
-    expect(dotSpacingPx({ points: [[0, 0], [5, 0]], indices: null, lattice: ["A", "B"], level: [0, 1] })).toBeNull();
-  });
-});
-
 describe("fiducialRings", () => {
   it("draws nothing on a ChArUco board (fiducials null)", () => {
     expect(fiducialRings(view({ fiducials: null }))).toEqual([]);
@@ -164,7 +149,7 @@ describe("fiducialRings", () => {
     expect(fiducialRings(view({ fiducials: [] }))).toEqual([]);
   });
 
-  it("draws one red ring at each fiducial's pixel, sized by the dot spacing", () => {
+  it("draws one red ring at each fiducial's pixel, its size fixed on screen whatever the board", () => {
     const rings = fiducialRings(view({
       fiducials: [{ kind: "triangle", x: 110, y: 110, level: 0 }, { kind: "rectangle", x: 130.5, y: 110.25, level: 1 }],
       anchoredBy: "between_site_fiducials",
@@ -174,15 +159,16 @@ describe("fiducialRings", () => {
     ]);
     expect(FIDUCIAL_COLOR).toBe(RED);
     for (const r of rings) {
-      expect(r.radius).toBeCloseTo(FIDUCIAL_RING_RADIUS_PER_SPACING * 20);
-      // A ring, not a filled dot: its line is thinner than its radius, so the mark shows through.
-      expect(r.width).toBeLessThan(r.radius / 2);
+      expect(r.radiusCssPx).toBe(FIDUCIAL_RING_RADIUS_CSS_PX);
+      expect(r.widthCssPx).toBe(FIDUCIAL_RING_WIDTH_CSS_PX);
     }
   });
 
-  it("keeps the ring inside the cell between dots, clear of the neighbouring dots", () => {
-    expect(FIDUCIAL_RING_RADIUS_PER_SPACING).toBeGreaterThan(0);
-    expect(FIDUCIAL_RING_RADIUS_PER_SPACING).toBeLessThan(Math.SQRT1_2);
+  it("is a small thin ring: about 7 CSS px across the radius, a line about 1.5 CSS px", () => {
+    expect(FIDUCIAL_RING_RADIUS_CSS_PX).toBe(7);
+    expect(FIDUCIAL_RING_WIDTH_CSS_PX).toBe(1.5);
+    // A ring, not a filled dot: its line is thinner than its radius, so the mark shows through.
+    expect(FIDUCIAL_RING_WIDTH_CSS_PX).toBeLessThan(FIDUCIAL_RING_RADIUS_CSS_PX / 2);
   });
 });
 
@@ -321,12 +307,6 @@ describe("readViewOverlay", () => {
   it("refuses a view the fiducials labelled that names none of them", () => {
     expect(() => readViewOverlay(flatPayload({ fiducials: [], anchored_by: "between_site_fiducials" }), "v"))
       .toThrow(/between_site_fiducials/);
-  });
-
-  it("refuses fiducials on a view whose dots give no spacing to size their rings by", () => {
-    expect(() => readViewOverlay(flatPayload({
-      image_points: [], grid_indices: [], lattice: [], level: [],
-    }), "v")).toThrow(/v/);
   });
 
   it("refuses an anchor it does not know", () => {

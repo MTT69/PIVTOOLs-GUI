@@ -36,18 +36,12 @@ export const UNKNOWN_LEVEL_COLOR = 'rgba(170, 170, 170, 1)';
 export const FIDUCIAL_COLOR = 'rgba(255, 40, 40, 1)';
 
 /**
- * Fiducial ring radius as a fraction of the view's dot spacing, so the ring keeps its size
- * against the dots at any zoom and on any camera. A between-site mark sits at the centre of a
- * cell, 1/√2 of a spacing from its four dots, and a ring fiducial sits on a dot site, one spacing
- * from its neighbours: 0.45 encloses the mark and stays clear of every neighbouring dot in both.
+ * Fiducial ring radius on screen, in CSS pixels, the same at every zoom: small enough that rings
+ * on neighbouring fiducials do not overlap, large enough to find at whole-picture zoom.
  */
-export const FIDUCIAL_RING_RADIUS_PER_SPACING = 0.45;
-/**
- * Fiducial ring line width as a fraction of the dot spacing: a thin ring, so the mark inside shows.
- * The viewer holds it, and the radius, to a floor on screen (`overlaySize`), so a ring on a fine
- * board or at whole-picture zoom still shows.
- */
-export const FIDUCIAL_RING_WIDTH_PER_SPACING = 0.06;
+export const FIDUCIAL_RING_RADIUS_CSS_PX = 7;
+/** Fiducial ring line width on screen, in CSS pixels: thin, so the mark inside shows through the red. */
+export const FIDUCIAL_RING_WIDTH_CSS_PX = 1.5;
 
 /** The drawing forms a fiducial can take (the detector's `Fiducial.kind`). */
 export const FIDUCIAL_KINDS = ['opencircle', 'triangle', 'rectangle', 'cross'] as const;
@@ -83,7 +77,7 @@ export interface LevelledDots {
   indices: [number, number][] | null;
   /**
    * Each dot's lattice name: a stepped board's two lattices share (i, j). Dots whose levels are
-   * not known are all in one lattice, used only to size fiducial rings (no grid is drawn).
+   * not known are all in one lattice (no grid is drawn for them).
    */
   lattice: string[];
   /** Each dot's level, 0 (near) or 1 (far); null when the levels are not known (`unknownLevelDots`). */
@@ -172,53 +166,15 @@ export function levelledLines(dots: LevelledDots): OverlayLine[] {
   return lines;
 }
 
-/** The middle value of a non-empty list (the mean of the two middle values for an even count). */
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
 /**
- * The view's dot spacing in image pixels: the median, over the dots, of each dot's distance to the
- * nearest dot of its own lattice (the other level's lattice sits closer than a pitch on a stepped
- * board). Null when no lattice holds two dots.
- */
-export function dotSpacingPx(dots: LevelledDots): number | null {
-  const byLattice = new Map<string, Pixel[]>();
-  dots.points.forEach((p, k) => {
-    const list = byLattice.get(dots.lattice[k]);
-    if (list) list.push(p);
-    else byLattice.set(dots.lattice[k], [p]);
-  });
-  const nearest: number[] = [];
-  for (const pts of byLattice.values()) {
-    if (pts.length < 2) continue;
-    for (let a = 0; a < pts.length; a++) {
-      let best = Infinity;
-      for (let b = 0; b < pts.length; b++) {
-        if (a === b) continue;
-        const d2 = (pts[a][0] - pts[b][0]) ** 2 + (pts[a][1] - pts[b][1]) ** 2;
-        if (d2 < best) best = d2;
-      }
-      nearest.push(Math.sqrt(best));
-    }
-  }
-  return nearest.length === 0 ? null : median(nearest);
-}
-
-/**
- * One red ring at each fiducial that labelled the view, sized by the view's dot spacing; none on a
- * ChArUco board or a view no fiducial labelled. `readViewOverlay` refuses fiducials on a view
- * whose dots give no spacing, so a view read by it always has one here.
+ * One red ring at each fiducial that labelled the view, a fixed size on screen whatever the zoom;
+ * none on a ChArUco board or a view no fiducial labelled.
  */
 export function fiducialRings(view: ViewOverlay): OverlayRing[] {
   if (view.fiducials === null || view.fiducials.length === 0) return [];
-  const spacing = dotSpacingPx(view.dots);
-  if (spacing === null) throw new Error('fiducials on a view whose dots give no spacing to size their rings by');
-  const radius = FIDUCIAL_RING_RADIUS_PER_SPACING * spacing;
-  const width = FIDUCIAL_RING_WIDTH_PER_SPACING * spacing;
-  return view.fiducials.map(({ x, y }) => ({ x, y, radius, width, color: FIDUCIAL_COLOR }));
+  return view.fiducials.map(({ x, y }) => ({
+    x, y, radiusCssPx: FIDUCIAL_RING_RADIUS_CSS_PX, widthCssPx: FIDUCIAL_RING_WIDTH_CSS_PX, color: FIDUCIAL_COLOR,
+  }));
 }
 
 /** What an anchor says labelled the view: the fiducials, the clicks, a tie, or nothing. Throws on one it does not know. */
@@ -335,8 +291,8 @@ export function levelledDots(
  * One view's overlay from a detection payload: a flat view (`_view_payload`, detect_views and
  * restore_detections) or a stepped pose (`_detection_payload`). Every payload carries `status`,
  * `reason`, `fiducials` and `anchored_by`; one without them was made before the backend sent them,
- * and is refused naming the field. A view the fiducials labelled must name them, and fiducials need dots
- * to size their rings by; anything else throws naming `where`.
+ * and is refused naming the field. A view the fiducials labelled must name them; anything else
+ * throws naming `where`.
  */
 export function readViewOverlay(payload: unknown, where: string): ViewOverlay {
   if (!isRecord(payload)) throw new Error(`${where} is ${JSON.stringify(payload)}, not a detection`);
@@ -370,9 +326,6 @@ export function withFiducials(dots: LevelledDots, payload: Record<string, unknow
   const kind = anchorKind(anchoredBy, where);
   if (kind === 'fiducials' && (fiducials === null || fiducials.length === 0)) {
     throw new Error(`${where}: labelled by ${anchoredBy}, but names no fiducial`);
-  }
-  if (fiducials !== null && fiducials.length > 0 && dotSpacingPx(dots) === null) {
-    throw new Error(`${where}: ${fiducials.length} fiducials, but no two dots of one lattice to size their rings by`);
   }
   return { dots, fiducials, anchoredBy, status: readViewStatus(payload.status, where), reason: readReason(payload.reason, where) };
 }

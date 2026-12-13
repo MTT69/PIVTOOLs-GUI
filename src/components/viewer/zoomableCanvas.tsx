@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { RawImage, buildColormap } from "@/lib/imageUtils";
 import {
-  DOT_CENTRE_MIN_RADIUS_CSS_PX, DOT_RING_MIN_RADIUS_CSS_PX, DOT_RING_MIN_WIDTH_CSS_PX, FIDUCIAL_RING_MIN_RADIUS_CSS_PX,
-  FIDUCIAL_RING_MIN_WIDTH_CSS_PX, LINE_MIN_CSS_PX, SOLID_DOT_MIN_RADIUS_CSS_PX, drawSize,
+  DOT_CENTRE_MIN_RADIUS_CSS_PX, DOT_RING_MIN_RADIUS_CSS_PX, DOT_RING_MIN_WIDTH_CSS_PX, LINE_MIN_CSS_PX,
+  SOLID_DOT_MIN_RADIUS_CSS_PX, drawSize, overlayTransform, screenFixedSize,
 } from "@/lib/overlaySize";
 
 export interface OverlayPoint {
@@ -28,14 +28,14 @@ export interface OverlayLine {
 }
 
 /**
- * A hollow ring drawn above the overlay points, its radius and line width in image pixels (each
- * held to a floor on screen, `overlaySize`).
+ * A hollow ring drawn above the overlay points, centred on an image pixel, its radius and line
+ * width in CSS pixels on screen: the same size at every zoom (`screenFixedSize`).
  */
 export interface OverlayRing {
   x: number;
   y: number;
-  radius: number;
-  width: number;
+  radiusCssPx: number;
+  widthCssPx: number;
   color: string;
 }
 
@@ -260,7 +260,7 @@ export default function ZoomableCanvas({
     const h = raw?.height || imgEl?.naturalHeight || 0;
     if (w === 0 || h === 0 || backingW === 0 || backingH === 0) return;
     // Image pixels to device pixels: the picture's zoom and pan, at the screen's density.
-    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offset.x, dpr * offset.y);
+    ctx.setTransform(...overlayTransform(scale, { x: offset.x, y: offset.y }, dpr));
     const size = (imagePx: number, minCssPx: number) => drawSize(imagePx, scale, minCssPx, dpr);
 
     const baseDim = Math.max(w, h);
@@ -315,14 +315,15 @@ export default function ZoomableCanvas({
       }
     }
 
-    // Rings last, above the dots: hollow, so what they mark stays visible.
+    // Rings last, above the dots: hollow, so what they mark stays visible. A fixed size on screen,
+    // so zooming in never makes a ring cover the neighbouring dots.
     if (overlayRings && overlayRings.length > 0) {
       ctx.globalAlpha = 1;
       for (const ringMark of overlayRings) {
-        ctx.lineWidth = size(ringMark.width, FIDUCIAL_RING_MIN_WIDTH_CSS_PX);
+        ctx.lineWidth = screenFixedSize(ringMark.widthCssPx, scale, dpr);
         ctx.strokeStyle = ringMark.color;
         ctx.beginPath();
-        ctx.arc(ringMark.x, ringMark.y, size(ringMark.radius, FIDUCIAL_RING_MIN_RADIUS_CSS_PX), 0, Math.PI * 2);
+        ctx.arc(ringMark.x, ringMark.y, screenFixedSize(ringMark.radiusCssPx, scale, dpr), 0, Math.PI * 2);
         ctx.stroke();
       }
     }

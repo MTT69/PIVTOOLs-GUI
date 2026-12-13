@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MIN_DEVICE_PX, drawSize } from "@/lib/overlaySize";
+import { MIN_DEVICE_PX, drawSize, overlayTransform, screenFixedSize } from "@/lib/overlaySize";
+import { FIDUCIAL_RING_RADIUS_CSS_PX, FIDUCIAL_RING_WIDTH_CSS_PX } from "@/lib/boardOverlay";
 
 // A 5312 px wide view fitted to a 406 px wide picture: the browser check's whole-picture zoom.
 const FIT_ZOOM = 406 / 5312;
@@ -33,5 +34,55 @@ describe("drawSize", () => {
     expect(() => drawSize(1, 0, 1, 1)).toThrow(/zoom/);
     expect(() => drawSize(1, Number.NaN, 1, 1)).toThrow(/zoom/);
     expect(() => drawSize(1, 1, 1, 0)).toThrow(/device pixel ratio/);
+  });
+});
+
+describe("screenFixedSize (a fiducial's red ring)", () => {
+  const ZOOMS = [1, 4, 16, FIT_ZOOM];
+
+  it("shows the same radius on screen whatever the zoom: it does not grow when zoomed in", () => {
+    for (const zoom of ZOOMS) {
+      expect(screenFixedSize(FIDUCIAL_RING_RADIUS_CSS_PX, zoom, 1) * zoom).toBeCloseTo(FIDUCIAL_RING_RADIUS_CSS_PX);
+      expect(screenFixedSize(FIDUCIAL_RING_WIDTH_CSS_PX, zoom, 1) * zoom).toBeCloseTo(FIDUCIAL_RING_WIDTH_CSS_PX);
+    }
+  });
+
+  it("is drawn on the canvas at its CSS size times the device pixel ratio, at every zoom", () => {
+    for (const dpr of [1, 2]) {
+      for (const zoom of ZOOMS) {
+        // The canvas draws image pixels through the overlay transform: its x scale is canvas px per image px.
+        const canvasPerImagePx = overlayTransform(zoom, { x: 13, y: -7 }, dpr)[0];
+        expect(screenFixedSize(FIDUCIAL_RING_RADIUS_CSS_PX, zoom, dpr) * canvasPerImagePx)
+          .toBeCloseTo(FIDUCIAL_RING_RADIUS_CSS_PX * dpr);
+      }
+    }
+  });
+
+  it("never draws a line under one device pixel", () => {
+    // Browser zoomed out to 50 %: 1.5 CSS px is 0.75 device px, raised to 1 device px (2 CSS px).
+    expect(screenFixedSize(FIDUCIAL_RING_WIDTH_CSS_PX, 4, 0.5) * 4).toBeCloseTo(2);
+  });
+
+  it("refuses a zoom or device pixel ratio that is not a positive number", () => {
+    expect(() => screenFixedSize(7, 0, 1)).toThrow(/zoom/);
+    expect(() => screenFixedSize(7, 1, Number.NaN)).toThrow(/device pixel ratio/);
+  });
+});
+
+describe("overlayTransform", () => {
+  it("puts an image pixel where the zoomed, panned picture shows it, in device pixels", () => {
+    // The ring is drawn at the fiducial's image pixel through this transform, so its centre lands
+    // on the fiducial on screen at every zoom and density.
+    const fiducial = { x: 1234.5, y: 678.25 };
+    const offset = { x: 40, y: -12 };
+    for (const dpr of [1, 2]) {
+      for (const zoom of [1, 4, 16]) {
+        const [a, b, c, d, e, f] = overlayTransform(zoom, offset, dpr);
+        const canvasX = a * fiducial.x + c * fiducial.y + e;
+        const canvasY = b * fiducial.x + d * fiducial.y + f;
+        expect(canvasX).toBeCloseTo(dpr * (zoom * fiducial.x + offset.x));
+        expect(canvasY).toBeCloseTo(dpr * (zoom * fiducial.y + offset.y));
+      }
+    }
   });
 });
