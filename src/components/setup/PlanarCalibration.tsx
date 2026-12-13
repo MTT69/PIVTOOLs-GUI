@@ -38,7 +38,7 @@ import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
-import { type ClickRecord, viewKey, type ViewState } from "@/lib/calibrationClicks";
+import { type ClickRecord, labelledViewCount, viewKey, type ViewState } from "@/lib/calibrationClicks";
 import {
   type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt,
 } from "@/lib/jointCalibration";
@@ -368,6 +368,7 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
           refreshKey={core.viewerRefreshKey}
           onFrameChange={handleFrameChange}
           detections={planar.overlay}
+          labelledViews={labelledViewCount(planar.views, camera)}
           showSavedOverlay={core.showOverlay}
           onSavedOverlayChange={core.setShowOverlay}
           pointSelectMode={onTarget && clicks.role !== null}

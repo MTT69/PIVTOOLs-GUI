@@ -13,6 +13,7 @@ import {
 } from '@/hooks/useCalibrationImageViewer';
 import ZoomableCanvas, { MarkerPoint, OverlayLine } from './zoomableCanvas';
 import { type ViewOverlay, viewBanner, fiducialRings, levelledLines, levelledPoints } from '@/lib/boardOverlay';
+import { plural } from '@/lib/sourcePicker';
 import * as Slider from '@radix-ui/react-slider';
 
 // Loading spinner component
@@ -39,6 +40,12 @@ export interface CalibrationImageViewerProps {
    * clicks, or was labelled without its fiducials.
    */
   detections?: Record<number, ViewOverlay>;
+  /**
+   * The labelled views shown beside Show Overlay (`labelledViewCount` of the status rows), when
+   * `detections` holds only the views loaded so far (a stepped board loads each pose's dots as it
+   * is shown); without it, the views of `detections` that have dots are counted.
+   */
+  labelledViews?: number;
   showSavedOverlay?: boolean;
   onSavedOverlayChange?: (show: boolean) => void;
   // Stereo-specific props
@@ -71,6 +78,7 @@ export default function CalibrationImageViewer({
   onFrameChange,
   compact = false,
   detections,
+  labelledViews,
   showSavedOverlay = false,
   onSavedOverlayChange,
   stereoParams,
@@ -278,9 +286,10 @@ export default function CalibrationImageViewer({
   // Count of detected points for current frame
   const savedPointCount = detections?.[index]?.dots.points.length ?? 0;
 
-  // Frames whose detection has dots
-  const framesWithDetections = useMemo(
+  // Frames whose detection has dots: the caller's count of every view, or the views loaded here.
+  const loadedWithDots = useMemo(
     () => Object.values(detections ?? {}).filter((d) => d.dots.points.length > 0).length, [detections]);
+  const framesWithDetections = labelledViews ?? loadedWithDots;
   // Any view detected, with dots or not (one without still says its state: refused, needs clicks).
   const hasDetections = Object.keys(detections ?? {}).length > 0;
 
@@ -532,7 +541,7 @@ export default function CalibrationImageViewer({
               </div>
               {showSavedOverlay && !detectionLoading && (
                 <span className="text-xs text-green-600">
-                  {savedPointCount > 0 ? `${savedPointCount} pts` : 'No detection'} | {framesWithDetections} frames
+                  {savedPointCount > 0 ? `${savedPointCount} pts` : 'No detection'} | {plural(framesWithDetections, 'frame')}
                 </span>
               )}
               {detectionLoading && (

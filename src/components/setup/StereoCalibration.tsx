@@ -35,7 +35,7 @@ import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePan
 import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
 import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
 import { type BoardBlock } from "@/lib/calibrationBoard";
-import { LEVEL_LABEL, viewKey } from "@/lib/calibrationClicks";
+import { LEVEL_LABEL, labelledViewCount, viewKey } from "@/lib/calibrationClicks";
 import { type ViewOverlay, overlayLegend } from "@/lib/boardOverlay";
 import {
   type StereoConfig, type StereoModel, STEREO_CONFIGS, useStereoCalibration,
@@ -428,6 +428,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                       onFrameChange={handleFrameChange}
                       externalFrame={target?.frame}
                       detections={savedDetections}
+                      labelledViews={labelledViewCount(s.views, shownCam)}
                       showSavedOverlay={core.showOverlay}
                       onSavedOverlayChange={core.setShowOverlay}
                       pointSelectMode={onTarget && clicks.role != null}
