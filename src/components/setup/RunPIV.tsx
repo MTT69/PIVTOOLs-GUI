@@ -63,7 +63,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
   // Select the appropriate job and settings based on mode
   const job = mode === 'ensemble' ? ensembleJob : instantaneousJob;
   const settings = mode === 'ensemble' ? ensembleSettings : instantaneousSettings;
-  const { isLoading, isPolling, isCancelling, statusImage, logs, jobState, jobError, startError, cancelError, failedUnits, launchedPaths, test } = job;
+  const { isLoading, isPolling, isCancelling, statusImage, logs, jobState, jobError, startError, cancelError, cancelWarning, failedUnits, launchedPaths, test } = job;
   // A running job is named by the folders it was launched on, which Setup may since have changed.
   const running = isPolling || isLoading;
   const pathsMoved = running && !launchedPathsMatch(launchedPaths, config.paths);
@@ -614,6 +614,14 @@ const RunPIV: React.FC<RunPIVProps> = ({
             <AlertTriangle className="h-4 w-4" />
             <AlertTitle>The run was not cancelled</AlertTitle>
             <AlertDescription className="text-sm whitespace-pre-wrap">{cancelError}</AlertDescription>
+          </Alert>
+        )}
+
+        {cancelWarning && (
+          <Alert variant="destructive">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>Parts of the cancelled run are still running</AlertTitle>
+            <AlertDescription className="text-sm whitespace-pre-wrap">{cancelWarning}</AlertDescription>
           </Alert>
         )}
 

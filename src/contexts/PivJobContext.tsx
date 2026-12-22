@@ -79,6 +79,8 @@ export interface PivJobState extends JobLaunch {
   startError: string | null;
   // Why the last cancel did not work.
   cancelError: string | null;
+  // Which processes of the cancelled run are still running, in the backend's words.
+  cancelWarning: string | null;
   // What the last poll could not read; the run itself may be fine.
   pollError: string | null;
   // Dataset units the run marked failed; the other units still finish.
@@ -130,6 +132,7 @@ const defaultJobState: PivJobState = {
   jobError: null,
   startError: null,
   cancelError: null,
+  cancelWarning: null,
   pollError: null,
   failedUnits: [],
   isPolling: false,
@@ -457,7 +460,8 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
     try {
       // Answers once every process of the run has ended, which can take some seconds. The next
       // poll then ends the job, with its counts where they stopped.
-      await postJson('/backend/cancel_run', { job_id: jobId });
+      const { warning } = await postJson<{ warning: string | null }>('/backend/cancel_run', { job_id: jobId });
+      setJob(prev => (prev.jobId === jobId ? { ...prev, cancelWarning: warning } : prev));
     } catch (error) {
       setJob(prev => (prev.jobId === jobId
         ? { ...prev, isCancelling: false, cancelError: errorMessage(error) }
