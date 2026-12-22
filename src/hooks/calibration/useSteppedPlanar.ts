@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
+import { backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { JOB_STARTING, type JobStatus, pollJob } from '@/lib/detectJob';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import {
@@ -13,8 +13,6 @@ import type { ModelData } from './shared';
 
 /** Debounce of the saved-sequence probe after an input change (as for the flat routes). */
 const RESTORE_DEBOUNCE_MS = 400;
-/** The stepped routes answer stale saved detections (another board, an older detector) with 409. */
-const STALE_DETECTIONS_STATUS = 409;
 /** Stepped poses are numbered from the first calibration image. */
 const FIRST_POSE = 1;
 
@@ -72,7 +70,8 @@ export function useSteppedPlanar({
   const [detecting, setDetecting] = useState(false);
   // The running Detect's last status (views detected of how many); null when none runs.
   const [detectJob, setDetectJob] = useState<JobStatus | null>(null);
-  const [generating, setGenerating] = useState(false);
+  // The running model build's last status (its step, the time elapsed); null when none runs.
+  const [generateJob, setGenerateJob] = useState<JobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Why the saved detections cannot be used and must be made again; null when they can. */
   const [redetect, setRedetect] = useState<string | null>(null);
@@ -97,7 +96,7 @@ export function useSteppedPlanar({
     setGenerateError(null);
     setDetecting(false);
     setDetectJob(null);
-    setGenerating(false);
+    setGenerateJob(null);
   }, []);
 
   // Unmounting supersedes every reply in flight: a running job's poll stops at its next tick.
@@ -107,7 +106,7 @@ export function useSteppedPlanar({
    * Poll a job until it completes or fails, reporting each status to `onStatus`; resolves null
    * when an input change or unmount superseded it.
    */
-  const poll = useCallback((url: string, where: string, onStatus: (status: JobStatus) => void = () => {}) => {
+  const poll = useCallback((url: string, where: string, onStatus: (status: JobStatus) => void) => {
     const mine = gen.current;
     return pollJob(url, where, { isCurrent: () => gen.current === mine, onStatus });
   }, []);
@@ -299,13 +298,15 @@ export function useSteppedPlanar({
   /**
    * Fit the camera from its saved sequence and clicks (a background job). `originMm` is the
    * typed origin: [X, Y] mm, null to clear a stored one (the origin at world (0, 0)), or
-   * undefined to send none (camera 1's datum clicks name the origin).
+   * undefined to send none (camera 1's datum clicks name the origin). Every refusal shows in its own
+   * sentence beside Calibrate, the detections made again elsewhere and a model of this folder
+   * already being built included.
    */
   const generate = useCallback(async (originMm: Pixel | null | undefined) => {
     if (camera == null) return;
     const token = beginGenerate();
     const mine = gen.current;
-    setGenerating(true);
+    setGenerateJob(JOB_STARTING);
     setGenerateError(null);
     try {
       const start = await post('/backend/calibration/stepped/generate_model', {
@@ -314,7 +315,7 @@ export function useSteppedPlanar({
         ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),
       });
-      const job = await poll(`/backend/calibration/stepped/generate_model/status/${start.job_id}`, 'stepped/generate_model/status');
+      const job = await poll(`/backend/calibration/stepped/generate_model/status/${start.job_id}`, 'stepped/generate_model/status', setGenerateJob);
       if (job == null || gen.current !== mine || !isGenerateCurrent(token)) return;
       if (job.status === 'failed') {
         setGenerateError(job.error);
@@ -324,19 +325,16 @@ export function useSteppedPlanar({
       setGeneratedModel(token, done, 'stepped/generate_model');
     } catch (e) {
       if (gen.current !== mine) return;
-      if (e instanceof ApiError && e.status === STALE_DETECTIONS_STATUS) {
-        setRedetect(errorMessage(e));
-        return;
-      }
       setGenerateError(calibrationFailure(sourcePathIdx, e));
     } finally {
-      if (gen.current === mine) setGenerating(false);
+      if (gen.current === mine) setGenerateJob(null);
     }
   }, [camera, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
       calibrationFailure, post]);
 
   return {
-    sequenceId, views, overlay, fitViewCounts, storedClicks, detecting, detectJob, generating, error, redetect, clicksIgnored,
+    sequenceId, views, overlay, fitViewCounts, storedClicks, detecting, detectJob, generateJob,
+    generating: generateJob !== null, error, redetect, clicksIgnored,
     generateError, datumMoved,
     detect, loadPose, snap, saveClicks, generate,
   };

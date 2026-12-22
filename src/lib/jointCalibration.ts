@@ -21,6 +21,7 @@ import {
   type LevelledDots, type ViewOverlay, levelledDots, oneLevelDots, unknownLevelDots, withFiducials,
 } from '@/lib/boardOverlay';
 import { type ClickRecord, type Pixel, type ViewStatus, readClicksIgnored, readPixelOrNull, readViewStatus } from '@/lib/calibrationClicks';
+import { type CameraPxPerMm, readPxPerMm } from '@/lib/pxPerMm';
 
 /** The fewest cameras a joint solve ties together. */
 export const JOINT_MIN_CAMERAS = 2;
@@ -100,21 +101,21 @@ export interface JointResolve {
   persistSkipped: string | null;
 }
 
-/** What a resolve_grid call answered. */
+/** What a resolve_grid call answered (it reads saved detections and detects nothing). */
 export type JointResolveAnswer =
   | { kind: 'resolved'; resolve: JointResolve }
-  /** A cached-only read found nothing detected: quiet, the Detect button is the remedy. */
+  /** Nothing is detected yet: quiet, the Detect button is the remedy. */
   | { kind: 'not_detected' }
   /**
-   * A cached-only read found detections saved under other settings: `staleReason` is the full
+   * The detections were saved under other settings: `staleReason` is the full
    * sentence saying what changed, shown as it is. Detect refreshes them.
    */
   | { kind: 'stale'; staleReason: string }
   | { kind: 'failed'; error: string };
 
-/** The reason a cached-only resolve answers when nothing is detected yet. */
+/** The reason a resolve answers when nothing is detected yet. */
 const NO_CACHED_DETECTIONS = 'no_cached_detections';
-/** The reason a cached-only resolve answers when the saved detections were made under other settings. */
+/** The reason a resolve answers when the saved detections were made under other settings. */
 const STALE_DETECTIONS = 'stale_detections';
 
 const RESOLVE = 'resolve_grid';
@@ -228,8 +229,8 @@ function readJointImage(v: unknown, i: number, stepped: boolean): JointImage {
 }
 
 /**
- * A resolve_grid reply. A cached-only read that found nothing detected answers `not_detected`;
- * one that found detections saved under other settings answers `stale` with the backend's
+ * A resolve_grid reply, or a completed joint/detect job's, which carries the same for the
+ * detections it made. A read that found nothing detected answers `not_detected`; one that found detections saved under other settings answers `stale` with the backend's
  * sentence (`stale_reason`; one without a sentence throws naming it); any other
  * `success: false` names its error. A success carries every image (each with whether
  * it waits for a tie and its candidate partners), the errors list and why the detections were
@@ -429,6 +430,8 @@ export interface JointCameraParams {
 
 /** What every saved joint model carries. */
 interface JointModelBase {
+  /** Each camera's image scale on the board plane. */
+  px_per_mm: CameraPxPerMm[];
   /** The board the model was solved on (the settings' board backend). */
   board: string;
   /** The cameras of the model, each with its own entry in `per_camera`. */
@@ -720,6 +723,7 @@ function readModel(data: Record<string, unknown>): JointModel {
   }
   const cameras = wholeNumbers(data.cameras, `${MODEL}: cameras`);
   const base = {
+    px_per_mm: readPxPerMm(data.px_per_mm, MODEL, cameras),
     board: text(data.board, `${MODEL}: board`),
     cameras,
     excluded_views: data.excluded_views.map((e, i) => imageRef(e, `${MODEL}: excluded_views[${i}]`)),

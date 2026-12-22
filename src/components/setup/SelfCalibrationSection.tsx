@@ -29,6 +29,8 @@ interface SelfCalibrationSectionProps {
   sourcePathIdx: number;
   /** The source settings' fit.self_cal_n_images, null until they load. */
   settingsNImages: number | null;
+  /** Read the saved model again: a completed run changed it. */
+  onBaked: () => unknown;
 }
 
 /**
@@ -39,9 +41,9 @@ interface SelfCalibrationSectionProps {
  * on the true sheet. To undo, regenerate the stereo model and re-run.
  */
 export const SelfCalibrationSection: React.FC<SelfCalibrationSectionProps> = ({
-  cam1, cam2, hasModel, sourcePathIdx, settingsNImages,
+  cam1, cam2, hasModel, sourcePathIdx, settingsNImages, onBaked,
 }) => {
-  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx, settingsNImages);
+  const sc = useSelfCalibration(cam1, cam2, sourcePathIdx, settingsNImages, onBaked);
   const [nImagesInput, setNImagesInput] = useState(String(sc.nImages ?? ""));
   // The entry as typed: a count it reads as is used at once; one it cannot read is refused on
   // the line and Run waits, never changed to another count.

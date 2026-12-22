@@ -1,8 +1,9 @@
 /**
- * The calibration's background jobs as the GUI reads them: the flat Detect's start reply, every
- * job's status poll (`_job_status_response`: the job's record, a completed job's result at top
- * level, 404 once the server no longer holds the job), the poll loop itself and the line shown
- * beside Detect while it runs ("Reading 14 images…", "Detecting 3 of 14", "Saving…").
+ * The calibration's detection and model-building jobs as the GUI reads them: the flat Detect's
+ * start reply, every job's status poll (the job's record, a completed job's result at top level,
+ * 404 once the server no longer holds the job), the poll loop itself, and what is shown while one
+ * runs: a Detect's line ("Reading 14 images…", "Detecting 3 of 14", "Saving…") and a model
+ * build's step ("Fitting the camera model").
  */
 import { ApiError, backendError, errorMessage, fetchJson } from '@/lib/api';
 
@@ -13,7 +14,7 @@ export const JOB_POLL_MS = 500;
 const JOB_NOT_FOUND_STATUS = 404;
 
 /** What a poll for a job the server no longer holds says. */
-export const JOB_LOST = 'the server no longer has this job (it may have restarted); press Detect again';
+export const JOB_LOST = 'the server no longer has this job (it may have restarted); start it again';
 
 const JOB_STATES = ['starting', 'running', 'completed', 'failed'] as const;
 export type JobState = (typeof JOB_STATES)[number];
@@ -27,20 +28,35 @@ export interface JobStatus {
   total: number | null;
   /** What the job is doing (`stage`: loading, cam1_detecting, cam1_frame3, saving, …); null when it has not said. */
   stage: string | null;
+  /** Estimated seconds left; null while the job has no rate to tell it from. */
+  remainingS: number | null;
+  /** Seconds since the job started; null until its first poll. */
+  elapsedS: number | null;
   /** A failed job's "Type: message"; null otherwise. */
   error: string | null;
   /** The whole reply: a completed job's result is in it. */
   body: Record<string, unknown>;
 }
 
-/** What a Detect shows from the press until its job's first poll answers. */
-export const JOB_STARTING: JobStatus = { status: 'starting', processed: null, total: null, stage: null, error: null, body: {} };
+/** What a job shows from the press until its first poll answers. */
+export const JOB_STARTING: JobStatus = {
+  status: 'starting', processed: null, total: null, stage: null, remainingS: null, elapsedS: null, error: null, body: {},
+};
 
 /** A count field of a job reply: a whole number from 0, or null while the job has not set it. */
 function readCount(value: unknown, field: string, where: string): number | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new Error(`${where}: ${field} is ${JSON.stringify(value)}, not a count`);
+  }
+  return value;
+}
+
+/** A time field of a job reply: seconds from 0, or null while the job has none. */
+function readSeconds(value: unknown, field: string, where: string): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !(value >= 0)) {
+    throw new Error(`${where}: ${field} is ${JSON.stringify(value)}, not a number of seconds`);
   }
   return value;
 }
@@ -63,6 +79,8 @@ export function readJobStatus(reply: unknown, where: string): JobStatus {
     processed: readCount(body.processed, 'processed', where),
     total: readCount(body.total, 'total', where),
     stage,
+    remainingS: readSeconds(body.estimated_remaining, 'estimated_remaining', where),
+    elapsedS: readSeconds(body.elapsed_time, 'elapsed_time', where),
     error: state === 'failed' ? backendError(body.error, `${where} answered a failed job`) : null,
     body,
   };
@@ -82,14 +100,15 @@ const STARTING_TEXT = 'Starting detection…';
  * view just landed, or a stage it does not know). The flat job reads each camera's images
  * (`cam<n>_loading`), hands them to the detection (`cam<n>_detecting`), counts each view as it
  * lands (`cam<n>_frame<f>`) and saves (`saving`); the stepped job reads every image (`loading`),
- * then counts each pose. The first views take seconds to land while worker processes start.
+ * then counts each pose; the multi-camera job goes through `loading` and `detecting` for each
+ * camera and counts under them. The first views take seconds to land while worker processes start.
  */
-function stageWords(stage: string | null, total: number | null): string | null {
+function stageWords({ stage, processed, total }: JobStatus): string | null {
   if (stage === 'starting') return STARTING_TEXT;
-  if (stage === 'loading') return total === null ? 'Reading images…' : `Reading ${total} images…`;
-  if (stage === 'detecting') return STARTING_TEXT;
+  if (stage === 'loading') return total === null || processed ? 'Reading images…' : `Reading ${total} images…`;
+  if (stage === null || stage === 'detecting') return processed ? null : STARTING_TEXT;
   if (stage === 'saving') return 'Saving…';
-  const camera = stage === null ? null : CAMERA_STAGE.exec(stage);
+  const camera = CAMERA_STAGE.exec(stage);
   if (camera === null) return null;
   if (camera[2] === 'loading') return `Reading camera ${camera[1]}'s images…`;
   if (camera[2] === 'detecting') return `Starting detection on camera ${camera[1]}…`;
@@ -107,12 +126,39 @@ export function detectProgressText(job: JobStatus | null): string | null {
   const count = counted ? `${job.processed} of ${job.total}` : null;
   if (job.status === 'failed') return count ? `Detection failed after ${count}` : 'Detection failed';
   if (job.status === 'completed') return count ? `Detected ${count}` : 'Detected';
-  const words = stageWords(job.stage, job.total);
+  const words = stageWords(job);
   if (words !== null) {
     const done = job.stage !== 'saving' && count !== null && job.processed !== 0 ? ` (${count} done)` : '';
     return `${words}${done}`;
   }
   return count ? `Detecting ${count}` : STARTING_TEXT;
+}
+
+/** A running job's views done of how many, for its bar; null while it has not counted any to do. */
+export function viewCount({ processed, total }: JobStatus): { done: number; total: number; percent: number } | null {
+  if (processed === null || total === null || total === 0) return null;
+  return { done: processed, total, percent: (100 * processed) / total };
+}
+
+/** Whether a model build is detecting the board: its one step that counts, with a time left. */
+export const isDetecting = (job: JobStatus): boolean => job.stage === 'detecting';
+
+/** The steps of a model build other than detecting. */
+const MODEL_STEPS: Record<string, string> = {
+  loading: 'Reading the images',
+  fitting: 'Fitting the camera model',
+  figures: 'Drawing the figures',
+  saving: 'Saving the model',
+};
+
+/**
+ * The step a model build is at, in words. Steps can come round again and their order varies by
+ * model, so a step is named and never numbered. One this does not know is named as the job names it.
+ */
+export function modelStepText(job: JobStatus): string {
+  if (job.stage === null) return 'Starting…';
+  if (isDetecting(job)) return detectProgressText(job) ?? STARTING_TEXT;
+  return MODEL_STEPS[job.stage] ?? `Working (${job.stage})`;
 }
 
 /** The flat Detect's start reply: a job to poll, or the reason it was refused before one started. */

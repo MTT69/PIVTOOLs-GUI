@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { backendError } from '@/lib/api';
-import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
+import { useCallback, useMemo, useState } from 'react';
 import { type BoardBackend, boardBackend } from '@/lib/calibrationBoard';
+import { type CameraPxPerMm, readPxPerMm } from '@/lib/pxPerMm';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
-import { type GenerateState } from './usePlanarCalibration';
 import { useBoardClicks } from './useBoardClicks';
+import { useFlatGenerate } from './useFlatGenerate';
 import { useSteppedStereo } from './useSteppedStereo';
 import { type ModelData, type SidecarSettings, numOrNull } from './shared';
 
@@ -51,6 +50,8 @@ export interface StereoModel {
   stereoConfig: string | null;
   /** Dots the stepped fit's reprojection gate removed per camera, and its limit in px. */
   gated: { camera: number; n: number; limitPx: number | null }[];
+  /** Each camera's image scale on the board plane. */
+  pxPerMm: CameraPxPerMm[];
 }
 
 /** A number of a reply, or null when it is absent or not finite. */
@@ -89,6 +90,7 @@ function toStereoModel(d: ModelData): StereoModel {
     nPairs: finiteOrNull(d.num_pairs_used),
     stereoConfig: typeof d.stereo_config === 'string' ? d.stereo_config : null,
     gated,
+    pxPerMm: readPxPerMm(d.px_per_mm, 'the stereo model reply', [cam1, cam2]),
   };
 }
 
@@ -105,7 +107,6 @@ function toStereoModel(d: ModelData): StereoModel {
  * name; the refusal is shown as the generate's answer.
  */
 export function useStereoCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
-  const calibrationFailure = useCalibrationFailure();
   // methods.stereo.stereo_config and methods.charuco.min_corners; null until the settings load.
   const [stereoConfig, setStereoConfig] = useState<StereoConfig | null>(null);
   const [minCorners, setMinCorners] = useState<number | null>(null);
@@ -159,8 +160,8 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const { generateBlocked, generateOrigin, selectionKey } = boardClicks;
 
   // ---------- Generate ----------
-  const [generateState, setGenerateState] = useState<GenerateState | null>(null);
-  useEffect(() => { setGenerateState(null); }, [selectionKey]);
+  const flat = useFlatGenerate({ selectionKey, sourcePathIdx, beginGenerate, isGenerateCurrent, post: postSettled });
+  const { run: flatGenerate } = flat;
 
   const generate = useCallback(async () => {
     if (pair == null || generateBlocked !== null) return;
@@ -168,39 +169,27 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       await steppedGenerate(generateOrigin);
       return;
     }
-    const token = beginGenerate();
-    setGenerateState({ status: 'running' });
-    try {
-      const data = await postSettled('/backend/calibration/generate_model', {
-        method, camera_pair: pair, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
-        frame_total: nViews, image_format: imageFormat, image_type: imageType,
-        // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
-        ...(dtValue != null ? { dt: dtValue } : {}),
-        ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
-      });
-      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
-      if (!data.success) {
-        setGenerateState({ status: 'failed', error: backendError(data.error, 'generate_model answered success false') });
-        return;
-      }
+    await flatGenerate({
+      method, camera_pair: pair, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+      frame_total: nViews, image_format: imageFormat, image_type: imageType,
+      // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
+      ...(dtValue != null ? { dt: dtValue } : {}),
+      ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
+    }, (token, answer) => {
       // The generate reply is in the pair's order and carries no camera fields or model type
       // (the flat stereo solve fits pinhole only). Its stereo_angle_deg is the R_stereo
       // rotation angle, not the optical-axis angle the saved record gives, so the card waits
       // for the record's angle (reloaded at once) instead of showing the other one.
       setGeneratedModel(token, {
-        ...data, cam1: pair[0], cam2: pair[1], model_type: STEREO_MODEL_TYPE, stereo_angle_deg: null,
+        ...answer, cam1: pair[0], cam2: pair[1], model_type: STEREO_MODEL_TYPE, stereo_angle_deg: null,
       }, 'generate_model');
-      noteGenerateReply(data);
-      setGenerateState({ status: 'completed' });
+      noteGenerateReply(answer);
       // The generate stores the detections it used: their statuses refresh the lists.
       void restoreDetections();
-    } catch (e) {
-      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
-      setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
-    }
-  }, [pair, generateBlocked, generateOrigin, isStepped, steppedGenerate, beginGenerate, method,
-      sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue, isGenerateCurrent, setGeneratedModel,
-      noteGenerateReply, restoreDetections, calibrationFailure, postSettled]);
+    });
+  }, [pair, generateBlocked, generateOrigin, isStepped, steppedGenerate, flatGenerate, method,
+      sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue, setGeneratedModel,
+      noteGenerateReply, restoreDetections]);
 
   /** Detect every view of both cameras again, with the routes the board uses. */
   const detect = useCallback(async () => {
@@ -231,9 +220,11 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     steppedOverlay: stepped.overlay,
     loadPose: stepped.loadPose,
     generate,
-    generating: isStepped ? stepped.generating : generateState?.status === 'running',
-    generateError: isStepped ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
-    generated: !isStepped && generateState?.status === 'completed',
+    // The running model build's job, whichever route builds it.
+    generateJob: isStepped ? stepped.generateJob : flat.job,
+    generating: isStepped ? stepped.generating : flat.generating,
+    generateError: isStepped ? stepped.generateError : flat.error,
+    generated: !isStepped && flat.completed,
     datumAnchor: stepped.datumAnchor,
     stereoModel, modelReadError,
   };

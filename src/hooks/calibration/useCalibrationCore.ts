@@ -23,6 +23,7 @@ import { useRequestSeq } from './useRequestSeq';
 import { createSupersedingSeq } from '@/lib/supersedingSeq';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
+import { parseJobStart } from '@/lib/applyJob';
 import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
@@ -180,8 +181,8 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  *
  * A mono tab on a rig of two or more cameras holds every rig camera, whatever the board
  * (`multiCamera`, the joint solve): validation, the overlay, the status list and the stored
- * clicks cover them all. Its detection and restore resolve the whole rig (`joint/resolve_grid`,
- * kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
+ * clicks cover them all. Its detection (`joint/detect`) and restore (`joint/resolve_grid`) resolve
+ * the whole rig (kept as `jointResolve`), its saved model is the joint one (`joint/model`, kept as
  * `jointModel`), and its only stored click record is the frame camera's datum clicks. The frame
  * camera is the rig's lowest-numbered camera (`cameras[0]`), not always camera 1; the settings'
  * `rig.camera` is kept as it is.
@@ -309,7 +310,7 @@ export function useCalibrationCore({
   const [clicksIgnored, setClicksIgnored] = useState<string | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
-  // The running single-camera or pair Detect's last status (views detected of how many); null when none runs.
+  // The running Detect's last status (views detected of how many); null when none runs.
   const [detectJob, setDetectJob] = useState<JobStatus | null>(null);
   // The view count the backend last resolved (detect_views / restore_detections / generate)
   // for the current inputs; null until one reports or after an input change.
@@ -1125,11 +1126,10 @@ export function useCalibrationCore({
         setDetectionsStale(null);
         return;
       }
-      // A cached-only resolve reads the stored joint detections and detects nothing.
+      // The resolve reads the stored joint detections and detects nothing.
       try {
-        const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
-          ...jointResolveBody(), cached_only: true,
-        }), steppedBoard);
+        const answer = readJointResolve(
+          await postSettled('/backend/calibration/joint/resolve_grid', jointResolveBody()), steppedBoard);
         if (!detectionsSeq.isCurrent(token)) return;
         if (answer.kind === 'resolved') {
           setDetectionsStale(null);
@@ -1197,8 +1197,8 @@ export function useCalibrationCore({
   }, [configLoaded, withDetections, restoreDetections, clearDetections, detectionsSeq, viewerRefreshKey, sourceEpoch]);
 
   /**
-   * Detect every view of every camera, replacing the overlay: a multi-camera rig in one request
-   * (`joint/resolve_grid`), one camera or a pair as a background job whose count shows as it runs.
+   * Detect every view of every camera, replacing the overlay, as a background job whose count shows
+   * as it runs: a multi-camera rig's (`joint/detect`), or one camera's or a pair's (`detect_views`).
    * A Detect superseded while it runs (a camera or source change, a restore) is dropped: its busy
    * state clears at once (`detectionsSeq`), and the server's job runs to its end and saves its
    * detections as it always does, so a later restore of those same inputs shows them.
@@ -1209,20 +1209,30 @@ export function useCalibrationCore({
     clearDetections();
     setRedetect(null);
     setClicksIgnored(null);
+    setDetectJob(JOB_STARTING);
+    const poll = (url: string, where: string) => pollJob(url, where, {
+      isCurrent: () => detectionsSeq.isCurrent(token), onStatus: setDetectJob,
+    });
     if (multiCamera) {
       // Detect every image of every camera again and resolve the rig; a stored joint inputs file
       // made by an older PIVTOOLs or damaged is replaced, and `clicks_ignored` says why.
       try {
-        const answer = readJointResolve(await postSettled('/backend/calibration/joint/resolve_grid', {
-          ...jointResolveBody(), refresh: true,
-        }), steppedBoard);
+        const start = parseJobStart(await postSettled('/backend/calibration/joint/detect', jointResolveBody()), 'joint/detect');
         if (!detectionsSeq.isCurrent(token)) return;
-        if (answer.kind === 'not_detected' || answer.kind === 'stale') {
-          throw new Error(`resolve_grid answered a Detect with ${answer.kind}, which only a cached read may answer`);
-        }
-        if (answer.kind === 'failed') {
-          setDetectError(`Detection failed: ${answer.error}`);
+        if (start.kind === 'refused') {
+          setDetectError(`Detection failed: ${start.error}`);
           return;
+        }
+        const job = await poll(`/backend/calibration/joint/detect/status/${start.jobId}`, 'joint/detect/status');
+        if (job == null) return;
+        if (job.status === 'failed') {
+          setDetectError(`Detection failed: ${job.error}`);
+          return;
+        }
+        // The completed job carries what a resolve of the new detections answers.
+        const answer = readJointResolve(job.body, steppedBoard);
+        if (answer.kind !== 'resolved') {
+          throw new Error(`joint/detect/status: a completed job's detections read as ${answer.kind}`);
         }
         takeJointResolve(answer.resolve);
         setClicksIgnored(answer.resolve.clicksIgnored);
@@ -1232,12 +1242,14 @@ export function useCalibrationCore({
         if (!detectionsSeq.isCurrent(token)) return;
         setDetectError(`Detection failed: ${calibrationFailure(sourcePathIdx, e)}`);
       } finally {
-        if (detectionsSeq.isCurrent(token)) setDetecting(false);
+        if (detectionsSeq.isCurrent(token)) {
+          setDetecting(false);
+          setDetectJob(null);
+        }
       }
       return;
     }
     const body = detectionBody();
-    setDetectJob(JOB_STARTING);
     try {
       const start = readDetectViewsStart(await postSettled('/backend/calibration/detect_views', body));
       if (!detectionsSeq.isCurrent(token)) return;
@@ -1245,9 +1257,7 @@ export function useCalibrationCore({
         setDetectError(`Detection failed: ${start.error}`);
         return;
       }
-      const job = await pollJob(`/backend/calibration/detect_views/status/${start.jobId}`, 'detect_views/status', {
-        isCurrent: () => detectionsSeq.isCurrent(token), onStatus: setDetectJob,
-      });
+      const job = await poll(`/backend/calibration/detect_views/status/${start.jobId}`, 'detect_views/status');
       if (job == null) return;
       if (job.status === 'failed') {
         setDetectError(`Detection failed: ${job.error}`);

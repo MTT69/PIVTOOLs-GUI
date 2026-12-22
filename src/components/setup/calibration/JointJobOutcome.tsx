@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { readFiguresUnwritten } from "@/lib/figuresUnwritten";
 import { readJointCameraRms } from "@/lib/jointCalibration";
 import type { JointJobStatus } from "@/hooks/calibration/useJointSolve";
@@ -35,36 +35,12 @@ const FiguresSkippedLine: React.FC<{ skipped?: Record<string, string> }> = ({ sk
 };
 
 /**
- * A joint solve's progress while it runs, and its outcome: the reprojection RMS (overall and per
- * camera), the views left out, and the figures not written; or why it failed.
+ * A finished joint solve's outcome: the reprojection RMS (overall and per camera), the views left
+ * out, and the figures not written; or why it failed. Nothing while it runs (`ModelBuildProgress`
+ * shows that).
  */
-export const JointJobProgress: React.FC<{ jobStatus: JointJobStatus | null }> = ({ jobStatus }) => {
-  if (!jobStatus) return null;
-
-  if (jobStatus.status === "running" || jobStatus.status === "starting") {
-    const pct = jobStatus.progress ?? 0;
-    return (
-      <div className="p-3 border rounded bg-blue-50">
-        <div className="flex items-center gap-2 text-sm mb-2">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-          <strong>Joint solve:</strong>
-          <span className="capitalize">{jobStatus.status}</span>
-        </div>
-        <div className="w-full bg-gray-200 h-2 rounded overflow-hidden">
-          <div className="h-2 bg-blue-600 transition-all" style={{ width: `${pct}%` }} />
-        </div>
-        <div className="text-xs text-muted-foreground mt-1">
-          {pct.toFixed(0)}%
-          {jobStatus.processed !== undefined && jobStatus.total !== undefined && (
-            <span>
-              {" "}
-              | detecting {jobStatus.processed}/{jobStatus.total}
-            </span>
-          )}
-        </div>
-      </div>
-    );
-  }
+export const JointJobOutcome: React.FC<{ jobStatus: JointJobStatus | null }> = ({ jobStatus }) => {
+  if (!jobStatus || jobStatus.status === "running" || jobStatus.status === "starting") return null;
 
   if (jobStatus.status === "failed") {
     return (

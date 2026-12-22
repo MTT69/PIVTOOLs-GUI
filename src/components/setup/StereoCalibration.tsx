@@ -28,6 +28,8 @@ import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
+import { ModelBuildProgress } from "@/components/setup/calibration/ModelBuildProgress";
+import { PxPerMmTiles } from "@/components/setup/calibration/PxPerMm";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { PairSaveRow, SameDotsPair, type SameDotsSide } from "@/components/setup/calibration/SameDotsPair";
@@ -332,9 +334,9 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                     disabled={s.detecting || board == null || !core.validation?.valid}>
                     Detect both cameras
                   </Button>
-                  <DetectProgress job={s.detectJob} />
                   {board == null && <span className="text-xs text-muted-foreground">Choose a board first.</span>}
                 </div>
+                <DetectProgress job={s.detectJob} />
                 {s.detectError && (
                   <p role="alert" className="text-sm text-amber-700 flex items-center gap-1">
                     <AlertTriangle className="h-4 w-4 shrink-0" />{s.detectError}
@@ -515,6 +517,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                   {s.generateBlocked && <span className="text-xs text-muted-foreground">{s.generateBlocked}</span>}
                 </div>
                 <ChangedSinceGenerate fields={core.changedSinceGenerate} />
+                <ModelBuildProgress job={s.generateJob} />
                 {s.generateError && (
                   <div role="alert" className="p-3 border border-red-300 rounded bg-red-50 text-red-800 text-sm space-y-1">
                     <p className="font-semibold flex items-center gap-1"><AlertTriangle className="h-4 w-4" />The stereo calibration was refused</p>
@@ -573,14 +576,14 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
 
       {cam1 != null && cam2 != null && (
         <SelfCalibrationSection cam1={cam1} cam2={cam2} hasModel={hasModel} sourcePathIdx={sourcePathIdx}
-          settingsNImages={core.selfCalNImages} />
+          settingsNImages={core.selfCalNImages} onBaked={core.loadModel} />
       )}
     </div>
     </CameraIdentityProvider>
   );
 };
 
-/** The saved stereo model: per-camera RMS and intrinsics, the rig's angle and baseline, its figures. */
+/** The saved stereo model: per-camera image scale, RMS and intrinsics, the rig's angle and baseline, its figures. */
 function StereoModelCard({ model, query }: {
   model: StereoModel;
   query: { source_path_idx: number } & Record<string, string | number>;
@@ -597,6 +600,7 @@ function StereoModelCard({ model, query }: {
             The saved model is a {model.modelType} model, which the Stereo tab does not make. Generate to replace it with a pinhole model.
           </p>
         )}
+        <PxPerMmTiles scales={model.pxPerMm} />
         <div className="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
           <Metric label={`RMS camera ${model.cam1}`} value={`${model.rmsCam1.toFixed(4)} px`} />
           <Metric label={`RMS camera ${model.cam2}`} value={`${model.rmsCam2.toFixed(4)} px`} />

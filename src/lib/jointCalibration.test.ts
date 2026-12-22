@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FIDUCIAL_COLOR, LEVEL_COLOR, UNKNOWN_LEVEL_COLOR, viewBanner, fiducialRings, levelledLines, levelledPoints } from "@/lib/boardOverlay";
-import { jointOverlay, readJointResolve } from "@/lib/jointCalibration";
+import { jointOverlay, readJointModel, readJointResolve } from "@/lib/jointCalibration";
 
 /** One image of a resolve_grid reply, as the backend sends it. */
 const image = (over: Record<string, unknown>) => ({
@@ -97,5 +97,28 @@ describe("readJointResolve", () => {
     expect(() => resolveOf([image({
       global_index: [[0, 0], [1, 0], [0, 0], [1, 0]], levels: [0, 0, 1, 1], lattices: ["A", "A", "B", "B"],
     })])).toThrow(/camera 1, image 1.*levels.*flat board/);
+  });
+});
+
+describe("readJointModel", () => {
+  const camera = {
+    coeffs_x: Array(10).fill(0), coeffs_y: Array(10).fill(0), x0: 0, sx: 1, y0: 0, sy: 1,
+    rms_x_mm: 0.01, rms_y_mm: 0.01, image_width: 100, image_height: 80,
+  };
+  const reply = (px_per_mm: unknown) => ({
+    exists: true, datum_clicks: null, origin_mm: null, pairings: [], placements: [], skipped: [], inputs_error: null,
+    board: "a flat board", cameras: [1, 2], excluded_views: [], images: [], geometry: {}, model_type: "polynomial",
+    per_camera: { "1": camera, "2": camera }, missing_cameras: [], px_per_mm,
+  });
+  const scale = { center: 51.9, min: 51.2, max: 52.4 };
+
+  it("reads each camera's image scale, or the reason it has none", () => {
+    expect(readJointModel(reply({ "1": scale, "2": { error: "the map folds" } })).model?.px_per_mm)
+      .toEqual([{ camera: 1, scale }, { camera: 2, error: "the map folds" }]);
+  });
+
+  it("refuses a model whose reply leaves a camera's scale out", () => {
+    expect(() => readJointModel(reply({ "1": scale }))).toThrow(/joint\/model.*px_per_mm has no entry for camera 2/);
+    expect(() => readJointModel(reply(undefined))).toThrow(/px_per_mm/);
   });
 });

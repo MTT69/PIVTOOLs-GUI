@@ -20,12 +20,15 @@ const SELF_CAL_METHOD = 'stereo';
  * a baked correction, regenerate the stereo model and re-run.
  *
  * `settingsNImages` is the source settings' `fit.self_cal_n_images` (null until they load).
+ * `onBaked` runs when a run completes: the saved model has changed, and only reading it again
+ * shows its new image scales.
  */
 export function useSelfCalibration(
   cam1: number,
   cam2: number,
   sourcePathIdx: number,
   settingsNImages: number | null,
+  onBaked: () => unknown,
 ) {
   // Run parameters. The image count is the user's entry, else the saved run's, else the
   // settings' fit.self_cal_n_images; reading a saved run clears the entry, so it shows.
@@ -53,6 +56,10 @@ export function useSelfCalibration(
   const [error, setError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // The poll timer outlives a change of pair or source, so it calls the latest `onBaked`: the one
+  // it started with would load the earlier pair's model over the one now shown.
+  const onBakedRef = useRef(onBaked);
+  useEffect(() => { onBakedRef.current = onBaked; }, [onBaked]);
   const calibrationFailure = useCalibrationFailure();
 
   const locator = useCallback(
@@ -127,6 +134,7 @@ export function useSelfCalibration(
         setJobProgress(data.progress ?? 0);
         if (data.status === 'completed') {
           setIsRunning(false);
+          onBakedRef.current();
           const completed = readSelfCalResult(data);
           setResult(completed);
           setFigures(completed.figures);

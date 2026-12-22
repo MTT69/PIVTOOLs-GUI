@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import {
-  JOB_LOST, JOB_POLL_MS, JOB_STARTING, type JobStatus, detectProgressText, pollJob, readDetectViewsStart, readJobStatus,
+  JOB_LOST, JOB_POLL_MS, JOB_STARTING, type JobStatus, detectProgressText, modelStepText, pollJob, readDetectViewsStart,
+  readJobStatus, viewCount,
 } from "@/lib/detectJob";
 
 const ROUTE = "detect_views/status";
@@ -36,6 +37,15 @@ describe("readJobStatus", () => {
     expect(readJobStatus({ status: "starting" }, ROUTE).stage).toBeNull();
   });
 
+  it("reads the time left and the time elapsed, null while the job has none", () => {
+    expect(readJobStatus(body({ status: "running", estimated_remaining: 118.4, elapsed_time: 12.5 }), ROUTE))
+      .toMatchObject({ remainingS: 118.4, elapsedS: 12.5 });
+    expect(readJobStatus(body({ status: "running", estimated_remaining: null }), ROUTE))
+      .toMatchObject({ remainingS: null, elapsedS: null });
+    expect(() => readJobStatus(body({ status: "running", estimated_remaining: "soon" }), ROUTE)).toThrow(/estimated_remaining/);
+    expect(() => readJobStatus(body({ status: "running", elapsed_time: -1 }), ROUTE)).toThrow(/elapsed_time/);
+  });
+
   it("refuses a stage that is not text", () => {
     expect(() => readJobStatus(body({ status: "running", stage: 3 }), ROUTE)).toThrow(/stage/);
   });
@@ -50,7 +60,7 @@ describe("readJobStatus", () => {
 });
 
 const status = (s: Partial<JobStatus>): JobStatus => ({
-  status: "running", processed: null, total: null, stage: null, error: null, body: {}, ...s,
+  status: "running", processed: null, total: null, stage: null, remainingS: null, elapsedS: null, error: null, body: {}, ...s,
 });
 
 describe("detectProgressText", () => {
@@ -82,6 +92,15 @@ describe("detectProgressText", () => {
       .toBe("Starting detection on camera 2… (7 of 14 done)");
   });
 
+  it("counts under a stage that stays the same while views land (a multi-camera Detect)", () => {
+    expect(detectProgressText(status({ processed: 3, total: 14, stage: "detecting" }))).toBe("Detecting 3 of 14");
+    expect(detectProgressText(status({ processed: 7, total: 14, stage: "loading" }))).toBe("Reading images… (7 of 14 done)");
+  });
+
+  it("says the detection is starting while the job has named no stage and counted nothing", () => {
+    expect(detectProgressText(status({ processed: 0, total: 14, stage: null }))).toBe("Starting detection…");
+  });
+
   it("counts the views detected so far as they land", () => {
     expect(detectProgressText(status({ processed: 3, total: 14, stage: "cam1_frame3" }))).toBe("Detecting 3 of 14");
     expect(detectProgressText(status({ processed: 9, total: 16, stage: "cam2_frame1" }))).toBe("Detecting 9 of 16");
@@ -105,6 +124,31 @@ describe("detectProgressText", () => {
   it("says how far a failed detection got", () => {
     expect(detectProgressText(status({ status: "failed", processed: 2, total: 14, error: "x" }))).toBe("Detection failed after 2 of 14");
     expect(detectProgressText(status({ status: "failed", error: "x" }))).toBe("Detection failed");
+  });
+});
+
+describe("modelStepText", () => {
+  it("says each step of a model build in plain words", () => {
+    expect(modelStepText(JOB_STARTING)).toBe("Starting…");
+    expect(modelStepText(status({ stage: null }))).toBe("Starting…");
+    expect(modelStepText(status({ stage: "loading" }))).toBe("Reading the images");
+    expect(modelStepText(status({ stage: "detecting", processed: 0, total: 14 }))).toBe("Starting detection…");
+    expect(modelStepText(status({ stage: "detecting", processed: 3, total: 14 }))).toBe("Detecting 3 of 14");
+    expect(modelStepText(status({ stage: "fitting" }))).toBe("Fitting the camera model");
+    expect(modelStepText(status({ stage: "figures" }))).toBe("Drawing the figures");
+    expect(modelStepText(status({ stage: "saving" }))).toBe("Saving the model");
+  });
+
+  it("names a step it does not know as the job does, never nothing", () => {
+    expect(modelStepText(status({ stage: "warping" }))).toBe("Working (warping)");
+  });
+});
+
+describe("viewCount", () => {
+  it("is the views done of how many, null while the job has not counted", () => {
+    expect(viewCount(status({ processed: 12, total: 60 }))).toEqual({ done: 12, total: 60, percent: 20 });
+    expect(viewCount(status({ processed: null, total: 60 }))).toBeNull();
+    expect(viewCount(status({ processed: 0, total: 0 }))).toBeNull();
   });
 });
 
