@@ -44,6 +44,7 @@ import { fetchCalibrationSources } from "@/lib/configBody";
 import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from "@/contexts/SettingsRefusalContext";
 import { type ScaleFactorGenerated, useCalibrationApi } from "@/hooks/useCalibrationApi";
+import { PxPerMmTile } from "@/components/setup/calibration/PxPerMm";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { useCalibrationDefaults } from "@/hooks/calibration/useCalibrationDefaults";
 import { type AxisPair, type ImageDirection, IMAGE_DIRECTIONS } from "@/lib/calibrationBoard";
@@ -56,7 +57,7 @@ import {
   getGlobalCoordViewerTarget,
   handleGlobalCoordPointSelect,
 } from "@/components/setup/GlobalCoordinateSetup";
-import { CameraSelectItem } from "@/components/shared/CameraName";
+import { CameraName, CameraSelectItem } from "@/components/shared/CameraName";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 
 interface ScaleFactorCalibrationProps {
@@ -1313,13 +1314,14 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
             <CardDescription className="font-mono text-xs break-all">{result.model_path}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="flex">
+              <PxPerMmTile label={<CameraName camera={result.camera ?? camera} />} value={`${result.px_per_mm?.toFixed(4)} px/mm`} note={null} />
+            </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
               <div><span className="text-muted-foreground">Origin (px):</span>
                 <span className="ml-2 font-medium">({result.origin_px?.[0]?.toFixed(1)}, {result.origin_px?.[1]?.toFixed(1)})</span></div>
               <div><span className="text-muted-foreground">Origin (mm):</span>
                 <span className="ml-2 font-medium">({result.origin_mm?.[0] ?? 0}, {result.origin_mm?.[1] ?? 0})</span></div>
-              <div><span className="text-muted-foreground">Scale:</span>
-                <span className="ml-2 font-medium">{result.px_per_mm?.toFixed(4)} px/mm</span></div>
               <div><span className="text-muted-foreground">Δt:</span>
                 {result.dt == null
                   ? <span className="ml-2 font-medium text-amber-600">dt missing — regenerate</span>

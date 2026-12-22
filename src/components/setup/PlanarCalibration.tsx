@@ -26,11 +26,13 @@ import { CharucoLinkPanel } from "@/components/setup/calibration/CharucoLinkPane
 import { JointGridViewer } from "@/components/setup/calibration/JointGridViewer";
 import { MovedBoardBadge } from "@/components/setup/calibration/JointImageTable";
 import { JointPlacePanel, JointTiePanel, JointTiesList } from "@/components/setup/calibration/JointTiePanels";
-import { JointJobProgress } from "@/components/setup/calibration/JointJobProgress";
+import { JointJobOutcome } from "@/components/setup/calibration/JointJobOutcome";
 import { JointModelResults } from "@/components/setup/calibration/JointModelResults";
 import { JointOriginInput } from "@/components/setup/calibration/JointOriginInput";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
 import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
+import { ModelBuildProgress } from "@/components/setup/calibration/ModelBuildProgress";
+import { PxPerMmTiles } from "@/components/setup/calibration/PxPerMm";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
@@ -43,6 +45,7 @@ import {
   type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt,
 } from "@/lib/jointCalibration";
 import { overlayLegend } from "@/lib/boardOverlay";
+import { type CameraPxPerMm, readPxPerMm } from "@/lib/pxPerMm";
 import {
   FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
@@ -346,8 +349,8 @@ function DetectSection({ planar, camera, datumFrame }: { planar: PlanarState; ca
         <Button variant="outline" size="sm" disabled={planar.detecting || !core.validation?.valid} onClick={() => void planar.detect()}>
           {detectLabel}
         </Button>
-        <DetectProgress job={planar.detectJob} />
       </div>
+      <DetectProgress job={planar.detectJob} />
       <p className="text-xs text-muted-foreground">
         The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face).
       </p>
@@ -516,9 +519,10 @@ function RigDetectSection({ planar, datumFrame }: { planar: PlanarState; datumFr
           <NumberInput id="planar-datum-frame" field={datumField} />
         </div>
         <Button variant="outline" size="sm" disabled={planar.detecting || !core.validation?.valid} onClick={() => void planar.detect()}>
-          {planar.detecting && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}{detectLabel} on every camera
+          {detectLabel} on every camera
         </Button>
       </div>
+      <DetectProgress job={planar.detectJob} />
       <p className="text-xs text-muted-foreground">
         The datum view is the board pose that holds the world frame (Z = 0 on the board&apos;s front face), on
         camera {frameCamera}. Only camera {frameCamera} must see the board there.
@@ -688,8 +692,8 @@ function ModelSection({ planar }: { planar: PlanarState }) {
 
 /**
  * Calibrate: Δt, the typed origin when the frame camera's datum has no clicks (a multi-camera rig's is in
- * the Frame section, stored with the joint inputs), and Calibrate. A multi-camera rig's solve runs
- * as a job whose progress and outcome show below the button.
+ * the Frame section, stored with the joint inputs), and Calibrate. The model is built in a job
+ * whose step and outcome show below the button.
  */
 function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: number }) {
   const { core } = planar;
@@ -733,7 +737,8 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
       <ChangedSinceGenerate fields={core.changedSinceGenerate} />
-      {multi && <JointJobProgress jobStatus={planar.jointJob} />}
+      <ModelBuildProgress job={planar.generateJob} />
+      {multi && <JointJobOutcome jobStatus={planar.jointJob} />}
       {planar.generateError && (
         <div role="alert" className="text-sm text-red-700 bg-red-50 border rounded p-2 flex items-center gap-1">
           <AlertTriangle className="h-4 w-4" />Calibration failed: {planar.generateError}
@@ -825,16 +830,18 @@ function readModelSummary(d: ModelData): ModelSummary {
 
 const coeffText = (cs: number[]) => `[${cs.map((c) => c.toPrecision(6)).join(", ")}]`;
 
-/** The saved model of the tab's camera: its fit residual, its numbers and its proof figures. */
+/** The saved model of the tab's camera: its image scale, its fit residual, its numbers and its proof figures. */
 function ModelResults({ planar }: { planar: PlanarState }) {
   const { core } = planar;
   const data = core.modelData;
-  const read = useMemo((): { summary: ModelSummary; error: null } | { summary: null; error: string } | null => {
+  const read = useMemo((): (
+    { summary: ModelSummary; pxPerMm: CameraPxPerMm[]; error: null } | { summary: null; pxPerMm: null; error: string } | null
+  ) => {
     if (!data || data.exists !== true) return null;
     try {
-      return { summary: readModelSummary(data), error: null };
+      return { summary: readModelSummary(data), pxPerMm: readPxPerMm(data.px_per_mm, "the model reply"), error: null };
     } catch (e) {
-      return { summary: null, error: e instanceof Error ? e.message : String(e) };
+      return { summary: null, pxPerMm: null, error: e instanceof Error ? e.message : String(e) };
     }
   }, [data]);
   if (!data || !read || core.camera == null) return null;
@@ -848,6 +855,7 @@ function ModelResults({ planar }: { planar: PlanarState }) {
       </CardHeader>
       <CardContent className="space-y-4">
         {read.error && <p role="alert" className="text-sm text-red-700">The saved model cannot be shown: {read.error}</p>}
+        {read.pxPerMm && <PxPerMmTiles scales={read.pxPerMm} />}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
           <div><span className="text-muted-foreground">Model:</span><span className="ml-2 font-medium">{String(data.model_type)}</span></div>
           <div>

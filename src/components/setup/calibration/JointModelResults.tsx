@@ -7,6 +7,7 @@ import type { JointModel, JointPlacement } from "@/lib/jointCalibration";
 import { ExcludedViewsLine } from "./ExcludedViewsLine";
 import { JointImageTable } from "./JointImageTable";
 import { PoseDiversityPanel } from "./PoseDiversityPanel";
+import { PxPerMmTiles } from "./PxPerMm";
 
 /** The joint solve is the Planar tab's multi-camera route; its figure requests name that method. */
 const PLANAR_METHOD = "planar";
@@ -53,6 +54,7 @@ export const JointModelResults: React.FC<{
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <PxPerMmTiles scales={model.px_per_mm} />
         {model.model_type === "polynomial" ? (
           <>
             <table className="text-sm">

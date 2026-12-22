@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { backendError } from '@/lib/api';
-import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
+import { useCallback, useMemo, useState } from 'react';
 import { boardBackend } from '@/lib/calibrationBoard';
 import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
 import type { ViewOverlay } from '@/lib/boardOverlay';
 import { type ModelData, type SidecarSettings, numOrNull } from './shared';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
+import { useFlatGenerate } from './useFlatGenerate';
 import { useSteppedPlanar } from './useSteppedPlanar';
 import { useJointSolve } from './useJointSolve';
 import { useJointTies } from './useJointTies';
@@ -14,12 +13,6 @@ import { useJointTies } from './useJointTies';
 /** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
 export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
 export type PlanarModelType = (typeof PLANAR_MODEL_TYPES)[number];
-
-/** A generate's outcome for the Calibrate section. */
-export type GenerateState =
-  | { status: 'running' }
-  | { status: 'completed' }
-  | { status: 'failed'; error: string };
 
 /** The model types a saved model may stamp for each Planar choice. */
 const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
@@ -41,7 +34,6 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
  * labelled one, placed by its board index, or skipped (`ties`).
  */
 export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
-  const calibrationFailure = useCalibrationFailure();
   // methods.planar.model_type and methods.charuco.min_corners; null until the settings load.
   const [modelType, setModelType] = useState<PlanarModelType | null>(null);
   const [minCorners, setMinCorners] = useState<number | null>(null);
@@ -111,8 +103,8 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     : (camera != null ? core.detections[camera] ?? {} : {});
 
   // ---------- Generate ----------
-  const [generateState, setGenerateState] = useState<GenerateState | null>(null);
-  useEffect(() => { setGenerateState(null); }, [selectionKey]);
+  const flat = useFlatGenerate({ selectionKey, sourcePathIdx, beginGenerate, isGenerateCurrent, post: postSettled });
+  const { run: flatGenerate } = flat;
   const jointSolve = useJointSolve(selectionKey, postSettled);
   const { generate: jointGenerate } = jointSolve;
 
@@ -128,37 +120,22 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
       return;
     }
     if (steppedRoutes) {
-      setGenerateState({ status: 'running' });
       await steppedGenerate(generateOrigin);
-      setGenerateState(null);
       return;
     }
-    const token = beginGenerate();
-    setGenerateState({ status: 'running' });
-    try {
-      const data = await postSettled('/backend/calibration/generate_model', {
-        method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
-        frame_total: nViews, image_format: imageFormat, image_type: imageType,
-        // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
-        ...(dtValue != null ? { dt: dtValue } : {}),
-        ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
-      });
-      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
-      if (!data.success) {
-        setGenerateState({ status: 'failed', error: backendError(data.error, 'generate_model answered success false') });
-        return;
-      }
-      setGeneratedModel(token, data, 'generate_model');
-      noteGenerateReply(data);
-      setGenerateState({ status: 'completed' });
-    } catch (e) {
-      if (!isGenerateCurrent(token)) { setGenerateState(null); return; }
-      setGenerateState({ status: 'failed', error: calibrationFailure(sourcePathIdx, e) });
-    }
-  }, [camera, generateBlocked, multiCamera, postSettled, jointGenerate, loadModel, restoreDetections,
-      generateOrigin, steppedRoutes, steppedGenerate, method, beginGenerate, isGenerateCurrent,
-      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue,
-      calibrationFailure]);
+    await flatGenerate({
+      method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
+      frame_total: nViews, image_format: imageFormat, image_type: imageType,
+      // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
+      ...(dtValue != null ? { dt: dtValue } : {}),
+      ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
+    }, (token, answer) => {
+      setGeneratedModel(token, answer, 'generate_model');
+      noteGenerateReply(answer);
+    });
+  }, [camera, generateBlocked, multiCamera, jointGenerate, loadModel, restoreDetections,
+      generateOrigin, steppedRoutes, steppedGenerate, flatGenerate, method, beginGenerate, isGenerateCurrent,
+      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue]);
 
   /** Detect every view again, with the route the board uses. */
   const detect = useCallback(async () => {
@@ -171,7 +148,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     modelType, setModelType, minCorners, setMinCorners, modelRefused,
     ...boardClicks, generateBlocked, overlay, ties,
     detect, detecting: steppedRoutes ? stepped.detecting : core.detecting,
-    // The single-camera Detect's job (views detected of how many); a multi-camera Detect is one request.
+    // The running Detect's job: views detected of how many, and the time left.
     detectJob: steppedRoutes ? stepped.detectJob : core.detectJob,
     detectError: steppedRoutes ? stepped.error : core.detectError,
     clicksIgnored: steppedRoutes ? stepped.clicksIgnored : core.clicksIgnored,
@@ -179,12 +156,14 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     redetect: steppedRoutes ? (stepped.redetect ?? stepped.datumMoved) : core.redetect,
     loadPose: stepped.loadPose,
     generate,
-    // A multi-camera solve's progress, completion and failure are its job's (`jointJob`).
+    // The running model build's job, whichever route builds it.
+    generateJob: multiCamera ? jointSolve.job : steppedRoutes ? stepped.generateJob : flat.job,
+    // A multi-camera solve's completion and failure are its job's (`jointJob`).
     jointJob: jointSolve.jobStatus,
     generating: multiCamera ? jointSolve.generating
-      : steppedRoutes ? stepped.generating : generateState?.status === 'running',
-    generateError: steppedRoutes ? stepped.generateError : (generateState?.status === 'failed' ? generateState.error : null),
-    generated: !steppedRoutes && generateState?.status === 'completed',
+      : steppedRoutes ? stepped.generating : flat.generating,
+    generateError: steppedRoutes ? stepped.generateError : flat.error,
+    generated: !steppedRoutes && flat.completed,
   };
 }
 

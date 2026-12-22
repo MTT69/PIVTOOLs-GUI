@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { backendError, errorMessage, fetchJson, type postJson } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
+import { JOB_STARTING, type JobStatus, readJobStatus } from '@/lib/detectJob';
 import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwritten';
 import { readJointCameraRms } from '@/lib/jointCalibration';
 
@@ -18,15 +19,13 @@ const RETRY_BASE_MS = 1000;
 const RMS_UNITS = ['px', 'mm'] as const;
 
 /**
- * Generate-job status. While running it carries progress/processed/total; on completion the
- * driver's result fields are merged in at the top level (job_manager.complete_job stores
- * **final_data flat), so per_camera_rms etc. read straight off the status payload.
+ * Generate-job status. While running, its step, view count and times are read apart
+ * (`readJobStatus`, the hook's `job`); on completion the driver's result fields are merged in at
+ * the top level (job_manager.complete_job stores **final_data flat), so per_camera_rms etc. read
+ * straight off the status payload.
  */
 export interface JointJobStatus {
   status: 'starting' | 'running' | 'completed' | 'failed';
-  progress?: number;
-  processed?: number;
-  total?: number;
   // Completion fields (pinhole + polynomial)
   model_type?: 'pinhole' | 'polynomial';
   cameras?: number[];
@@ -99,6 +98,8 @@ export interface JointGenerateRequest {
 export function useJointSolve(selectionKey: string, post: typeof postJson) {
   const calibrationFailure = useCalibrationFailure();
   const [jobStatus, setJobStatus] = useState<JointJobStatus | null>(null);
+  // The running solve's last status (its step, view count and times); read only while it runs.
+  const [job, setJob] = useState<JobStatus>(JOB_STARTING);
   // The pending status read's timer, and the poll it belongs to: a read that resolves after its
   // poll was stopped (a newer generate, a selection change, unmount) finds another poll id and is dropped.
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -125,7 +126,8 @@ export function useJointSolve(selectionKey: string, post: typeof postJson) {
   const generate = useCallback(async (body: JointGenerateRequest, readSaved: () => void): Promise<void> => {
     stopPolling();
     const pollId = pollIdRef.current;
-    setJobStatus({ status: 'starting', progress: 0 });
+    setJobStatus({ status: 'starting' });
+    setJob(JOB_STARTING);
     let jobId: string;
     try {
       const start = await post('/backend/calibration/joint/generate', body);
@@ -170,9 +172,9 @@ export function useJointSolve(selectionKey: string, post: typeof postJson) {
         // A completed job saved the model, even when its status answer is malformed (shown as the failure).
         const completed = status.status === 'completed';
         try {
-          if (completed) readCompleted(status);
           // A failed job names why; one that does not throws here and is shown as the failure.
-          if (status.status === 'failed') backendError(status.error, `${STATUS} answered a failed job`);
+          setJob(readJobStatus(status, STATUS));
+          if (completed) readCompleted(status);
         } catch (e) {
           status = { status: 'failed', error: errorMessage(e) };
         }
@@ -186,9 +188,12 @@ export function useJointSolve(selectionKey: string, post: typeof postJson) {
 
   useEffect(() => () => stopPolling(), [stopPolling]);
 
+  const generating = jobStatus?.status === 'running' || jobStatus?.status === 'starting';
   return {
     jobStatus,
-    generating: jobStatus?.status === 'running' || jobStatus?.status === 'starting',
+    generating,
+    /** The running solve's step, view count and times; null when none runs. */
+    job: generating ? job : null,
     generate,
   };
 }
