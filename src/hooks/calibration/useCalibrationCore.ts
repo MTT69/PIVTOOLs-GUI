@@ -162,6 +162,15 @@ function readDetectionStamp(value: unknown, where: string): string | null {
   throw new Error(`${where}: detection_stamp is ${JSON.stringify(value)}, not a stamp or null`);
 }
 
+/**
+ * The board and method settings of a settings payload. The routes read these from the settings
+ * file: which board detects, which model type a generate builds and the tab loads.
+ */
+function routeSettings(payload: string): string {
+  const { board, methods } = JSON.parse(payload);
+  return JSON.stringify([board, methods]);
+}
+
 /** A reply's resolved view count (`frame_total`, `frame_total_source`). */
 function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount {
   if (typeof data.frame_total !== 'number' || !Number.isInteger(data.frame_total)) {
@@ -400,6 +409,7 @@ export function useCalibrationCore({
   // The form as the last render holds it, for `settled`, which compares it after an await.
   const settingsPayloadRef = useRef(settingsPayload);
   settingsPayloadRef.current = settingsPayload;
+  const routeKey = useMemo(() => routeSettings(settingsPayload), [settingsPayload]);
 
   // ---------- Requests that read the settings file ----------
   /**
@@ -643,6 +653,11 @@ export function useCalibrationCore({
     setSourceEpoch(e => e + 1);
   }, [sourcePathIdx, camerasKey]);
 
+  // A generate belongs to the selection, board and method settings it was pressed with, so it is
+  // dropped when one of them is edited, not when the edit's debounced save lands: one pressed in
+  // between lands that save itself (`postSettled`) and builds from the edited settings.
+  useEffect(() => { generateSeq.invalidate(); }, [generateSeq, sourcePathIdx, camerasKey, routeKey]);
+
   // ---------- Save baseline: the hydrated form is what the sidecar already holds ----------
   // Declared before the save effect so both see the same render's payload.
   useEffect(() => {
@@ -700,11 +715,8 @@ export function useCalibrationCore({
     const idx = sourcePathIdx;
     const payload = settingsPayload;
     const gen = hydrationGenRef.current;
-    // The board and method settings the file held before this save: the routes read them from the
-    // file (which board detects, which model type loads), so a saved change of either reloads the
-    // model and the detections.
-    const routeSettings = (s: { board?: unknown; methods?: unknown }) => JSON.stringify([s.board, s.methods]);
-    const routeBefore = savedPayloadRef.current === null ? null : routeSettings(JSON.parse(savedPayloadRef.current));
+    // A saved change of these reloads the model and the detections.
+    const routeBefore = savedPayloadRef.current === null ? null : routeSettings(savedPayloadRef.current);
     settingsSave.schedule(async (followUp) => {
       const sent = JSON.parse(payload);
       try {
@@ -725,7 +737,7 @@ export function useCalibrationCore({
           if (adopted !== payload) setCameraSubfolders(prev => (JSON.stringify(prev) === sentSubfolders ? stored : prev));
         }
         clearSaveError(SETTINGS_SETTING);
-        if (gen === hydrationGenRef.current && routeSettings(sent) !== routeBefore) setSourceEpoch(e => e + 1);
+        if (gen === hydrationGenRef.current && routeSettings(payload) !== routeBefore) setSourceEpoch(e => e + 1);
         if (followUp) setSettingsError(null);
       } catch (e) {
         // Flushed on unmount the tab is gone, so its error line cannot show: a toast does.
@@ -757,10 +769,11 @@ export function useCalibrationCore({
   /** Rehydrate settings, model and detections from the directory `path` at index `idx`. */
   const rehydrateSource = useCallback(async (idx: number, path: string): Promise<SidecarSettings | null> => {
     noteLoadedSource(path);
+    generateSeq.invalidate();
     const s = await loadSettings(idx);
     setSourceEpoch(e => e + 1);
     return s;
-  }, [loadSettings, noteLoadedSource]);
+  }, [loadSettings, noteLoadedSource, generateSeq]);
 
   // ---------- Retry of a refused settings.yaml (the panel above the tabs) ----------
   // Lands a pending save, then reads the selected source again in place, as a source switch does.
@@ -1017,7 +1030,6 @@ export function useCalibrationCore({
     setClicksIgnored(null);
     setBackendViewCount(null);
     detectionsSeq.invalidate();
-    generateSeq.invalidate();
     void loadModel();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configLoaded, sourceEpoch]);
