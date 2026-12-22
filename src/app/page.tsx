@@ -58,8 +58,6 @@ function RunsWhileRefused({ config }: { config: ComponentProps<typeof RunPIV>['c
         <RunPIV
           config={config}
           mode="ensemble"
-          showProgressBar={false}
-          showSimpleStatus={true}
           title="Run Ensemble PIV"
         />
       )}
