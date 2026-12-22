@@ -40,12 +40,16 @@ export interface FolderContents {
   capped: boolean;
 }
 
+/** When a row last changed, in seconds since the epoch; null when that could not be read. */
+export type Modified = number | null;
+
 /** A subfolder. `contents` is null when not counted (`counted` false) or unreadable (`error`). */
 export interface FolderRow {
   name: string;
   path: string;
   counted: boolean;
   contents: FolderContents | null;
+  modified: Modified;
   error: string | null;
 }
 
@@ -71,6 +75,8 @@ export interface RecordingRow {
   /** Null for a recording without camera labels. */
   cameras: RecordingCamera[] | null;
   streams: StreamShape[] | null;
+  /** The `.set` file's. */
+  modified: Modified;
   error: string | null;
 }
 
@@ -85,16 +91,24 @@ export interface ImageRun {
   pattern_reason: string | null;
   family: string;
   extension: string;
+  /** The newest file's, of those the listing read. */
+  modified: Modified;
 }
 
 /**
  * A `.set` that is not a recording (a DaVis project file). `reason` says why it is not
  * one; when its same-name folder could not be read that is unknown, and `error` says why.
  */
-export type ProjectFile = { name: string; path: string } & (
+export type ProjectFile = { name: string; path: string; modified: Modified } & (
   | { reason: string; error: null }
   | { reason: null; error: string }
 );
+
+/** A file that is neither an image nor a `.set`. */
+export interface OtherFile {
+  name: string;
+  modified: Modified;
+}
 
 /**
  * One folder, grouped the way the Browse dialog shows it. `selected` is the `path` of the
@@ -113,7 +127,7 @@ export interface FolderListing {
   recordings: RecordingRow[];
   runs: ImageRun[];
   project_files: ProjectFile[];
-  other_files: string[];
+  other_files: OtherFile[];
   other_files_more: number;
   truncated: boolean;
 }
@@ -170,6 +184,11 @@ export function fetchListing(path: string): Promise<FolderListing> {
 
 export function fetchCompletion(typed: string): Promise<Completion> {
   return fetchJson<Completion>(`${ROUTE}/complete?q=${encodeURIComponent(typed)}`);
+}
+
+/** Make the folder `name` in `parent`; resolves to its path. A refusal (bad name, already there) is thrown. */
+export async function createFolder(parent: string, name: string): Promise<string> {
+  return (await postJson<{ name: string; path: string }>(`${ROUTE}/folder`, { parent, name })).path;
 }
 
 /**
@@ -230,12 +249,6 @@ export function cameraTag(camera: RecordingCamera): string {
   return `${camera.number} ${camera.double_frame ? "A/B" : "single"}${size}`;
 }
 
-/** The subtitle of a run row: its pattern, or why there is none. */
-export function runPatternText(run: ImageRun): string {
-  if (run.pattern) return `Pattern ${run.pattern}`;
-  return run.pattern_reason ?? "No pattern";
-}
-
 // ------------------------------------------------------------- picker targets
 
 /** What a box takes: a source (folder, recording, or a run of images) or only a folder. */
@@ -267,6 +280,14 @@ export interface PickedPath {
 
 export function pickedPath(pick: { path: string; folder: string; kind: PickKind }): PickedPath {
   return pick.kind === "run" ? { save: pick.folder, detect: pick.path } : { save: pick.path, detect: pick.path };
+}
+
+/**
+ * The base path that goes with a picked source: the folder itself, or the folder holding the
+ * recording or the run of images, so the results are saved beside the images.
+ */
+export function baseForSource(pick: { folder: string }): string {
+  return pick.folder;
 }
 
 /** The suggestions a box of `mode` offers: a folder box drops recordings. */

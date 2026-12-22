@@ -12,6 +12,8 @@ interface BaseValidationState {
   error?: string | null;
   /** Nothing to validate yet: `error` (if any) is shown as a muted note. */
   idle?: boolean;
+  /** Setup only: there are no particle images yet, shown as a muted note in place of the error. */
+  noImagesNote?: string | null;
   abCountWarning?: string | null;
   /** Files found in each failing camera's folder, headed by the camera's label. */
   sampleFiles?: { label: string; files: string[] }[];
@@ -34,6 +36,11 @@ interface ValidationAlertProps {
 }
 
 export function ValidationAlert({ validation, customSuccessMessage, foundCount, pendingLabel }: ValidationAlertProps) {
+  // No particle images is where someone who only calibrates starts, not a fault.
+  if (validation.noImagesNote) {
+    return <p className="text-sm text-muted-foreground">{validation.noImagesNote}</p>;
+  }
+
   // Idle: nothing to validate yet. No spinner, no alert colour.
   if (validation.idle) {
     return validation.error ? (
