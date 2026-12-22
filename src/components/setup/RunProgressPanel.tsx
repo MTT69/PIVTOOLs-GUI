@@ -47,7 +47,7 @@ export const RunProgressPanel: React.FC<RunProgressPanelProps> = ({ job, failure
         {placeText(progress, job.cameras.length) && (
           <p className="text-xs text-gray-600">{placeText(progress, job.cameras.length)}</p>
         )}
-        {job.pollError && <p className="text-xs text-amber-700 whitespace-pre-wrap">{job.pollError}</p>}
+        <PollError job={job} />
       </div>
     );
   }
@@ -64,9 +64,15 @@ export const RunProgressPanel: React.FC<RunProgressPanelProps> = ({ job, failure
         <span role="status" className={`font-medium break-words min-w-0 ${jobState === "failed" ? "text-red-600" : ""}`}>{outcome}</span>
         {count && <span className="ml-auto text-muted-foreground whitespace-nowrap">{count}</span>}
       </div>
+      <PollError job={job} />
     </div>
   );
 };
+
+/** What the last poll could not read, so that what is shown beside it may be out of date. */
+const PollError: React.FC<{ job: PivJobState }> = ({ job }) => (
+  job.pollError === null ? null : <p className="text-xs text-amber-700 whitespace-pre-wrap">{job.pollError}</p>
+);
 
 /** The step's time left, or how long it has taken when its end cannot be told. */
 const StepTime: React.FC<{ view: ProgressView }> = ({ view }) => {

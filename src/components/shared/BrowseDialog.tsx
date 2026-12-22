@@ -480,6 +480,12 @@ function NewFolderForm({ parent, onCancel, onMade }: NewFolderFormProps) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The window may have gone to another folder, or closed, before a slow drive answers.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const make = async (e: FormEvent) => {
     e.preventDefault();
@@ -487,7 +493,8 @@ function NewFolderForm({ parent, onCancel, onMade }: NewFolderFormProps) {
     setBusy(true);
     setError(null);
     try {
-      onMade(await createFolder(parent, name));
+      const path = await createFolder(parent, name);
+      if (mounted.current) onMade(path);
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);

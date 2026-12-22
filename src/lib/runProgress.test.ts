@@ -4,7 +4,7 @@ import { endedCount, placeText, progressView, readRunProgress } from "@/lib/runP
 const reply = (r: Record<string, unknown> = {}) => ({
   job_id: "piv_1", mode: "instantaneous", test: null, phase: "processing", done: 240, total: 2000, percent: 12,
   elapsed_s: 90.5, remaining_s: 700.2, pass: null, total_passes: null, step_elapsed_s: null,
-  dataset_number: 1, dataset_total: 1, dataset_label: "Speed_10", camera: 1, full_run_estimate_s: null, ...r,
+  dataset_number: 1, dataset_total: 1, dataset_label: "Speed_10", camera: 1, full_run_estimate_s: null, quiet_s: null, ...r,
 });
 const view = (r?: Record<string, unknown>) => progressView(readRunProgress(reply(r)));
 const ensemble = (r: Record<string, unknown>) => view({ mode: "ensemble", pass: 2, total_passes: 4, step_elapsed_s: 31, ...r });
@@ -30,6 +30,13 @@ describe("progressView", () => {
 
   it("gives no time left before there is a rate", () => {
     expect(view({ remaining_s: null }).remainingS).toBeNull();
+  });
+
+  it("says how long nothing has finished, in place of the time left", () => {
+    expect(view({ remaining_s: null, quiet_s: 725 }))
+      .toEqual({ text: "240 of 2000 pairs, none finished for 12 m 05 s", percent: 12, remainingS: null, elapsedS: null });
+    expect(ensemble({ phase: "correlating", done: 374, total: 1000, percent: 37.4, remaining_s: null, quiet_s: 95 }).text)
+      .toBe("Pass 2 of 4, correlating, no progress for 1 m 35 s");
   });
 
   it("names an ensemble run's pass and step", () => {

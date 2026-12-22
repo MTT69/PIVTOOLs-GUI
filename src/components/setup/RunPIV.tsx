@@ -162,13 +162,6 @@ const RunPIV: React.FC<RunPIVProps> = ({
     handleUpdateSettings({ varType, cmap, lowerLimit, upperLimit, showStatusImage });
   }, [varType, cmap, lowerLimit, upperLimit, showStatusImage, handleUpdateSettings]);
 
-  // Initialize activePaths when sourcePaths change (only if empty)
-  useEffect(() => {
-    if (sourcePaths.length > 0 && activePaths.length === 0) {
-      handleUpdateSettings({ activePaths: sourcePaths.map((_: string, i: number) => i) });
-    }
-  }, [sourcePaths, activePaths.length, handleUpdateSettings]);
-
   // Toggle a specific path's active state
   const togglePath = useCallback((idx: number) => {
     const newPaths = activePaths.includes(idx)

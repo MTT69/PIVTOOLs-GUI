@@ -3,6 +3,8 @@
  * Run page. Pure module.
  */
 
+import { formatDuration } from '@/lib/applyJob';
+
 const PHASES = ['starting', 'processing', 'correlating', 'fitting', 'finished'] as const;
 type Phase = (typeof PHASES)[number];
 
@@ -14,6 +16,8 @@ export interface RunProgress {
   total: number | null;
   elapsedS: number;
   remainingS: number | null;
+  /** How long ago the last pair or batch finished, once that is far longer than they take. */
+  quietS: number | null;
   pass: number | null;
   totalPasses: number | null;
   stepElapsedS: number | null;
@@ -55,6 +59,7 @@ export function readRunProgress(reply: unknown): RunProgress {
     total: numberOrNull(body, 'total'),
     elapsedS,
     remainingS: numberOrNull(body, 'remaining_s'),
+    quietS: numberOrNull(body, 'quiet_s'),
     pass: numberOrNull(body, 'pass'),
     totalPasses: numberOrNull(body, 'total_passes'),
     stepElapsedS: numberOrNull(body, 'step_elapsed_s'),
@@ -84,6 +89,7 @@ export function progressView(p: RunProgress | null): ProgressView {
   // Rounded down, so that the bar is full only once everything is counted (the reply's own
   // percent rounds to the nearest).
   const percent = p.done === null || !p.total ? null : Math.floor((100 * p.done) / p.total);
+  const quiet = (what: string) => (p.quietS === null ? '' : `, ${what} for ${formatDuration(p.quietS)}`);
   switch (p.phase) {
     case 'starting':
       // Also a run that cannot write its progress file, to its end: it is running all the same.
@@ -91,11 +97,11 @@ export function progressView(p: RunProgress | null): ProgressView {
     case 'processing':
       // Every pair is in and the run is closing its workers, which reports no progress.
       if (p.done === p.total) return { ...NO_COUNT, text: `${p.done} of ${p.total} pairs, finishing` };
-      return { text: `${p.done} of ${p.total} pairs`, percent, remainingS: p.remainingS, elapsedS: null };
+      return { text: `${p.done} of ${p.total} pairs${quiet('none finished')}`, percent, remainingS: p.remainingS, elapsedS: null };
     case 'correlating':
       // Every batch is in and the workers' planes are being added up, which reports no progress.
       if (p.done === p.total) return { ...NO_COUNT, text: `${passText}, adding up the correlation planes` };
-      return { text: `${passText}, correlating`, percent, remainingS: p.remainingS, elapsedS: null };
+      return { text: `${passText}, correlating${quiet('no progress')}`, percent, remainingS: p.remainingS, elapsedS: null };
     case 'fitting':
       return { ...NO_COUNT, text: `${passText}, fitting`, elapsedS: p.stepElapsedS };
     case 'finished':
