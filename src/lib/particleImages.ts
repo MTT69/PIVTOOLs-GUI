@@ -18,9 +18,12 @@ export function isPathUnset(text: string): boolean {
   return path === "" || path === PATH_PLACEHOLDER;
 }
 
+/** A subfolder holding calibration images, by its name ("Calibration", "calib_2"). */
+const CALIBRATION_FOLDER = /^calib/i;
+
 /**
  * Whether the source folder `listing` was asked for holds no images, itself or one folder
- * down. False whenever that is not certain: a folder that was not read, not counted or cut
+ * down. Images in a calibration folder are not particle images. False whenever that is not certain: a folder that was not read, not counted or cut
  * short, a `.set` whose data is missing, or a path naming a file (`selected`).
  */
 export function listingHoldsNoImages(listing: FolderListing): boolean {
@@ -29,8 +32,8 @@ export function listingHoldsNoImages(listing: FolderListing): boolean {
     && listing.recordings.length === 0
     && listing.runs.length === 0
     && listing.project_files.length === 0
-    && listing.folders.every(({ contents }) =>
-      contents !== null && !contents.capped && Object.keys(contents.images).length === 0);
+    && listing.folders.every(({ name, contents }) => CALIBRATION_FOLDER.test(name) ||
+      (contents !== null && !contents.capped && Object.keys(contents.images).length === 0));
 }
 
 /**

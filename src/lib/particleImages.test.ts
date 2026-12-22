@@ -31,6 +31,13 @@ describe("listingHoldsNoImages", () => {
     expect(listingHoldsNoImages(listing({ project_files: [{ name: "a.set", path: "/d/a.set", reason: "no data folder", error: null, modified: 0 }] }))).toBe(false);
   });
 
+  it("does not count the images of a calibration folder", () => {
+    const holding = (name: string) => folder({ name, contents: { images: { raster: 12 }, subfolders: 0, camera_folders: [], capped: false } });
+    expect(["Calibration", "calib", "CALIBRATION_2"].map((n) => listingHoldsNoImages(listing({ folders: [holding(n)] })))).toEqual([true, true, true]);
+    expect(listingHoldsNoImages(listing({ folders: [holding("Calibration"), holding("Cam1")] }))).toBe(false);
+    expect(listingHoldsNoImages(listing({ folders: [holding("Recalibrated")] }))).toBe(false);
+  });
+
   it("is false when the listing cannot tell: unread, uncounted, cut short, or a file was asked for", () => {
     expect(listingHoldsNoImages(listing({ folders: [folder({ contents: null, error: "denied" })] }))).toBe(false);
     expect(listingHoldsNoImages(listing({ folders: [folder({ contents: null, counted: false })] }))).toBe(false);
