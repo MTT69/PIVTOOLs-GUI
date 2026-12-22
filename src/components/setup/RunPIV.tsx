@@ -6,7 +6,6 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, XCircle } from "lucide-react";
 import { PairStatus, pairStatus as readPairStatus } from '@/lib/pairCount';
@@ -24,27 +23,28 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { usePivJobContext, CODE_VERSION_CHANGED } from '@/contexts/PivJobContext';
-import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
+import { usePivJobContext } from '@/contexts/PivJobContext';
+import { fetchJson, postJson, errorMessage } from '@/lib/api';
 import { runFailureLines } from '@/lib/configRefusal';
 import { RefusalLines } from '@/components/shared/RefusalLines';
 import { launchedPathLines, launchedPathsMatch } from '@/lib/jobPaths';
+import type { CodeChange } from '@/lib/pivJob';
+import { folderName, previewCaption } from '@/lib/pivPreview';
+import { type TestEnd, spanText, testFolder, testPairs } from '@/lib/testRun';
+import { RunKindBadge, RunProgressPanel } from './RunProgressPanel';
+import { TestResultViewer } from './TestResultViewer';
 
-// Helper to display a user-friendly path name
-const basename = (p: string) => p?.replace(/\\/g, "/").split("/").filter(Boolean).pop() || p;
+/** The fields a run's vectors are drawn by, all of them saved unless the save mode is minimal. */
+const PREVIEW_VARS = ['ux', 'uy', 'nan_mask', 'peak_mag'];
 
 interface RunPIVProps {
   config?: any;
-  showProgressBar?: boolean;
-  showSimpleStatus?: boolean;
   title?: string;
   mode?: "instantaneous" | "ensemble";
 }
 
 const RunPIV: React.FC<RunPIVProps> = ({
   config,
-  showProgressBar = true,
-  showSimpleStatus = false,
   title = "Run PIV",
   mode = "instantaneous"
 }) => {
@@ -63,7 +63,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
   // Select the appropriate job and settings based on mode
   const job = mode === 'ensemble' ? ensembleJob : instantaneousJob;
   const settings = mode === 'ensemble' ? ensembleSettings : instantaneousSettings;
-  const { isLoading, isPolling, progress, statusImage, logs, datasetNumber, datasetTotal, datasetLabel, jobState, jobError, failedUnits, launchedPaths } = job;
+  const { isLoading, isPolling, isCancelling, statusImage, logs, jobState, jobError, startError, cancelError, failedUnits, launchedPaths, test } = job;
   // A running job is named by the folders it was launched on, which Setup may since have changed.
   const running = isPolling || isLoading;
   const pathsMoved = running && !launchedPathsMatch(launchedPaths, config.paths);
@@ -75,15 +75,8 @@ const RunPIV: React.FC<RunPIVProps> = ({
   const showFrameViewer = mode === 'instantaneous';
 
   // A failed run's error as lines: one per issue when the run refused config.yaml.
-  // The status line shows the first; the rest are listed under it.
+  // The progress panel shows the first; the rest are listed under it.
   const failureLines = jobState === 'failed' && jobError ? runFailureLines(jobError) : null;
-
-  // What the status line says once a job is no longer running.
-  const endedLabel =
-    jobState === 'completed' ? 'Completed!'
-    : jobState === 'failed' ? `Failed: ${failureLines?.[0] ?? 'the run reported no error line; see the log'}`
-    : jobState === 'cancelled' ? 'Cancelled'
-    : null;
 
   // --- UI State (local to component) ---
   const [varType, setVarType] = useState<string>(settings.varType);
@@ -92,14 +85,12 @@ const RunPIV: React.FC<RunPIVProps> = ({
   const [upperLimit, setUpperLimit] = useState<string>(settings.upperLimit);
   const [showStatusImage, setShowStatusImage] = useState(true);
   const [showLogs, setShowLogs] = useState(true);
-  const [frameVars, setFrameVars] = useState<string[]>(['ux', 'uy', 'nan_mask', 'peak_mag']);
-  const [frameVarsLoading, setFrameVarsLoading] = useState(false);
+  const [frameVars, setFrameVars] = useState<string[]>(PREVIEW_VARS);
   const [showOverwriteDialog, setShowOverwriteDialog] = useState(false);
-  // The backend refused an ensemble resume because PIVTOOLs' version changed since the run started.
-  // Old and new code identity ("0.7.0 (a1b2c3d)") when an ensemble resume was refused for a code change.
-  const [codeChange, setCodeChange] = useState<{ old: string; new: string } | null>(null);
+  // The code change the backend asks about before it resumes an ensemble run.
+  const [codeChange, setCodeChange] = useState<CodeChange | null>(null);
   const [isCheckingOutput, setIsCheckingOutput] = useState(false);
-  // Why a run was not started (the output check or the clear failed).
+  // Why a run was not asked for: the output check or the clear failed.
   const [runStartError, setRunStartError] = useState<string | null>(null);
   const [memoryWarning, setMemoryWarning] = useState<string | null>(null);
   // A slow /memory_check reply (it reads one image) must not overwrite a newer one.
@@ -149,7 +140,17 @@ const RunPIV: React.FC<RunPIVProps> = ({
   const sourcePaths = useMemo(() => config.paths.source_paths, [config]);
   const basePaths = useMemo(() => config.paths.base_paths, [config]);
   const activePaths = settings.activePaths;
-  const sourcePathIdx = settings.sourcePathIdx;
+
+  // The pairs each test would run, or null while the run has none.
+  const testSpan = (end: TestEnd) => (pairStatus.pairs === null || pairStatus.perLoop === null ? null : testPairs(end, {
+    pairs: pairStatus.pairs,
+    perLoop: pairStatus.perLoop,
+    workers: config.processing.dask_workers_per_node,
+    batchSize: config.batches.size,
+    filterTypes: config.filters.map((f: { type: string }) => f.type),
+  }));
+  const firstSpan = testSpan('first');
+  const lastSpan = testSpan('last');
 
   // Sync UI state changes to context settings
   const handleUpdateSettings = useCallback((updates: Partial<typeof settings>) => {
@@ -187,19 +188,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
     const resumeFromPass = mode === 'ensemble' ? config.ensemble_piv.resume_from_pass : 0;
     if (resumeFromPass > 0) {
       console.log(`[RunPIV] resume_from_pass=${resumeFromPass} — skipping overwrite check, resuming`);
-      try {
-        await startJob(mode, settings);
-      } catch (error) {
-        if (error instanceof ApiError && error.body?.status === CODE_VERSION_CHANGED) {
-          const { old: oldCode, new: newCode } = error.body;
-          if (typeof oldCode !== 'string' || typeof newCode !== 'string') {
-            setRunStartError('The backend refused the resume because the code changed, but did not say from which version to which.');
-          } else {
-            setCodeChange({ old: oldCode, new: newCode });
-          }
-        }
-        // Any other refusal is already shown by the job context's error display.
-      }
+      setCodeChange(await startJob(mode, settings));
       return;
     }
 
@@ -234,11 +223,15 @@ const RunPIV: React.FC<RunPIVProps> = ({
   // Handle user confirming the resume although the code version changed
   const handleConfirmCodeChange = async () => {
     setCodeChange(null);
-    try {
-      await startJob(mode, settings, true);
-    } catch {
-      // The job context's error display shows the reason.
-    }
+    await startJob(mode, settings, { allowCodeChange: true });
+  };
+
+  // A test empties and writes its own folder, so there is no output to ask about.
+  const handleTestClick = async (end: TestEnd) => {
+    const pairs = testSpan(end);
+    if (pairs === null) return;
+    setRunStartError(null);
+    await startJob(mode, settings, { test: { end, pairs } });
   };
 
   // Handle user confirming they want to overwrite existing data
@@ -270,15 +263,6 @@ const RunPIV: React.FC<RunPIVProps> = ({
     await startJob(mode, settings);
   };
 
-  // Handle cancel
-  const handleCancel = async () => {
-    try {
-      await cancelJob(mode);
-    } catch (error) {
-      console.error("[RunPIV] Error cancelling run:", error);
-    }
-  };
-
   // --- Effects for UI Sync ---
   // Auto-scroll logs to bottom when they update
   useEffect(() => {
@@ -287,41 +271,39 @@ const RunPIV: React.FC<RunPIVProps> = ({
     }
   }, [logs]);
 
-  // Only fetch available variables when PIV is running and progress > 0
+  // An ended test's vectors stay on show here, so the menu then offers the fields they hold. (While
+  // a run writes its folder the backend refuses to read it, and the menu offers every field.)
+  const shownTest = !running && jobState !== null ? test : null;
+  const testBase = shownTest ? launchedPaths[0].base : null;
+  const testCamera = job.cameras[0];
   useEffect(() => {
-    if (!isPolling || progress === 0) return;
-
+    setFrameVars(PREVIEW_VARS);
+    if (shownTest === null || testBase === null) return;
+    let current = true;
     const fetchFrameVars = async () => {
-      setFrameVarsLoading(true);
       try {
         const params = new URLSearchParams({
-          base_path_idx: String(sourcePathIdx),
-          frame: '1',
+          base_path: testFolder(testBase, shownTest.end),
+          camera: String(testCamera),
+          frame: String(shownTest.pairs.from),
           is_uncalibrated: '1',
         });
         const json = await fetchJson(`/backend/plot/check_vars?${params.toString()}`);
-        const allowed = ["ux", "uy", "nan_mask", "peak_mag"];
-        const filtered = (json.vars || []).filter((v: string) => allowed.includes(v));
-        if (filtered.length > 0) {
-          setFrameVars(filtered);
-          // Only update varType if current one is not in the list
-          setVarType(prevVarType => filtered.includes(prevVarType) ? prevVarType : filtered[0]);
-        } else {
-          setFrameVars(allowed);
-        }
+        const saved = PREVIEW_VARS.filter(v => (json.vars ?? []).includes(v));
+        if (!current || saved.length === 0) return;
+        setFrameVars(saved);
+        // Only update varType if the current one was not saved
+        setVarType(prev => (saved.includes(prev) ? prev : saved[0]));
       } catch (error) {
-        // The backend refuses to read a folder whose run is still running (and the
-        // first frame may not exist yet), so the default variable list stays.
-        console.log("Variables not readable during the run; keeping the defaults:", errorMessage(error));
-      } finally {
-        setFrameVarsLoading(false);
+        // A test that was cancelled or failed is not readable this way; the picture says why.
+        console.log("Saved fields not readable; offering all:", errorMessage(error));
       }
     };
-
-    // Add a small delay to allow first frame to be created
-    const timeoutId = setTimeout(fetchFrameVars, 1000);
-    return () => clearTimeout(timeoutId);
-  }, [isPolling, progress, sourcePathIdx]);
+    void fetchFrameVars();
+    return () => {
+      current = false;
+    };
+  }, [shownTest, testBase, testCamera]);
 
   return (
     <Card>
@@ -337,7 +319,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
           const masking = config.masking;
           const filters = config.filters;
 
-          const sourceName = basename(paths.source_paths[0] ?? "");
+          const sourceName = folderName(paths.source_paths[0] ?? "");
           const numLoops = images.num_loops;
           const numImages = images.num_images;
           const numPairs = pairStatus.pairs ?? 0;
@@ -413,14 +395,6 @@ const RunPIV: React.FC<RunPIVProps> = ({
           </Alert>
         )}
 
-        {runStartError && (
-          <Alert variant="destructive">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle>Run not started</AlertTitle>
-            <AlertDescription className="text-sm whitespace-pre-wrap">{runStartError}</AlertDescription>
-          </Alert>
-        )}
-
         {memoryWarning && (
           <Alert className="border-yellow-500 bg-yellow-50">
             <AlertTriangle className="h-4 w-4 text-yellow-600" />
@@ -444,11 +418,11 @@ const RunPIV: React.FC<RunPIVProps> = ({
                     />
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium text-gray-900 truncate">
-                        {basename(sourcePath)}
+                        {folderName(sourcePath)}
                       </div>
                       {basePaths[i] && (
                         <div className="text-xs text-gray-500 truncate">
-                          → {basename(basePaths[i])}
+                          → {folderName(basePaths[i])}
                         </div>
                       )}
                     </div>
@@ -487,11 +461,10 @@ const RunPIV: React.FC<RunPIVProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 items-end">
             <div>
               <label className="text-sm font-medium">Variable</label>
-              <Select value={varType} onValueChange={setVarType} disabled={frameVarsLoading}>
+              <Select value={varType} onValueChange={setVarType}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {frameVarsLoading ? <SelectItem value="loading" disabled>Loading...</SelectItem> :
-                   frameVars.map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}
+                  {frameVars.map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -521,45 +494,15 @@ const RunPIV: React.FC<RunPIVProps> = ({
             ))}
             {pathsMoved && (
               <p className="text-amber-700">
-                Setup now names other folders than this run&apos;s. Its log is still this run&apos;s, but its progress
-                is counted in the folders Setup names now, so it may be wrong. This panel clears when the run ends.
+                Setup now names other folders than this run&apos;s. Its progress and log are still this run&apos;s, but
+                the picture and the failed datasets are read from the folders Setup names now, so they may be wrong.
+                This panel clears when the run ends.
               </p>
             )}
           </div>
         )}
 
-        {showProgressBar && (
-          <div className="space-y-2">
-            <Progress value={progress} />
-            <p className={`text-sm text-center font-medium ${!isPolling && jobState === 'failed' ? 'text-red-600' : 'text-gray-500'}`}>
-              {isPolling ? `Processing... ${progress}%` : (endedLabel ?? "Idle")}
-            </p>
-            {/* Multi-dataset runs only. datasetLabel is null once every dataset is
-                complete, so a finished run never shows a stale name. */}
-            {isPolling && datasetTotal > 1 && datasetNumber !== null && datasetLabel && (
-              <p className="text-xs text-center text-gray-500">
-                Dataset {datasetNumber} of {datasetTotal} — {datasetLabel}
-              </p>
-            )}
-          </div>
-        )}
-
-        {showSimpleStatus && (
-          <div className="p-4 bg-gray-50 rounded-lg text-center">
-            <p className="text-sm font-medium text-gray-600">
-              {isPolling ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-gray-900"></span>
-                  Processing...
-                </span>
-              ) : (
-                <span className={jobState === 'failed' ? 'text-red-600' : undefined}>
-                  {endedLabel ?? "Ready to run"}
-                </span>
-              )}
-            </p>
-          </div>
-        )}
+        <RunProgressPanel job={job} failure={failureLines?.[0] ?? null} />
 
         {!isPolling && failureLines && failureLines.length > 1 && (
           <Alert variant="destructive">
@@ -581,7 +524,7 @@ const RunPIV: React.FC<RunPIVProps> = ({
             <AlertDescription className="text-sm whitespace-pre-wrap">
               {failedUnits.map(u => (
                 <div key={`${u.pathIdx}-${u.camera}`}>
-                  {basename(launchedSource(u.pathIdx) ?? `path ${u.pathIdx + 1}`)}, camera {u.camera}: {u.error ?? "no error recorded"}
+                  {folderName(launchedSource(u.pathIdx) ?? `path ${u.pathIdx + 1}`)}, camera {u.camera}: {u.error ?? "no error recorded"}
                 </div>
               ))}
             </AlertDescription>
@@ -599,21 +542,31 @@ const RunPIV: React.FC<RunPIVProps> = ({
               {showStatusImage ? "Hide" : "Show"} Status Image
             </Button>
             {showStatusImage && (
-              <div className="mt-2 border rounded-lg p-2 bg-gray-50 min-h-[200px] flex items-center justify-center">
-                {statusImage.error && <p className="text-red-600 font-semibold">{statusImage.error}</p>}
-                {statusImage.src && !statusImage.error && (
-                  <img src={`data:image/png;base64,${statusImage.src}`} alt="PIV Status" className="rounded max-w-full"/>
-                )}
-                {!statusImage.src && !statusImage.error && isPolling && (
-                  <div className="flex flex-col items-center">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-gray-900 mb-2"></div>
-                    <p className="text-gray-500">
-                      {progress === 0 ? "Waiting for run to commence..." : "Processing first frame..."}
-                    </p>
+              <div className="mt-2 border rounded-lg p-2 bg-gray-50 space-y-2">
+                {(running || jobState !== null) && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <RunKindBadge test={test} />
+                    {!shownTest && statusImage.source && <span>{previewCaption(statusImage.source, launchedPaths)}</span>}
                   </div>
                 )}
-                {!statusImage.src && !statusImage.error && !isPolling && (
-                  <p className="text-gray-500">No image available</p>
+                {shownTest ? (
+                  <TestResultViewer
+                    key={job.jobId}
+                    test={shownTest}
+                    launchedPaths={launchedPaths}
+                    cameras={job.cameras}
+                    style={{ varType, cmap, lowerLimit, upperLimit }}
+                  />
+                ) : (
+                  <div className="min-h-[200px] flex items-center justify-center">
+                    {statusImage.error && <p className="text-red-600 font-semibold">{statusImage.error}</p>}
+                    {statusImage.src && (
+                      <img src={`data:image/png;base64,${statusImage.src}`} alt="PIV Status" className="rounded max-w-full"/>
+                    )}
+                    {!statusImage.src && !statusImage.error && (
+                      <p className="text-gray-500">{running ? "Waiting for the first vectors..." : "No image available"}</p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -654,25 +607,61 @@ const RunPIV: React.FC<RunPIVProps> = ({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-4 pt-2">
-          <Button
-            className="bg-green-600 hover:bg-green-700"
-            onClick={handleRunClick}
-            disabled={isLoading || isPolling || isCheckingOutput || activePaths.length === 0 || pairStatus.error !== null}
-          >
-            {isPolling ? "Running..." : isCheckingOutput ? "Checking..." : activePaths.length === 0 ? "Select Paths"
-              : pairStatus.error !== null ? "Cannot pair run" : "Run PIV"}
-          </Button>
-          <Button className="bg-red-600 hover:bg-red-700" onClick={handleCancel} disabled={!isPolling && !isLoading}>
-            Cancel Run
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => resetJob(mode)}
-            disabled={isPolling || isLoading || (!logs && !statusImage.src && progress === 0)}
-          >
-            Clear Output
-          </Button>
+        {/* Beside the buttons, where the user has just clicked. */}
+        {(runStartError ?? startError) && (
+          <Alert variant="destructive">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>{!runStartError && test ? "Test not started" : "Run not started"}</AlertTitle>
+            <AlertDescription className="text-sm whitespace-pre-wrap">{runStartError ?? startError}</AlertDescription>
+          </Alert>
+        )}
+
+        {running && cancelError && (
+          <Alert variant="destructive">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>The run was not cancelled</AlertTitle>
+            <AlertDescription className="text-sm whitespace-pre-wrap">{cancelError}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className="space-y-2 pt-2">
+          <div className="flex flex-wrap items-center gap-4">
+            <Button
+              className="bg-green-600 hover:bg-green-700"
+              onClick={handleRunClick}
+              disabled={running || isCheckingOutput || activePaths.length === 0 || pairStatus.error !== null}
+            >
+              {running && !test ? "Running..." : isCheckingOutput ? "Checking..." : activePaths.length === 0 ? "Select Paths"
+                : pairStatus.error !== null ? "Cannot pair run" : "Run PIV"}
+            </Button>
+            {mode === 'instantaneous' && (['first', 'last'] as const).map(end => (
+              <Button
+                key={end}
+                variant="outline"
+                onClick={() => handleTestClick(end)}
+                disabled={running || isCheckingOutput || activePaths.length === 0 || testSpan(end) === null}
+              >
+                {running && test?.end === end ? "Testing..." : `Test ${end} images`}
+              </Button>
+            ))}
+            <Button className="bg-red-600 hover:bg-red-700" onClick={() => cancelJob(mode)} disabled={!isPolling || isCancelling}>
+              {isCancelling ? "Cancelling..." : test && running ? "Cancel Test" : "Cancel Run"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => resetJob(mode)}
+              disabled={running || (jobState === null && startError === null)}
+            >
+              Clear Output
+            </Button>
+          </div>
+          {mode === 'instantaneous' && firstSpan && lastSpan && (
+            <p className="text-xs text-muted-foreground">
+              A test runs {spanText(firstSpan)} or {spanText(lastSpan)}
+              {activePaths.length * config.paths.camera_numbers.length > 1 ? " of each selected camera and dataset" : ""} with
+              the settings above. Its vectors are shown here only and leave the full run&apos;s results alone.
+            </p>
+          )}
         </div>
 
         {/* Code Version Changed Dialog (ensemble resume) */}

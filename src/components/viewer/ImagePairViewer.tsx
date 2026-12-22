@@ -36,6 +36,8 @@ interface ImagePairViewerProps {
   config?: any;
   onFiltersChange?: (filters: any[]) => Promise<void>;
   updateConfig?: (path: string[], value: any) => void;
+  /** Settings shown under the filter list. */
+  filterSettings?: React.ReactNode;
 }
 
 // Shown in the processed panel when the user's filter list is empty. Request-only: never enters
@@ -74,7 +76,7 @@ const LoadingSpinner = ({ className = "" }: { className?: string }) => (
   </div>
 );
 
-export default function ImagePairViewer({ backendUrl = "/backend", config, onFiltersChange, updateConfig }: ImagePairViewerProps) {
+export default function ImagePairViewer({ backendUrl = "/backend", config, onFiltersChange, updateConfig, filterSettings }: ImagePairViewerProps) {
   // --- UI State ---
   const [sourcePathIdx, setSourcePathIdx] = useState(0);
   // The user's camera pick; `camera` below resolves it against the configured selection
@@ -469,6 +471,7 @@ export default function ImagePairViewer({ backendUrl = "/backend", config, onFil
             <Button className="w-full" onClick={() => runProcessing(cameraKey, index, sourcePathIdx, true, undefined, procRequestBounds)} disabled={procLoading || filters.length === 0 || camera === undefined}>
               {procLoading ? "Processing..." : "Test Filters"}
             </Button>
+            {filterSettings}
         </div>
 
         {/* --- TOP-LEVEL CONTROLS --- */}

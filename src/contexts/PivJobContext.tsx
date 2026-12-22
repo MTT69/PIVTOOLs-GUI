@@ -1,41 +1,37 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
-import { fetchJson, postJson, errorMessage, ApiError } from '@/lib/api';
-import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
-import { ConfigPaths, DatasetPaths, jobPanelShown, launchedPaths } from '@/lib/jobPaths';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, Dispatch, MutableRefObject, ReactNode, SetStateAction } from 'react';
+import { fetchJson, postJson, errorMessage, refusedFileOf, ApiError } from '@/lib/api';
+import { ConfigPaths, jobPanelShown, launchedPaths } from '@/lib/jobPaths';
+import {
+  CodeChange, JobLaunch, PivMode, StoredJob, codeChangeOf, listedPairs, readStoredJob, startFailureText,
+} from '@/lib/pivJob';
+import { PreviewSource, PreviewStyle, fetchPreview } from '@/lib/pivPreview';
+import { RunProgress, readRunProgress } from '@/lib/runProgress';
+import type { TestRun } from '@/lib/testRun';
 
 const POLL_INTERVAL_MS = 1000;
 const IMAGE_INTERVAL_MS = 3000;
-const STALE_JOB_HOURS = 24;
 // The console panel only ever shows a tail. Requesting one keeps both the server-side
 // read and the payload flat instead of growing with the length of the run.
 const LOG_TAIL_LINES = 500;
 
-/**
- * How get_uncalibrated_image's 404 begins when the frame's vector file is not on disk yet
- * (`load_piv_result` in `pivtools_gui/plotting/app/shared_utils.py`). The live preview skips that
- * frame until a later poll; every other 404 (a missing coordinates.mat, an unreadable vector
- * file) means a damaged result and is shown as the preview's error.
- */
-const VECTOR_FILE_NOT_WRITTEN = 'PIV result file not found: ';
+/** Where each mode's job is kept in the browser, so that a reloaded page finds it. */
+const STORAGE_KEYS: Record<PivMode, string> = {
+  instantaneous: 'pivtools_instantaneous_job',
+  ensemble: 'pivtools_ensemble_job',
+};
 
-/** True when `e` is get_uncalibrated_image's answer that the frame's vector file is not written yet. */
-function isVectorFileNotWritten(e: unknown): boolean {
-  return e instanceof ApiError && e.status === 404 && e.message.startsWith(VECTOR_FILE_NOT_WRITTEN);
-}
+/** What a run says when the server no longer has it. */
+const JOB_LOST = 'the server no longer has this run (it may have restarted), so its progress cannot be followed; see the output folder';
 
-/** `status` of the backend's 409 when an ensemble resume finds a different PIVTOOLs version (`pivtools_gui/app.py` run_piv). */
-export const CODE_VERSION_CHANGED = 'code_version_changed';
-
-// Storage keys for localStorage persistence
-const STORAGE_KEY_INSTANTANEOUS = 'pivtools_instantaneous_job';
-const STORAGE_KEY_ENSEMBLE = 'pivtools_ensemble_job';
-
+/** The live picture: what it shows (null when there is none) and why it could not be drawn. */
 interface StatusImage {
   src: string | null;
+  source: PreviewSource | null;
   error: string | null;
 }
+const NO_IMAGE: StatusImage = { src: null, source: null, error: null };
 
 // The job's state as /backend/piv_status reports it.
 type JobState = 'running' | 'completed' | 'failed' | 'cancelled';
@@ -73,50 +69,39 @@ function readUnitFailures(units: unknown): UnitFailure[] {
     .map(u => ({ pathIdx: u.path_idx, camera: u.camera, error: u.error ?? null }));
 }
 
-interface PivJobState {
+export interface PivJobState extends JobLaunch {
   jobId: string | null;
   // null until a job has been started in this session.
   jobState: JobState | null;
   // The failed job's error line, from the run itself.
   jobError: string | null;
+  // Why the job did not start, in the backend's words.
+  startError: string | null;
+  // Why the last cancel did not work.
+  cancelError: string | null;
+  // What the last poll could not read; the run itself may be fine.
+  pollError: string | null;
   // Dataset units the run marked failed; the other units still finish.
   failedUnits: UnitFailure[];
   isPolling: boolean;
   isLoading: boolean;
-  progress: number;
+  isCancelling: boolean;
+  // null until the first report.
+  progress: RunProgress | null;
   logs: string;
   statusImage: StatusImage;
-  // Path pairs this job was launched with. Snapshotted at start so that ticking a
-  // checkbox mid-run cannot change the denominator of a job already in flight.
-  activePaths: number[];
-  // The source and base path text of each of those datasets at launch. A finished job's
-  // panel is shown only while the config still holds this text (`jobPanelShown`).
-  launchedPaths: DatasetPaths[];
-  // Dataset-unit progress. datasetNumber/datasetLabel are null once every dataset
-  // is complete and the job is finalising.
-  datasetNumber: number | null;
-  datasetTotal: number;
-  datasetLabel: string | null;
 }
 
-interface PivJobSettings {
-  sourcePathIdx: number;
-  varType: string;
-  cmap: string;
-  lowerLimit: string;
-  upperLimit: string;
+export interface PivJobSettings extends PreviewStyle {
   showStatusImage: boolean;
   activePaths: number[];
 }
 
-interface StoredJobData {
-  jobId: string;
-  timestamp: number;
-  mode: 'instantaneous' | 'ensemble';
-  // Persisted so a page refresh mid-run can resume polling with the same denominator.
-  activePaths: number[];
-  // Persisted so a resumed run is still named by the folders it was launched on.
-  launchedPaths: DatasetPaths[];
+interface StartOptions {
+  /** Resume an ensemble run although PIVTOOLs' version changed since it started (the user confirmed). */
+  allowCodeChange?: boolean;
+  /** Start this test run instead of the full run. */
+  test?: TestRun;
 }
 
 interface PivJobContextType {
@@ -126,11 +111,15 @@ interface PivJobContextType {
    */
   instantaneousJob: PivJobState;
   ensembleJob: PivJobState;
-  /** `allowCodeChange`: resume an ensemble run although PIVTOOLs' version changed since it started (the user confirmed). */
-  startJob: (mode: 'instantaneous' | 'ensemble', settings: PivJobSettings, allowCodeChange?: boolean) => Promise<void>;
-  cancelJob: (mode: 'instantaneous' | 'ensemble') => Promise<void>;
-  resetJob: (mode: 'instantaneous' | 'ensemble') => void;
-  updateSettings: (mode: 'instantaneous' | 'ensemble', settings: Partial<PivJobSettings>) => void;
+  /**
+   * Start a run. Never throws: a refusal lands in the job's `startError`, except a changed code
+   * version on an ensemble resume, which is answered for the page to ask the user about.
+   */
+  startJob: (mode: PivMode, settings: PivJobSettings, options?: StartOptions) => Promise<CodeChange | null>;
+  /** Ask the backend to stop the job. The job's own state then ends it on the page. */
+  cancelJob: (mode: PivMode) => Promise<void>;
+  resetJob: (mode: PivMode) => void;
+  updateSettings: (mode: PivMode, settings: Partial<PivJobSettings>) => void;
   instantaneousSettings: PivJobSettings;
   ensembleSettings: PivJobSettings;
 }
@@ -139,21 +128,23 @@ const defaultJobState: PivJobState = {
   jobId: null,
   jobState: null,
   jobError: null,
+  startError: null,
+  cancelError: null,
+  pollError: null,
   failedUnits: [],
   isPolling: false,
   isLoading: false,
-  progress: 0,
+  isCancelling: false,
+  progress: null,
   logs: '',
-  statusImage: { src: null, error: null },
+  statusImage: NO_IMAGE,
   activePaths: [],
   launchedPaths: [],
-  datasetNumber: null,
-  datasetTotal: 0,
-  datasetLabel: null,
+  cameras: [],
+  test: null,
 };
 
 const defaultSettings: PivJobSettings = {
-  sourcePathIdx: 0,
   varType: 'ux',
   cmap: 'default',
   lowerLimit: '',
@@ -161,24 +152,6 @@ const defaultSettings: PivJobSettings = {
   showStatusImage: true,
   activePaths: [],
 };
-
-/**
- * Add the preview's typed colour limits to its image request. A blank box is left out
- * (the backend picks that limit); text that is not a number throws, naming the box, so
- * the preview says so rather than drawing without the limit the user typed.
- */
-function appendPreviewLimits(params: URLSearchParams, settings: PivJobSettings) {
-  const boxes = [
-    ['lower_limit', 'Lower limit', settings.lowerLimit],
-    ['upper_limit', 'Upper limit', settings.upperLimit],
-  ] as const;
-  for (const [field, label, text] of boxes) {
-    if (text.trim() === '') continue;
-    const typed = parseNumberField(text, ANY_NUMBER);
-    if (!typed.ok) throw new Error(`${label}: ${typed.error}`);
-    params.set(field, String(typed.value));
-  }
-}
 
 const PivJobContext = createContext<PivJobContextType | null>(null);
 
@@ -188,6 +161,161 @@ export function usePivJobContext() {
     throw new Error('usePivJobContext must be used within a PivJobProvider');
   }
   return context;
+}
+
+/** Keep `value` readable from a poll loop that outlives the render it started in. */
+function useLatest<T>(value: T): MutableRefObject<T> {
+  const ref = useRef(value);
+  useEffect(() => {
+    ref.current = value;
+  }, [value]);
+  return ref;
+}
+
+/**
+ * Follow one mode's running job: its state, progress, log and failed datasets once a second and,
+ * for an instantaneous job while its tab is open, a picture of its vectors every few seconds. (An
+ * ensemble run writes one result per pass, which is not readable until the run is complete.)
+ */
+function useJobPolling(
+  mode: PivMode,
+  job: PivJobState,
+  setJob: Dispatch<SetStateAction<PivJobState>>,
+  settings: PivJobSettings,
+  activeTab: string | undefined,
+) {
+  const settingsRef = useLatest(settings);
+  const activeTabRef = useLatest(activeTab);
+  const { isPolling, jobId, activePaths, cameras, test } = job;
+
+  useEffect(() => {
+    if (!isPolling || !jobId) return;
+
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let camera = cameras[0];
+    // When the picture was last drawn, and with what settings: a change redraws it at once.
+    let drawnAt = 0;
+    let drawnStyle = '';
+
+    // What a failed request says on the page. A refused config.yaml is shown by the page itself.
+    const failure = (what: string, e: unknown): string | null => {
+      console.error(`${what}: ${errorMessage(e)}`);
+      return refusedFileOf(e) ? null : `${what}: ${errorMessage(e)}`;
+    };
+
+    // Committed on its own, so that the log does not wait for the directory scan.
+    const pollLogs = async () => {
+      try {
+        const data = await fetchJson(`/backend/piv_logs?job_id=${jobId}&lines=${LOG_TAIL_LINES}`);
+        if (cancelled) return;
+        const newLogs = data.logs || '';
+        // Bail out of the re-render (and the auto-scroll effect) when unchanged.
+        setJob(prev => (prev.logs === newLogs ? prev : { ...prev, logs: newLogs }));
+      } catch (error) {
+        console.error('Failed to fetch PIV logs:', errorMessage(error));
+      }
+    };
+
+    const drawPreview = async (dataset: number, pairs: number[]): Promise<StatusImage | null> => {
+      const { showStatusImage, varType, cmap, lowerLimit, upperLimit } = settingsRef.current;
+      if (!showStatusImage || activeTabRef.current !== 'instantaneous' || pairs.length === 0) return null;
+      const style: PreviewStyle = { varType, cmap, lowerLimit, upperLimit };
+      const styleKey = JSON.stringify(style);
+      if (styleKey === drawnStyle && Date.now() - drawnAt < IMAGE_INTERVAL_MS) return null;
+      const source = { dataset, camera, pair: pairs[Math.floor(Math.random() * pairs.length)] };
+      try {
+        const src = await fetchPreview(source, style, test?.end ?? null);
+        if (src === null) return null;
+        drawnAt = Date.now();
+        drawnStyle = styleKey;
+        return { src, source, error: null };
+      } catch (e) {
+        return { src: null, source: null, error: `Image Error: ${errorMessage(e)}` };
+      }
+    };
+
+    const pollJob = async () => {
+      let pollError: string | null = null;
+      // Asked first, so that an ended job's counts are read after its last pair.
+      let jobState: JobState | null = null; // null: this poll could not tell
+      let jobError: string | null = null;
+      try {
+        const status = await fetchJson(`/backend/piv_status?job_id=${jobId}`);
+        jobState = readJobState(status);
+        jobError = status.error ?? null;
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          jobState = 'failed';
+          jobError = JOB_LOST;
+        } else {
+          pollError = failure('The state of the run could not be read', e);
+        }
+      }
+
+      let progress: RunProgress | null = null;
+      if (jobError !== JOB_LOST) {
+        try {
+          progress = readRunProgress(await fetchJson(`/backend/piv_progress?job_id=${jobId}`));
+          camera = progress.camera ?? camera;
+        } catch (e) {
+          pollError ??= failure('The progress of the run could not be read', e);
+        }
+      }
+
+      let failedUnits: UnitFailure[] | null = null;
+      let image: StatusImage | null = null;
+      try {
+        const params = new URLSearchParams({ active_paths: activePaths.join(','), camera: String(camera), job_id: jobId });
+        if (test) params.set('test', test.end);
+        const count = await fetchJson(`/backend/get_uncalibrated_count?${params.toString()}`);
+        // The route answers for the mode config.yaml holds now, which follows the open tab. An
+        // answer about the other mode's folders says nothing about this job.
+        if ((count.mode === 'ensemble') === (mode === 'ensemble')) {
+          failedUnits = readUnitFailures(count.units);
+          if (mode === 'instantaneous' && !cancelled && count.current_dataset_idx !== null) {
+            image = await drawPreview(count.current_dataset_idx, listedPairs(count.files));
+          }
+        }
+      } catch (e) {
+        pollError ??= failure('The output folder of the run could not be read', e);
+      }
+
+      // The effect can tear down while these are in flight (a new job started straight after
+      // this one), and this job's result must not land on another job's state.
+      if (cancelled) return;
+
+      // The job's own state decides the end, never its progress: a failed run stops short of
+      // 100 % and must still end the poll and say so.
+      const ended = jobState !== null && jobState !== 'running';
+      // A test's result is shown only here, so a later reload must still find it.
+      if (ended && test === null) localStorage.removeItem(STORAGE_KEYS[mode]);
+
+      setJob(prev => ({
+        ...prev,
+        jobState: jobState ?? prev.jobState,
+        jobError: jobState !== null ? jobError : prev.jobError,
+        pollError,
+        progress: progress ?? prev.progress,
+        failedUnits: failedUnits ?? prev.failedUnits,
+        statusImage: image ?? prev.statusImage,
+        isPolling: !ended,
+        isCancelling: prev.isCancelling && !ended,
+      }));
+    };
+
+    // Self-scheduling: a tick slower than the interval cannot stack on the next one.
+    const tick = async () => {
+      await Promise.all([pollJob(), pollLogs()]);
+      if (!cancelled) timeoutId = setTimeout(tick, POLL_INTERVAL_MS);
+    };
+    void tick();
+
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [mode, setJob, settingsRef, activeTabRef, isPolling, jobId, activePaths, cameras, test]);
 }
 
 interface PivJobProviderProps {
@@ -203,7 +331,7 @@ interface PivJobProviderProps {
 }
 
 export function PivJobProvider({ children, config, activeTab, onJobComplete }: PivJobProviderProps) {
-  const configPaths: ConfigPaths = config.paths;
+  const configPaths: ConfigPaths & { camera_numbers: number[] } = config.paths;
   // Job state for both modes
   const [instantaneousJob, setInstantaneousJob] = useState<PivJobState>(defaultJobState);
   const [ensembleJob, setEnsembleJob] = useState<PivJobState>(defaultJobState);
@@ -212,31 +340,15 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
   const [instantaneousSettings, setInstantaneousSettings] = useState<PivJobSettings>(defaultSettings);
   const [ensembleSettings, setEnsembleSettings] = useState<PivJobSettings>(defaultSettings);
 
-  // Refs for polling to avoid stale closures
-  // The live status image is the instantaneous run's alone: an ensemble run writes one
-  // result per pass, which the per-frame image route cannot draw, and its Run panel shows
-  // no image.
-  const instantaneousSettingsRef = useRef(instantaneousSettings);
-  const instantaneousLastImageUpdateRef = useRef<number>(0);
-  const instantaneousAvailableFramesRef = useRef<number[]>([]);
-  const activeTabRef = useRef(activeTab);
-
-  // Track previous settings to detect changes and trigger immediate re-render
-  const instantaneousPrevSettingsRef = useRef<string>('');
-
   // Job-settled notification.
   //
-  // The completion condition (`shouldStopPolling`) is computed inside the
-  // setInstantaneousJob / setEnsembleJob updaters below. Calling out from there would
-  // be a side effect inside a state updater, which React may invoke twice under
-  // StrictMode - so watch the isPolling true -> false transition here instead.
+  // Calling out from inside a state updater would be a side effect there, which React may
+  // invoke twice under StrictMode, so the isPolling true -> false transition is watched here
+  // instead.
   //
   // A cancel also lands here, which is intended: a cancelled run still wrote results,
   // so the config is just as worth refetching as after a clean finish.
-  const onJobCompleteRef = useRef(onJobComplete);
-  useEffect(() => {
-    onJobCompleteRef.current = onJobComplete;
-  }, [onJobComplete]);
+  const onJobCompleteRef = useLatest(onJobComplete);
 
   const instantaneousWasPollingRef = useRef(false);
   useEffect(() => {
@@ -244,7 +356,7 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
       onJobCompleteRef.current?.();
     }
     instantaneousWasPollingRef.current = instantaneousJob.isPolling;
-  }, [instantaneousJob.isPolling]);
+  }, [instantaneousJob.isPolling, onJobCompleteRef]);
 
   const ensembleWasPollingRef = useRef(false);
   useEffect(() => {
@@ -252,493 +364,116 @@ export function PivJobProvider({ children, config, activeTab, onJobComplete }: P
       onJobCompleteRef.current?.();
     }
     ensembleWasPollingRef.current = ensembleJob.isPolling;
-  }, [ensembleJob.isPolling]);
+  }, [ensembleJob.isPolling, onJobCompleteRef]);
 
-  // Keep refs updated
+  // Select every dataset when the list of sources changes. Its text is compared, since the config
+  // is read again after every run: a selection made for a test must still stand for the run after it.
+  const sourcesText = JSON.stringify(configPaths.source_paths);
   useEffect(() => {
-    instantaneousSettingsRef.current = instantaneousSettings;
-    // Detect settings change → reset throttle timer for immediate image update
-    const key = `${instantaneousSettings.varType}|${instantaneousSettings.cmap}|${instantaneousSettings.lowerLimit}|${instantaneousSettings.upperLimit}`;
-    if (instantaneousPrevSettingsRef.current && instantaneousPrevSettingsRef.current !== key) {
-      instantaneousLastImageUpdateRef.current = 0;
-    }
-    instantaneousPrevSettingsRef.current = key;
-  }, [instantaneousSettings]);
-
-  useEffect(() => {
-    activeTabRef.current = activeTab;
-  }, [activeTab]);
-
-  // Initialize active paths from config
-  useEffect(() => {
-    const sourcePaths = config.paths.source_paths;
+    const sourcePaths: string[] = JSON.parse(sourcesText);
     if (sourcePaths.length > 0) {
-      const allPaths = sourcePaths.map((_: any, i: number) => i);
+      const allPaths = sourcePaths.map((_, i) => i);
       setInstantaneousSettings(prev => ({ ...prev, activePaths: allPaths }));
       setEnsembleSettings(prev => ({ ...prev, activePaths: allPaths }));
     }
-  }, [config?.paths?.source_paths]);
+  }, [sourcesText]);
 
-  // Check localStorage for persisted jobs on mount
+  // Find the jobs a page before this one started. One that ended meanwhile is followed too: the
+  // first poll ends it, with its outcome.
   useEffect(() => {
-    const checkStoredJob = async (storageKey: string, mode: 'instantaneous' | 'ensemble') => {
+    const findStoredJob = async (mode: PivMode) => {
+      const key = STORAGE_KEYS[mode];
+      const text = localStorage.getItem(key);
+      if (text === null) return;
+      const stored = readStoredJob(text, Date.now());
+      if (stored === null) {
+        localStorage.removeItem(key);
+        return;
+      }
       try {
-        const stored = localStorage.getItem(storageKey);
-        if (!stored) return;
-
-        const data: StoredJobData = JSON.parse(stored);
-
-        // Check if job is stale (older than 24 hours)
-        const hoursSinceStart = (Date.now() - data.timestamp) / (1000 * 60 * 60);
-        if (hoursSinceStart > STALE_JOB_HOURS) {
-          localStorage.removeItem(storageKey);
+        await fetchJson(`/backend/piv_status?job_id=${stored.jobId}`);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          localStorage.removeItem(key); // the server has restarted since
           return;
         }
-
-        // Query backend to check if job is still running
-        const status = await fetchJson(`/backend/piv_status?job_id=${data.jobId}`);
-        if (readJobState(status) === 'running') {
-          // Progress is reported against the path pairs the job was launched with.
-          // A record without them (written by an older build) cannot be scored, so
-          // drop it rather than resume with a denominator we would have to invent.
-          if (!Array.isArray(data.activePaths) || data.activePaths.length === 0) {
-            console.warn(`Stored ${mode} job ${data.jobId} has no activePaths; not resuming.`);
-            localStorage.removeItem(storageKey);
-            return;
-          }
-          // Likewise the folders it was launched on, which name it while it runs.
-          if (!Array.isArray(data.launchedPaths) || data.launchedPaths.length !== data.activePaths.length) {
-            console.warn(`Stored ${mode} job ${data.jobId} has no launchedPaths; not resuming.`);
-            localStorage.removeItem(storageKey);
-            return;
-          }
-
-          // Job is still running - resume polling
-          const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
-          setJob(prev => ({
-            ...prev,
-            jobId: data.jobId,
-            jobState: 'running',
-            jobError: null,
-            failedUnits: [],
-            isPolling: true,
-            activePaths: data.activePaths,
-            launchedPaths: data.launchedPaths,
-          }));
-        } else {
-          // Job ended while the page was closed - clean up storage
-          localStorage.removeItem(storageKey);
-        }
-      } catch (e) {
-        console.error(`Failed to check stored ${mode} job:`, errorMessage(e));
-        localStorage.removeItem(storageKey);
+        // Any other failure may pass: the poll shows it and keeps asking.
+        console.error(`Failed to check the stored ${mode} job:`, errorMessage(e));
       }
+      const { jobId, activePaths, launchedPaths: launched, cameras, test } = stored;
+      const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
+      // A job started on this page while the question was out is the newer one.
+      setJob(prev => (prev.isPolling || prev.isLoading ? prev : {
+        ...defaultJobState, jobId, activePaths, launchedPaths: launched, cameras, test, jobState: 'running', isPolling: true,
+      }));
     };
-
-    checkStoredJob(STORAGE_KEY_INSTANTANEOUS, 'instantaneous');
-    checkStoredJob(STORAGE_KEY_ENSEMBLE, 'ensemble');
+    void findStoredJob('instantaneous');
+    void findStoredJob('ensemble');
   }, []);
 
-  // Polling effect for instantaneous mode
-  useEffect(() => {
-    if (!instantaneousJob.isPolling || !instantaneousJob.jobId) return;
+  useJobPolling('instantaneous', instantaneousJob, setInstantaneousJob, instantaneousSettings, activeTab);
+  useJobPolling('ensemble', ensembleJob, setEnsembleJob, ensembleSettings, activeTab);
 
-    const jobId = instantaneousJob.jobId;
-    const activePaths = instantaneousJob.activePaths;
-    let cancelled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    // Committed on its own rather than behind a barrier with the directory scan:
-    // the log fetch is cheap and must not inherit the scan's latency.
-    const pollLogs = async () => {
-      try {
-        const data = await fetchJson(`/backend/piv_logs?job_id=${jobId}&lines=${LOG_TAIL_LINES}`);
-        if (cancelled) return;
-        const newLogs = data.logs || '';
-        // Bail out of the re-render (and the auto-scroll effect) when unchanged.
-        setInstantaneousJob(prev => (prev.logs === newLogs ? prev : { ...prev, logs: newLogs }));
-      } catch (error) {
-        console.error('Failed to fetch PIV logs:', errorMessage(error));
-      }
-    };
-
-    const pollStatus = async () => {
-      const settings = instantaneousSettingsRef.current;
-      const currentTab = activeTabRef.current;
-      const isOnPivTab = currentTab === 'instantaneous' || currentTab === 'ensemble';
-
-      try {
-        const params = new URLSearchParams({
-          active_paths: activePaths.join(','),
-          var: settings.varType,
-          is_uncalibrated: '1',
-        });
-        if (settings.cmap !== 'default') params.set('cmap', settings.cmap);
-        params.set('job_id', jobId);
-
-        const [statusResult, jobStatusResult] = await Promise.allSettled([
-          fetchJson(`/backend/get_uncalibrated_count?${params.toString()}`),
-          fetchJson(`/backend/piv_status?job_id=${jobId}`),
-        ]);
-        // One endpoint failing is tolerated (the other's data still lands); both
-        // failing means the backend is unreachable — surface it via the catch below.
-        if (statusResult.status === 'rejected' && jobStatusResult.status === 'rejected') {
-          throw statusResult.reason;
-        }
-
-        // The effect can tear down while these are in flight (cancel, or a new job
-        // started straight after this one). Anything below would be this job's
-        // result written over a different job's state.
-        if (cancelled) return;
-
-        // null means "this poll told us nothing": keep polling and keep the last state.
-        let jobState: JobState | null = null;
-        let jobError: string | null = null;
-        if (jobStatusResult.status === 'fulfilled') {
-          jobState = readJobState(jobStatusResult.value);
-          jobError = jobStatusResult.value.error ?? null;
-        } else {
-          console.error(`PIV job status poll failed: ${errorMessage(jobStatusResult.reason)}`);
-        }
-
-        // null means "this poll told us nothing" — keep the previous value instead
-        // of dropping the bar to zero on a transient failure.
-        let currentProgress: number | null = null;
-        let datasetInfo: { number: number | null; total: number; label: string | null } | null = null;
-        let currentDatasetIdx: number | null = null;
-        let availableFrames: number[] = [];
-        let failedUnits: UnitFailure[] | null = null;
-
-        if (statusResult.status === 'fulfilled') {
-          const data = statusResult.value;
-          currentProgress = Math.round(data.percent ?? 0);
-          failedUnits = readUnitFailures(data.units);
-          datasetInfo = {
-            number: data.dataset_number ?? null,
-            total: data.total ?? 0,
-            label: data.current_dataset_label ?? null,
-          };
-          currentDatasetIdx = data.current_dataset_idx ?? null;
-
-          if (data.files && Array.isArray(data.files)) {
-            availableFrames = data.files.map((f: string) => {
-              const match = f.match(/(\d+)\.mat$/);
-              return match ? parseInt(match[1], 10) : null;
-            }).filter((n: number | null) => n !== null) as number[];
-            availableFrames.sort((a, b) => a - b);
-            instantaneousAvailableFramesRef.current = availableFrames;
-          }
-        } else {
-          console.error(`PIV progress poll failed: ${errorMessage(statusResult.reason)}`);
-        }
-
-        // Update status image — only when on PIV tab and interval elapsed
-        let newStatusImage: StatusImage | null = null; // null means "keep existing"
-        const now = Date.now();
-        const timeSinceLastUpdate = now - instantaneousLastImageUpdateRef.current;
-
-        if (isOnPivTab && settings.showStatusImage && availableFrames.length > 0 && currentDatasetIdx !== null) {
-          if (instantaneousLastImageUpdateRef.current === 0 || timeSinceLastUpdate >= IMAGE_INTERVAL_MS) {
-            // Pick a random frame from the available set
-            const randomIdx = Math.floor(Math.random() * availableFrames.length);
-            const frameToShow = availableFrames[randomIdx];
-
-            // The image route reads only the fields of the drawing it makes and
-            // refuses any other by name, so the count's active_paths and job_id stay
-            // off it. The preview follows the dataset being written rather than
-            // always showing the first one, which is finished for most of a multi-run.
-            const imageParams = new URLSearchParams(params);
-            imageParams.delete('active_paths');
-            imageParams.delete('job_id');
-            imageParams.set('base_path_idx', String(currentDatasetIdx));
-            imageParams.set('index', String(frameToShow));
-            try {
-              appendPreviewLimits(imageParams, settings);
-              const data = await fetchJson(`/backend/plot/get_uncalibrated_image?${imageParams.toString()}`);
-              if (data.image) {
-                newStatusImage = { src: data.image, error: null };
-                instantaneousLastImageUpdateRef.current = now;
-              }
-            } catch (imageErr) {
-              if (!isVectorFileNotWritten(imageErr)) {
-                newStatusImage = { src: null, error: `Image Error: ${errorMessage(imageErr)}` };
-              }
-            }
-          }
-        }
-
-        // Re-checked: the status-image fetch above is another await point.
-        if (cancelled) return;
-
-        setInstantaneousJob(prev => {
-          const newProgress = currentProgress ?? prev.progress;
-          // The job's own state decides the end, never the progress figure: a failed
-          // run can stop short of 100 % and must still end the poll and say so.
-          const shouldStopPolling = jobState !== null && jobState !== 'running';
-
-          if (shouldStopPolling) {
-            localStorage.removeItem(STORAGE_KEY_INSTANTANEOUS);
-          }
-
-          return {
-            ...prev,
-            progress: newProgress,
-            jobState: jobState ?? prev.jobState,
-            jobError: jobState !== null ? jobError : prev.jobError,
-            failedUnits: failedUnits ?? prev.failedUnits,
-            ...(datasetInfo
-              ? {
-                  datasetNumber: datasetInfo.number,
-                  datasetTotal: datasetInfo.total,
-                  datasetLabel: datasetInfo.label,
-                }
-              : {}),
-            // Only update statusImage if we fetched a new one (newStatusImage !== null)
-            statusImage: newStatusImage !== null ? newStatusImage : prev.statusImage,
-            isPolling: !shouldStopPolling,
-          };
-        });
-      } catch (error) {
-        console.error('PIV status poll failed:', errorMessage(error));
-        if (cancelled) return;
-        setInstantaneousJob(prev => ({
-          ...prev,
-          statusImage: { src: null, error: 'Polling failed. Check connection.' },
-        }));
-      }
-    };
-
-    // Self-scheduling: a tick slower than the interval cannot stack on the next one.
-    const tick = async () => {
-      await Promise.all([pollStatus(), pollLogs()]);
-      if (!cancelled) timeoutId = setTimeout(tick, POLL_INTERVAL_MS);
-    };
-    tick();
-
-    return () => {
-      cancelled = true;
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [instantaneousJob.isPolling, instantaneousJob.jobId, instantaneousJob.activePaths]);
-
-  // Polling effect for ensemble mode.
-  // Ensemble progress is counted from the run manifests (passes saved per unit),
-  // not from vector files, so its percentage is taken as reported. The job state,
-  // failed units, log handling and the active_paths parameter work as in
-  // instantaneous.
-  useEffect(() => {
-    if (!ensembleJob.isPolling || !ensembleJob.jobId) return;
-
-    const jobId = ensembleJob.jobId;
-    const activePaths = ensembleJob.activePaths;
-    let cancelled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    const pollLogs = async () => {
-      try {
-        const data = await fetchJson(`/backend/piv_logs?job_id=${jobId}&lines=${LOG_TAIL_LINES}`);
-        if (cancelled) return;
-        const newLogs = data.logs || '';
-        setEnsembleJob(prev => (prev.logs === newLogs ? prev : { ...prev, logs: newLogs }));
-      } catch (error) {
-        console.error('Failed to fetch ensemble logs:', errorMessage(error));
-      }
-    };
-
-    const pollStatus = async () => {
-      try {
-        const params = new URLSearchParams({
-          active_paths: activePaths.join(','),
-          job_id: jobId,
-        });
-
-        const [statusResult, jobStatusResult] = await Promise.allSettled([
-          fetchJson(`/backend/get_uncalibrated_count?${params.toString()}`),
-          fetchJson(`/backend/piv_status?job_id=${jobId}`),
-        ]);
-        // One endpoint failing is tolerated (the other's data still lands); both
-        // failing means the backend is unreachable — surface it via the catch below.
-        if (statusResult.status === 'rejected' && jobStatusResult.status === 'rejected') {
-          throw statusResult.reason;
-        }
-
-        // See the instantaneous effect: a late commit would land on another job.
-        if (cancelled) return;
-
-        let jobState: JobState | null = null;
-        let jobError: string | null = null;
-        if (jobStatusResult.status === 'fulfilled') {
-          jobState = readJobState(jobStatusResult.value);
-          jobError = jobStatusResult.value.error ?? null;
-        } else {
-          console.error(`Ensemble job status poll failed: ${errorMessage(jobStatusResult.reason)}`);
-        }
-
-        let currentProgress = 0;
-        let failedUnits: UnitFailure[] | null = null;
-        if (statusResult.status === 'fulfilled') {
-          const data = statusResult.value;
-          currentProgress = Math.round(data.percent ?? 0);
-          failedUnits = readUnitFailures(data.units);
-        } else {
-          console.error(`Ensemble progress poll failed: ${errorMessage(statusResult.reason)}`);
-        }
-
-        setEnsembleJob(prev => {
-          const newProgress = Math.max(prev.progress, currentProgress);
-          // As in instantaneous: the job's own state ends the poll, not the progress.
-          const shouldStopPolling = jobState !== null && jobState !== 'running';
-
-          if (shouldStopPolling) {
-            localStorage.removeItem(STORAGE_KEY_ENSEMBLE);
-          }
-
-          return {
-            ...prev,
-            progress: newProgress,
-            jobState: jobState ?? prev.jobState,
-            jobError: jobState !== null ? jobError : prev.jobError,
-            failedUnits: failedUnits ?? prev.failedUnits,
-            isPolling: !shouldStopPolling,
-          };
-        });
-      } catch (error) {
-        console.error('Ensemble status poll failed:', errorMessage(error));
-        if (cancelled) return;
-        setEnsembleJob(prev => ({
-          ...prev,
-          statusImage: { src: null, error: 'Polling failed. Check connection.' },
-        }));
-      }
-    };
-
-    const tick = async () => {
-      await Promise.all([pollStatus(), pollLogs()]);
-      if (!cancelled) timeoutId = setTimeout(tick, POLL_INTERVAL_MS);
-    };
-    tick();
-
-    return () => {
-      cancelled = true;
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [ensembleJob.isPolling, ensembleJob.jobId, ensembleJob.activePaths]);
-
-  const startJob = useCallback(async (mode: 'instantaneous' | 'ensemble', settings: PivJobSettings, allowCodeChange = false) => {
+  const startJob = useCallback(async (mode: PivMode, settings: PivJobSettings, options: StartOptions = {}) => {
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
-    const storageKey = mode === 'instantaneous' ? STORAGE_KEY_INSTANTANEOUS : STORAGE_KEY_ENSEMBLE;
-    // The folder text the run is launched on, as saved now (the backend reads the same file).
-    const launched = launchedPaths(settings.activePaths, configPaths);
-
-    setJob(prev => ({
-      ...prev,
-      launchedPaths: launched,
-      isLoading: true,
-      statusImage: { src: null, error: null },
-      progress: 0,
-      logs: '',
-      jobState: null,
-      jobError: null,
-      failedUnits: [],
-      datasetNumber: null,
-      datasetTotal: 0,
-      datasetLabel: null,
-    }));
-
-    // Reset the status image's refs
-    if (mode === 'instantaneous') {
-      instantaneousLastImageUpdateRef.current = 0;
-      instantaneousAvailableFramesRef.current = [];
-    }
+    // What the run is launched on, as saved now (the backend reads the same file). Later
+    // changes on the page must not change what this job is said to run on.
+    const launch: JobLaunch = {
+      activePaths: settings.activePaths,
+      launchedPaths: launchedPaths(settings.activePaths, configPaths),
+      cameras: configPaths.camera_numbers,
+      test: options.test ?? null,
+    };
+    setJob({ ...defaultJobState, ...launch, isLoading: true });
 
     try {
-      const data = await postJson('/backend/run_piv', {
-        sourcePathIdx: settings.sourcePathIdx,
+      const { job_id: jobId } = await postJson('/backend/run_piv', {
         active_paths: settings.activePaths,
-        mode: mode,
-        allow_code_change: allowCodeChange,
-      });
-      const jobId = data.job_id;
-
-      // Store job ID in localStorage for persistence across page refresh
-      const storedData: StoredJobData = {
-        jobId,
-        timestamp: Date.now(),
         mode,
-        activePaths: settings.activePaths,
-        launchedPaths: launched,
-      };
-      localStorage.setItem(storageKey, JSON.stringify(storedData));
-
-      setJob(prev => ({
-        ...prev,
-        jobId,
-        jobState: 'running',
-        isLoading: false,
-        isPolling: true,
-        // Snapshot: the job's denominator must not follow later checkbox changes.
-        activePaths: settings.activePaths,
-      }));
+        allow_code_change: options.allowCodeChange ?? false,
+        ...(launch.test ? { test: launch.test.end } : {}),
+      });
+      const stored: StoredJob = { ...launch, jobId, timestamp: Date.now() };
+      localStorage.setItem(STORAGE_KEYS[mode], JSON.stringify(stored));
+      setJob(prev => ({ ...prev, jobId, jobState: 'running', isLoading: false, isPolling: true }));
+      return null;
     } catch (error) {
-      // A version change on resume is a question for the user (RunPIV asks it), not a failure.
-      const versionChanged = error instanceof ApiError && error.body?.status === CODE_VERSION_CHANGED;
+      const codeChange = codeChangeOf(error);
       setJob(prev => ({
         ...prev,
         isLoading: false,
-        statusImage: { src: null, error: versionChanged ? null : `Failed to start PIV: ${errorMessage(error)}` },
+        startError: codeChange ? null : startFailureText(error),
       }));
-      throw error;
+      return codeChange;
     }
   }, [configPaths]);
 
-  const cancelJob = useCallback(async (mode: 'instantaneous' | 'ensemble') => {
-    const job = mode === 'instantaneous' ? instantaneousJob : ensembleJob;
+  const cancelJob = useCallback(async (mode: PivMode) => {
+    const jobId = mode === 'instantaneous' ? instantaneousJob.jobId : ensembleJob.jobId;
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
-    const storageKey = mode === 'instantaneous' ? STORAGE_KEY_INSTANTANEOUS : STORAGE_KEY_ENSEMBLE;
+    if (!jobId) return;
 
-    if (!job.jobId) return;
-
-    setJob(prev => ({ ...prev, isLoading: true }));
-
+    setJob(prev => ({ ...prev, isCancelling: true, cancelError: null }));
     try {
-      await postJson('/backend/cancel_run', { job_id: job.jobId });
-
-      localStorage.removeItem(storageKey);
-
-      setJob(prev => ({
-        ...prev,
-        isPolling: false,
-        isLoading: false,
-        progress: 0,
-        jobState: 'cancelled',
-        jobError: null,
-        jobId: null,
-        datasetNumber: null,
-        datasetTotal: 0,
-        datasetLabel: null,
-      }));
+      // Answers once every process of the run has ended, which can take some seconds. The next
+      // poll then ends the job, with its counts where they stopped.
+      await postJson('/backend/cancel_run', { job_id: jobId });
     } catch (error) {
-      setJob(prev => ({ ...prev, isLoading: false }));
-      throw error;
+      setJob(prev => (prev.jobId === jobId
+        ? { ...prev, isCancelling: false, cancelError: errorMessage(error) }
+        : prev));
     }
   }, [instantaneousJob.jobId, ensembleJob.jobId]);
 
-  const updateSettings = useCallback((mode: 'instantaneous' | 'ensemble', newSettings: Partial<PivJobSettings>) => {
+  const updateSettings = useCallback((mode: PivMode, newSettings: Partial<PivJobSettings>) => {
     const setSettings = mode === 'instantaneous' ? setInstantaneousSettings : setEnsembleSettings;
     setSettings(prev => ({ ...prev, ...newSettings }));
   }, []);
 
-  const resetJob = useCallback((mode: 'instantaneous' | 'ensemble') => {
+  const resetJob = useCallback((mode: PivMode) => {
     const setJob = mode === 'instantaneous' ? setInstantaneousJob : setEnsembleJob;
-
-    // Reset the status image's refs
-    if (mode === 'instantaneous') {
-      instantaneousLastImageUpdateRef.current = 0;
-      instantaneousAvailableFramesRef.current = [];
-    }
-
-    // Reset job state to default (but keep jobId null since we're just clearing the display)
-    setJob({ ...defaultJobState });
+    localStorage.removeItem(STORAGE_KEYS[mode]);
+    setJob(defaultJobState);
   }, []);
 
   // A finished job of other folders shows as no job; its state stays, so setting the folders

@@ -91,20 +91,23 @@ export function parsePairCount(computed: unknown): PairCount {
 /** The pair count to show, or the reason there is none, for a Run or Setup panel. */
 export interface PairStatus {
   pairs: number | null;
+  /** Pairs in one loop. */
+  perLoop: number | null;
   error: string | null;
 }
 
 /**
  * `parsePairCount` for display: a refusal's message, or a contract fault worded as an
- * unreadable count, becomes `error`, which blocks Run; `pairs` is null until counted.
+ * unreadable count, becomes `error`, which blocks Run; the counts are null until counted.
  */
 export function pairStatus(computed: unknown): PairStatus {
   let pc: PairCount;
   try {
     pc = parsePairCount(computed);
   } catch (e) {
-    return { pairs: null, error: `The pair count from the backend is unreadable: ${errorMessage(e)}` };
+    return { pairs: null, perLoop: null, error: `The pair count from the backend is unreadable: ${errorMessage(e)}` };
   }
-  if (pc.state === 'refused') return { pairs: null, error: pc.error };
-  return { pairs: pc.state === 'counted' ? pc.pairs : null, error: null };
+  if (pc.state === 'refused') return { pairs: null, perLoop: null, error: pc.error };
+  if (pc.state === 'unloaded') return { pairs: null, perLoop: null, error: null };
+  return { pairs: pc.pairs, perLoop: pc.perLoop, error: null };
 }

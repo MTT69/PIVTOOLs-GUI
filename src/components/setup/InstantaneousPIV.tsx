@@ -18,6 +18,7 @@ import OutlierDetectionSettings from "@/components/shared/OutlierDetectionSettin
 import InfillingSettings from "@/components/shared/InfillingSettings";
 import PerformanceSettings from "@/components/shared/PerformanceSettings";
 import GainNormalisationToggle from "@/components/shared/GainNormalisationToggle";
+import FilterPicturesToggle from "@/components/shared/FilterPicturesToggle";
 import CameraSelectionSummary from "@/components/shared/CameraSelectionSummary";
 import { useNumberField } from "@/hooks/useNumberField";
 import { WHOLE_NUMBER } from "@/lib/numberField";
@@ -85,6 +86,7 @@ export default function InstantaneousPIV({ config, updateConfig, onGoToSetup }: 
         backendUrl="/backend"
         config={config}
         updateConfig={updateConfig}
+        filterSettings={<FilterPicturesToggle config={config} updateConfigValue={updateConfigValue} />}
       />
 
       <Card>
