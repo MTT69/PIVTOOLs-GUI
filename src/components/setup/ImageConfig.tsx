@@ -986,7 +986,8 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
                     {rawPatterns.map((p, i) => {
                       const patternSummary = validation.patterns[i];
                       const isValid = patternSummary?.valid;
-                      const hasValidation = patternSummary !== undefined && validation.checked;
+                      // With no particle images yet there is nothing for a pattern to match or miss.
+                      const hasValidation = patternSummary !== undefined && validation.checked && validation.noImagesNote === null;
 
                       return (
                         <div key={i} className="space-y-1">
@@ -1096,7 +1097,8 @@ export default function ImageConfig({ config, updateConfig, validation, fill }: 
             </div>
           </div>
 
-          {imageType !== "lavision_set" && (
+          {/* The Directories card, just above, already says there are no particle images yet. */}
+          {imageType !== "lavision_set" && validation.noImagesNote === null && (
             <div className="mt-4">
               <ValidationAlert validation={validation} />
             </div>

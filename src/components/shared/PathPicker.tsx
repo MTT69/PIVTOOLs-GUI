@@ -9,7 +9,7 @@ import { errorMessage } from "@/lib/api";
 import { sanitizePath } from "@/lib/sourcePath";
 import { cn } from "@/lib/utils";
 import {
-  CompletionItem, PickerMode, RecentPick, addRecent, browserStorage, cameraTag, fetchCompletion, folderTags,
+  CompletionItem, PickerMode, RecentPick, addRecent, baseForSource, browserStorage, cameraTag, fetchCompletion, folderTags,
   intoFolder, leaveCommit, parentByText, pickedPath, recordingSummary, suggestionKeyAction, suggestionsFor,
 } from "@/lib/sourcePicker";
 import { BrowseDialog } from "./BrowseDialog";
@@ -34,6 +34,11 @@ export interface PathPickerProps {
    */
   onPick: (path: string, detectPath: string) => void;
   /**
+   * Setup's source box: Browse's main button then uses one pick for the source and the base
+   * path (`base`, `baseForSource`), and `onPick` is its "Use as source only".
+   */
+  onPickBoth?: (path: string, detectPath: string, base: string) => void;
+  /**
    * The user typed in the box and left it (by Tab, mouse or Browse), sanitized. Fires once
    * per edit, only after typing since the last pick or leave, so a page load or a click
    * through the box never fires it.
@@ -56,7 +61,7 @@ export interface PathPickerProps {
  * dropped.
  */
 export function PathPicker({
-  value, onChange, onPick, onBlurPath, mode = "source", placeholder, id,
+  value, onChange, onPick, onPickBoth, onBlurPath, mode = "source", placeholder, id,
   "aria-label": ariaLabel, dialogTitle, className,
 }: PathPickerProps) {
   const [items, setItems] = useState<CompletionItem[]>([]);
@@ -112,15 +117,27 @@ export function PathPicker({
     }, SUGGEST_DEBOUNCE_MS);
   }, [mode, clearSuggestions]);
 
-  /** Commit a pick: `detectRaw` is what detection reads, `raw` itself unless a run was picked. */
-  const pick = (raw: string, recent: RecentPick | null, detectRaw: string = raw) => {
+  /** Show a picked path in the box and hand it to `commit`, sanitized. */
+  const settle = (raw: string, commit: (path: string) => void) => {
     const path = sanitizePath(raw);
     if (!path) return;
     clearSuggestions();
     editedRef.current = false;
-    if (recent) addRecent(browserStorage(), recent);
     onChange(path);
-    onPick(path, sanitizePath(detectRaw));
+    commit(path);
+  };
+
+  /** Commit a suggestion or typed text, which is also what detection reads. */
+  const pick = (raw: string, recent: RecentPick | null) => settle(raw, (path) => {
+    if (recent) addRecent(browserStorage(), recent);
+    onPick(path, path);
+  });
+
+  /** Commit Browse's pick (it keeps its own recents). */
+  const pickBrowsed = (picked: RecentPick, commit: (path: string, detectPath: string) => void) => {
+    pickedInDialogRef.current = true;
+    const target = pickedPath(picked);
+    settle(target.save, (path) => commit(path, sanitizePath(target.detect)));
   };
 
   const pickSuggestion = (path: string | null) => {
@@ -240,11 +257,10 @@ export function PathPicker({
         start={browseFrom}
         mode={mode}
         title={dialogTitle ?? (mode === "source" ? "Choose a source" : "Choose a folder")}
-        onPick={(recent) => {
-          pickedInDialogRef.current = true;
-          const target = pickedPath(recent);
-          pick(target.save, null, target.detect);
-        }}
+        onPick={(picked) => pickBrowsed(picked, onPick)}
+        onPickBoth={onPickBoth && ((picked) => pickBrowsed(
+          picked, (path, detectPath) => onPickBoth(path, detectPath, baseForSource(picked)),
+        ))}
         onCloseAutoFocus={(event) => {
           if (pickedInDialogRef.current) return;
           event.preventDefault();

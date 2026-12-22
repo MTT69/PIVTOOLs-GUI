@@ -9,6 +9,7 @@ import { mergeUpdatedSections, useConfigUpdate, useConfigWriters, ValidationStat
 import { useSetupFill } from "@/contexts/SourceFillContext";
 import { DiagnosisEntry } from "@/lib/sourceDiagnosis";
 import { errorMessage } from "@/lib/api";
+import { isPathUnset } from "@/lib/particleImages";
 import { CommitKind, PathSave, configIndexOf } from "@/lib/sourceFill";
 import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
 import { datasetRowCount, firstMispairedRow, removeDatasetRow, withNewDatasetRow } from "@/lib/datasetRows";
@@ -159,9 +160,11 @@ export default function Directories({ config, updateConfig, validation, reloadCo
   // A source box commits (a pick, or leaving it after typing): save the boxes, then detect
   // `detectPath` (a picked run's first file, else the path) when the path changed. A later
   // source whose detection names another path is saved again with it, shown in its box.
-  const saveSourceAt = (index: number, path: string, kind: CommitKind, detectPath: string) => {
+  // `bases` goes with the first save only: the second replaces the source alone.
+  const saveSourceAt = (index: number, path: string, kind: CommitKind, detectPath: string, bases?: readonly string[]) => {
     const next = withSourceAt(sourceDirs, index, path);
     setSourceDirs(next);
+    let unsavedBases = bases;
     void detection.commit({
       kind,
       boxes: next,
@@ -169,9 +172,19 @@ export default function Directories({ config, updateConfig, validation, reloadCo
       detectPath,
       savePaths: (boxes) => {
         setSourceDirs((shown) => withSourceAt(shown, index, boxes[index]));
-        return postPaths({ sources: boxes });
+        const update = { sources: boxes, bases: unsavedBases };
+        unsavedBases = undefined;
+        return postPaths(update);
       },
     });
+  };
+
+  // Browse's "Use for source and base": one save holds the row's source and its base path, so
+  // both are saved or neither is, and then the source is detected as any pick is.
+  const saveSourceAndBaseAt = (index: number, path: string, detectPath: string, base: string) => {
+    const nextBases = withSourceAt(baseDirs, index, base);
+    setBaseDirs(nextBases);
+    saveSourceAt(index, path, 'pick', detectPath, nextBases);
   };
 
   // A base path box commits (a pick, or leaving it after typing): save the base paths.
@@ -236,7 +249,12 @@ export default function Directories({ config, updateConfig, validation, reloadCo
             {Array.from({ length: rows }, (_, index) => {
               const dir = sourceDirs[index] ?? '';
               const configIndex = configIndexOf(sourceDirs, index);
-              const view = dir ? detection.view(sourceDirs, index) : null;
+              const line = dir ? detection.view(sourceDirs, index) : null;
+              // A folder checked and found to have no images yet needs no warning that none were
+              // detected: the grey line under the rows says it.
+              const checked = configIndex === null ? undefined : validation.sources[configIndex];
+              const empty = checked !== undefined && checked.noImages && checked.sourcePath === sanitizePath(dir);
+              const view = empty && line?.tone === 'warning' ? null : line;
               return (
                 <div key={index} className="flex items-start gap-2">
                   <div className="flex-1 min-w-0">
@@ -245,6 +263,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
                         value={dir}
                         onChange={text => setSourceDirs(withSourceAt(sourceDirs, index, text))}
                         onPick={(path, detectPath) => saveSourceAt(index, path, 'pick', detectPath)}
+                        onPickBoth={(path, detectPath, base) => saveSourceAndBaseAt(index, path, detectPath, base)}
                         onBlurPath={path => saveSourceAt(index, path, 'blur', path)}
                         aria-label={`Source ${index + 1}`}
                         placeholder={isSetFile ? "/path/to/your/data.set" : "/path/to/your/raw/images/"}
@@ -283,7 +302,8 @@ export default function Directories({ config, updateConfig, validation, reloadCo
                         </div>
                       );
                     })()}
-                    {dir && diagnosisBySource[index]?.sourcePath === sanitizePath(dir) && (
+                    {/* A box with no path chosen yet has no folder to describe. */}
+                    {!isPathUnset(dir) && diagnosisBySource[index]?.sourcePath === sanitizePath(dir) && (
                       <SourceDiagnosis
                         entries={diagnosisBySource[index].entries}
                         onApply={a => applySetupSuggestion(a, { ...configWriters, config, sourcePathIdx: index })}

@@ -19,6 +19,8 @@ import {
   recordingIdentities,
 } from '@/lib/cameraIdentity';
 import { Computed, isCount, parseComputed } from '@/lib/pairCount';
+import { NO_IMAGES_TEXT, isPathUnset, listingHoldsNoImages, noImagesNote } from '@/lib/particleImages';
+import { fetchListing } from '@/lib/sourcePicker';
 import { PivrawAlignmentReport, parsePivrawAlignment } from '@/lib/pivrawAlignment';
 
 /** Validation result for a single pattern (A or B) of one camera */
@@ -57,6 +59,8 @@ export interface SourceValidation {
   /** The source path this result was computed for (stale once the config changes). */
   sourcePath: string;
   valid: boolean;
+  /** Not valid because there are no images yet: no source chosen, or a folder without any. */
+  noImages: boolean;
   /** The request's own failure (e.g. the 400 for a bad source index); `cameras` is then []. */
   requestError: string | null;
   detectedCount: number | null;
@@ -77,6 +81,8 @@ export interface ValidationState {
   valid: boolean;
   checked: boolean;
   error?: string | null;
+  /** The grey line shown in place of `error` when there are only no particle images yet, else null. */
+  noImagesNote: string | null;
   sources: SourceValidation[];
   patterns: PatternSummary[];
   /** Auto-detected frame/file count of source 0 (feeds the num_images auto-fill) */
@@ -188,27 +194,47 @@ function parseCameraDetails(details: unknown): SetupCameraResult[] {
   });
 }
 
-/** Validate one source. Only the request's own failure (`ApiError`) is kept per source. */
-async function validateSource(sourceIdx: number, sourcePath: string): Promise<SourceValidation> {
+/** HTTP statuses the folder listing refuses a path with: not a full or readable path, or missing. */
+const LISTING_REFUSED = [400, 404];
+
+/**
+ * Whether a source that failed validation has no images yet. The folder listing tells a folder
+ * without images from one whose images do not match or do not read, which `validate_files`
+ * says only in words. A path it refuses is not an empty folder: the validation error stands.
+ */
+async function hasNoImages(sourcePath: string): Promise<boolean> {
+  if (isPathUnset(sourcePath)) return true;
   try {
-    const json = await postJson('/backend/validate_files', { source_path_idx: sourceIdx });
-    if (typeof json?.valid !== 'boolean') throw new Error('validate response has no "valid"');
-    return {
-      sourceIdx,
-      sourcePath,
-      valid: json.valid,
-      requestError: null,
-      detectedCount: typeof json.detected_count === 'number' ? json.detected_count : null,
-      cameras: parseCameraDetails(json.details),
-    };
+    return listingHoldsNoImages(await fetchListing(sourcePath));
   } catch (e) {
-    if (!(e instanceof ApiError)) throw e;
-    return { sourceIdx, sourcePath, valid: false, requestError: e.message, detectedCount: null, cameras: [] };
+    if (e instanceof ApiError && LISTING_REFUSED.includes(e.status)) return false;
+    throw e;
   }
 }
 
+/** Validate one source. Only the request's own failure (`ApiError`) is kept per source. */
+async function validateSource(sourceIdx: number, sourcePath: string): Promise<SourceValidation> {
+  let json: Record<string, unknown>;
+  try {
+    json = await postJson('/backend/validate_files', { source_path_idx: sourceIdx });
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e;
+    return { sourceIdx, sourcePath, valid: false, noImages: false, requestError: e.message, detectedCount: null, cameras: [] };
+  }
+  if (typeof json.valid !== 'boolean') throw new Error('validate response has no "valid"');
+  return {
+    sourceIdx,
+    sourcePath,
+    valid: json.valid,
+    noImages: !json.valid && await hasNoImages(sourcePath),
+    requestError: null,
+    detectedCount: typeof json.detected_count === 'number' ? json.detected_count : null,
+    cameras: parseCameraDetails(json.details),
+  };
+}
+
 const IDLE_FIELDS = {
-  sources: [], patterns: [], detectedCount: null, abCountWarning: null, sampleFiles: [],
+  noImagesNote: null, sources: [], patterns: [], detectedCount: null, abCountWarning: null, sampleFiles: [],
   cameraIdentities: NO_IDENTITIES,
 } satisfies Partial<ValidationState>;
 
@@ -286,6 +312,7 @@ function aggregate(sources: SourceValidation[]): ValidationState {
     valid,
     checked: true,
     error,
+    noImagesNote: noImagesNote(sources),
     sources,
     patterns: summarisePatterns(sources),
     detectedCount: sources[0].detectedCount,
@@ -468,8 +495,9 @@ export function useAutoValidation(config: any) {
         idle: true,
         valid: false,
         checked: false,
-        error: sourcePaths === undefined ? null : 'No source path yet.',
+        error: null,
         ...IDLE_FIELDS,
+        noImagesNote: sourcePaths === undefined ? null : NO_IMAGES_TEXT,
       });
       return;
     }
