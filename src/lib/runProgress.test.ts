@@ -4,7 +4,7 @@ import { endedCount, placeText, progressView, readRunProgress } from "@/lib/runP
 const reply = (r: Record<string, unknown> = {}) => ({
   job_id: "piv_1", mode: "instantaneous", test: null, phase: "processing", done: 240, total: 2000, percent: 12,
   elapsed_s: 90.5, remaining_s: 700.2, pass: null, total_passes: null, step_elapsed_s: null,
-  dataset_number: 1, dataset_total: 1, dataset_label: "Speed_10", camera: 1, full_run_estimate_s: null, quiet_s: null, ...r,
+  dataset_number: 1, dataset_total: 1, dataset_label: "Speed_10", camera: 1, quiet_s: null, ...r,
 });
 const view = (r?: Record<string, unknown>) => progressView(readRunProgress(reply(r)));
 const ensemble = (r: Record<string, unknown>) => view({ mode: "ensemble", pass: 2, total_passes: 4, step_elapsed_s: 31, ...r });
