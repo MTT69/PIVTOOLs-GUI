@@ -169,6 +169,8 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
               const jobRun = job?.runs.find((r) => r.index === run.index) ?? null;
               const stage = running && jobRun !== null ? runStageText(jobRun) : null;
               const failed = run.error ?? jobRun?.error ?? null;
+              // A run the job has finished can be decided while the others go on.
+              const held = pair === null || stage !== null;
               return (
                 <TableRow key={run.index}>
                   <TableCell>
@@ -199,7 +201,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                   <TableCell className="text-right space-x-2 whitespace-nowrap">
                     {sheetWaits(sheet) && (
                       <>
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void decide([run.index], "accept")}>Use anyway</Button>
+                        <Button size="sm" variant="outline" disabled={held} onClick={() => void decide([run.index], "accept")}>Use anyway</Button>
                         <Button size="sm" variant="outline" disabled={busy} onClick={() => find([run.index])}>Retry</Button>
                       </>
                     )}
