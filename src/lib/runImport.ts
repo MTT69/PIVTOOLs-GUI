@@ -3,8 +3,7 @@
  * PIVTOOLs acquisition app (backend `pivtools_cli.run_import.import_run`).
  *
  * The GUI always has a config, so the first attempt answers 409 naming every
- * conflict (the config itself, and a calibration `rig.dt` that differs from the
- * run's); the user confirms, and the same request goes again with `force`.
+ * conflict; the user confirms, and the same request goes again with `force`.
  */
 
 import { ApiError, postJson } from './api';

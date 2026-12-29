@@ -29,6 +29,7 @@ import { CameraIdentityProvider } from '@/contexts/CameraIdentityContext';
 import { CalibrationJobProvider } from '@/contexts/CalibrationJobContext';
 import { SourceFillProvider } from '@/contexts/SourceFillContext';
 import { PairCountProvider } from '@/contexts/PairCountContext';
+import { RunFactsProvider } from '@/contexts/RunFactsContext';
 import { onConfigRefused } from '@/lib/api';
 import { fetchConfigBody } from '@/lib/configBody';
 import { ConfigLoadFailure, configLoadFailure, refusalTextLines } from '@/lib/configRefusal';
@@ -302,6 +303,7 @@ export default function Home() {
               
               <CameraIdentityProvider identities={pathValidation.cameraIdentities}>
               <SourceFillProvider config={config} updateConfig={updateConfig}>
+              <RunFactsProvider config={config}>
               <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
                 <TabsList className="grid grid-cols-7 mb-6">
                   <TabsTrigger value="setup" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
@@ -310,14 +312,14 @@ export default function Home() {
                   <TabsTrigger value="masking" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     Masking
                   </TabsTrigger>
+                  <TabsTrigger value="calibration" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
+                    Calibration
+                  </TabsTrigger>
                   <TabsTrigger value="instantaneous" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     PIV
                   </TabsTrigger>
                   <TabsTrigger value="ensemble" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     Ensemble
-                  </TabsTrigger>
-                  <TabsTrigger value="calibration" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
-                    Calibration
                   </TabsTrigger>
                   <TabsTrigger value="results" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     Results
@@ -379,6 +381,7 @@ export default function Home() {
                 </TabsContent>
 
               </Tabs>
+              </RunFactsProvider>
               </SourceFillProvider>
               </CameraIdentityProvider>
             </div>

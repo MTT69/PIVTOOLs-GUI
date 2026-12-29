@@ -22,6 +22,9 @@ import { SourceDiagnosis } from "./SourceDiagnosis";
 import { SourceDetectionNotice } from "./SourceDetectionNotice";
 import { ValidationDetails } from "./ValidationDetails";
 import { RunImport } from "./RunImport";
+import { TimeStepField } from "./TimeStepField";
+import { useRunFacts } from "@/contexts/RunFactsContext";
+import { factsOfRow } from "@/lib/runFacts";
 import { useFeatures } from "@/hooks/useFeatures";
 
 interface DirectoriesProps {
@@ -50,6 +53,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
   // "Import acquisition run" is offered only where the backend runs with PIVTOOLS_ACQUISITION=1.
   const { acquisitionRuns } = useFeatures();
   const detection = useSetupFill();
+  const runFacts = useRunFacts();
   const [sourceDirs, setSourceDirs] = useState<string[]>([]);
   const [baseDirs, setBaseDirs] = useState<string[]>([]);
   // Each list's save status and, when its last save failed, what it said, shown under the heading:
@@ -222,7 +226,8 @@ export default function Directories({ config, updateConfig, validation, reloadCo
           {saveIcon === 'error' && <XCircle className="h-4 w-4 text-red-500" />}
         </CardTitle>
         <CardDescription>
-          One row per dataset: where its raw images are (the source) and where its results are written (the base path).
+          One row per dataset: where its raw images are (the source), where its results are written (the base path),
+          and the time between the two images of a pair, which is saved beside the raw images.
           {isSetFile && <> Point the source at the .set file (not its folder). Its data lives in the folder of the same name next to it.</>}
           {config.images?.image_type === "pivraw" && (
             <> For a PIVTOOLs acquisition run, the source is the run folder (it holds Camera1.pivraw and run.yaml).</>
@@ -242,9 +247,10 @@ export default function Directories({ config, updateConfig, validation, reloadCo
         ) : (
           <>
             {/* pr-12 keeps the headings over their boxes, clear of each row's remove button. */}
-            <div className="grid grid-cols-2 gap-3 pr-12 text-sm font-medium text-gray-700">
+            <div className="grid grid-cols-[1fr_1fr_11rem] gap-3 pr-12 text-sm font-medium text-gray-700">
               <span>{isSetFile ? "Source file" : "Source directory"}</span>
               <span>Base path (results)</span>
+              <span>Time between images (s)</span>
             </div>
             {Array.from({ length: rows }, (_, index) => {
               const dir = sourceDirs[index] ?? '';
@@ -258,7 +264,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
               return (
                 <div key={index} className="flex items-start gap-2">
                   <div className="flex-1 min-w-0">
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-[1fr_1fr_11rem] gap-3">
                       <PathPicker
                         value={dir}
                         onChange={text => setSourceDirs(withSourceAt(sourceDirs, index, text))}
@@ -278,6 +284,7 @@ export default function Directories({ config, updateConfig, validation, reloadCo
                         dialogTitle="Choose a base path (results folder)"
                         placeholder="/path/to/your/output/results/"
                       />
+                      <TimeStepField run={factsOfRow(runFacts.runs, configIndex, sanitizePath(dir))} row={index + 1} />
                     </div>
                     {view && configIndex !== null && (
                       <SourceDetectionNotice
@@ -331,6 +338,12 @@ export default function Directories({ config, updateConfig, validation, reloadCo
           <p role="alert" className="text-sm text-amber-800 bg-amber-50 border border-amber-300 rounded-md p-2">
             Row {mispairedRow + 1} has one box empty. Empty boxes are left out when saving, so the rows below it
             are saved beside another row&apos;s source or base path. Fill the empty box or remove the row.
+          </p>
+        )}
+
+        {runFacts.error !== null && (
+          <p role="alert" className="text-sm text-red-600 whitespace-pre-wrap break-words">
+            The times between images could not be read: {runFacts.error}
           </p>
         )}
 

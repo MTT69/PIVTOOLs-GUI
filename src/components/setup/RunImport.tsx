@@ -74,7 +74,7 @@ export function RunImport({ reloadConfig }: { reloadConfig: () => Promise<void> 
         <p className="text-sm font-semibold">Import acquisition run</p>
         <p className="text-xs text-muted-foreground">
           Replaces this workspace&apos;s config.yaml with one for a run recorded by the PIVTOOLs acquisition app:
-          its cameras, pairing and image count, and <code>rig.dt</code> in the project&apos;s calibration settings.
+          its cameras, pairing and image count. The time between images is read from the recording itself.
         </p>
       </div>
       <div>
