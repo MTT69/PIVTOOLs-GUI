@@ -6,7 +6,7 @@ const run = (index: number, state: string, more = {}) => ({ index, source: `C:\\
 const job = (...runs: object[]) => readSheetJob({ status: 'running', error: null, notes: [], runs });
 const sheet = (more: Partial<Sheet> = {}): Sheet => ({
   z_mm: 0.6, tilt_x_rad: 0, tilt_y_rad: 0, state: 'settled', n_images: 20, window_size: 64, rms_px: 0.1, iterations: 2,
-  copied_from: null, model_fingerprint: 'a', ...more,
+  copied_from: null, model_fingerprint: 'a', corner_shift_px: [[0, 0], [0, 0]], ...more,
 });
 
 describe('readSheetJob', () => {

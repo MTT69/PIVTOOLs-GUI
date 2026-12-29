@@ -22,6 +22,8 @@ export interface Sheet {
   iterations: number | null;
   copied_from: string | null;
   model_fingerprint: string;
+  /** Whole px added to a run pixel to get the calibration's, lower camera first; null at the board. */
+  corner_shift_px: [[number, number], [number, number]] | null;
 }
 
 export interface RunFacts {
