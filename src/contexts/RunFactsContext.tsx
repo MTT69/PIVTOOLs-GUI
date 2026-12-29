@@ -13,6 +13,17 @@ interface RunFactsState {
   reload: () => Promise<void>;
   /** Save the time between images (seconds, null clears it) of `indices`. Throws the backend's refusal. */
   saveTimeStep: (indices: readonly number[], dtS: number | null) => Promise<void>;
+  /** Decide the light sheet of some runs without finding it again. Throws the backend's refusal. */
+  saveSheets: (request: SheetRequest) => Promise<void>;
+}
+
+/** What to take as the sheet of `runs`: the one found, the board's plane, or run `from`'s. */
+export interface SheetRequest {
+  source_path_idx: number;
+  camera_pair: readonly [number, number];
+  runs: readonly number[];
+  action: 'accept' | 'at_board' | 'copy';
+  from?: number;
 }
 
 const RunFactsContext = createContext<RunFactsState | null>(null);
@@ -66,9 +77,14 @@ export function RunFactsProvider({ config, children }: { config: RunListConfig; 
     setRuns((shown) => withUpdatedRuns(shown, reply.runs));
   }, []);
 
+  const saveSheets = useCallback(async (request: SheetRequest) => {
+    const reply = await postJson<RunFactsReply>('/backend/self_calibration/sheet', request);
+    setRuns((shown) => withUpdatedRuns(shown, reply.runs));
+  }, []);
+
   const value = useMemo(
-    () => ({ runs, loading, error, reload, saveTimeStep }),
-    [runs, loading, error, reload, saveTimeStep],
+    () => ({ runs, loading, error, reload, saveTimeStep, saveSheets }),
+    [runs, loading, error, reload, saveTimeStep, saveSheets],
   );
   return <RunFactsContext.Provider value={value}>{children}</RunFactsContext.Provider>;
 }

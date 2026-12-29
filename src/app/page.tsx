@@ -22,6 +22,7 @@ import RunPIV from '@/components/setup/RunPIV';
 import VectorViewer from '@/components/viewer/VectorViewer';
 import VideoMaker from '@/components/viewer/VideoMaker';
 import Masking from '@/components/setup/Masking';
+import SelfCalibration from '@/components/setup/SelfCalibration';
 import { Calibration } from '@/components/setup/Calibration';
 import { useAutoValidation, useConfigUpdate } from '@/hooks/useConfigUpdate';
 import { PivJobProvider, usePivJobContext } from '@/contexts/PivJobContext';
@@ -30,6 +31,7 @@ import { CalibrationJobProvider } from '@/contexts/CalibrationJobContext';
 import { SourceFillProvider } from '@/contexts/SourceFillContext';
 import { PairCountProvider } from '@/contexts/PairCountContext';
 import { RunFactsProvider } from '@/contexts/RunFactsContext';
+import { SelfCalibrationProvider } from '@/contexts/SelfCalibrationContext';
 import { onConfigRefused } from '@/lib/api';
 import { fetchConfigBody } from '@/lib/configBody';
 import { ConfigLoadFailure, configLoadFailure, refusalTextLines } from '@/lib/configRefusal';
@@ -304,8 +306,9 @@ export default function Home() {
               <CameraIdentityProvider identities={pathValidation.cameraIdentities}>
               <SourceFillProvider config={config} updateConfig={updateConfig}>
               <RunFactsProvider config={config}>
+              <SelfCalibrationProvider>
               <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-                <TabsList className="grid grid-cols-7 mb-6">
+                <TabsList className="grid grid-cols-8 mb-6">
                   <TabsTrigger value="setup" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     Setup
                   </TabsTrigger>
@@ -314,6 +317,9 @@ export default function Home() {
                   </TabsTrigger>
                   <TabsTrigger value="calibration" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     Calibration
+                  </TabsTrigger>
+                  <TabsTrigger value="self-calibration" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
+                    Self-calibration
                   </TabsTrigger>
                   <TabsTrigger value="instantaneous" className="data-[state=active]:bg-soton-blue data-[state=active]:text-white">
                     PIV
@@ -364,6 +370,10 @@ export default function Home() {
                   <Calibration config={config} updateConfig={updateConfig} refetchConfig={fetchConfig} />
                 </TabsContent>
 
+                <TabsContent value="self-calibration">
+                  <SelfCalibration config={config} />
+                </TabsContent>
+
                 <TabsContent value="ensemble">
                   <EnsemblePIV config={config} updateConfig={updateConfig} onGoToSetup={goToSetup} />
                 </TabsContent>
@@ -381,6 +391,7 @@ export default function Home() {
                 </TabsContent>
 
               </Tabs>
+              </SelfCalibrationProvider>
               </RunFactsProvider>
               </SourceFillProvider>
               </CameraIdentityProvider>

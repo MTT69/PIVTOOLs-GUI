@@ -3,7 +3,7 @@ import { asksBeforeLeavingSetup } from "@/lib/tabGate";
 
 describe("asksBeforeLeavingSetup", () => {
   it("asks on the way to the tabs that read the particle images", () => {
-    for (const tab of ["masking", "instantaneous", "ensemble"]) {
+    for (const tab of ["masking", "self-calibration", "instantaneous", "ensemble"]) {
       expect(asksBeforeLeavingSetup(tab)).toBe(true);
     }
   });

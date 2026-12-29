@@ -103,7 +103,7 @@ export type JobStart =
   | { kind: 'refused'; error: string };
 
 /**
- * Read a 2xx start response (`/calibration/apply`, `/calibration/self_cal/run`). Some
+ * Read a 2xx start response (`/calibration/apply`, `/self_calibration/run`). Some
  * refusals still answer 200 with `success: false`; a 400 refusal is thrown by `postJson`
  * and the caller treats it the same way. Throws on a malformed response: no boolean
  * `success`, a refusal without an `error` message, or a success without a job id.
