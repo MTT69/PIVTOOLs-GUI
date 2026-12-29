@@ -204,7 +204,7 @@ export default function ConvertCard({ config, updateConfig, type }: ConvertCardP
                   </TableCell>
                   {isStereo && (
                     <TableCell>
-                      {sheet === null ? "On the board" : sheetStateText(sheet)}
+                      {run.error === null && (sheet === null ? "On the board" : sheetStateText(sheet))}
                       {waitsFor !== undefined && <span className="block text-xs text-amber-700">Waits: {waitsFor}</span>}
                     </TableCell>
                   )}

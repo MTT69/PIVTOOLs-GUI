@@ -8,15 +8,17 @@ const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 /**
  * Human list of a job's targets, named by the base paths it was launched on: "all N datasets"
- * when it covers every configured one and those are still the configured folders.
+ * when it covers every configured one and those are still the configured folders. Runs left
+ * waiting are not among them: the job converted nothing for those.
  */
 function targetsText(basePaths: string[], job: CalibrationFamilyJob): string {
-  const datasets = job.datasets;
+  const waiting = new Set((job.status.waiting ?? []).map(run => run.index));
+  const datasets = job.datasets.filter(d => !waiting.has(d));
   if (job.pathsMatch && basePaths.length > 1 && datasets.length === basePaths.length
       && datasets.every((d, i) => d === i)) {
     return `all ${basePaths.length} datasets`;
   }
-  return job.launch.datasets.map(d => (d.base === null ? `#${d.index}` : `#${d.index} ${basename(d.base)}`)).join(", ");
+  return job.launch.datasets.filter(d => !waiting.has(d.index)).map(d => (d.base === null ? `#${d.index}` : `#${d.index} ${basename(d.base)}`)).join(", ");
 }
 
 interface ApplyJobsStatusProps {

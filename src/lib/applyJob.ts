@@ -119,7 +119,9 @@ export function parseJobStart(data: any, where: string): JobStart {
     if (typeof data.error !== 'string' || data.error === '') {
       throw new Error(`${where} refused the job without saying why`);
     }
-    return { kind: 'refused', error: data.error };
+    // A conversion whose every run waits names them: the reasons are what the user acts on.
+    const waiting = data.waiting === undefined ? [] : readWaiting(data.waiting, where);
+    return { kind: 'refused', error: [data.error, ...waiting.map((run) => `${run.label}: ${run.reason}`)].join('\n') };
   }
   if (typeof data.job_id !== 'string' || data.job_id === '') {
     throw new Error(`${where} answered success without a job id`);
