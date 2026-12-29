@@ -9,7 +9,7 @@ import { ANY_NUMBER_OR_AUTO, parseNumberField, type NumberFieldRule } from '@/li
 import type { ViewOverlay } from '@/lib/boardOverlay';
 
 /*
- * The calibration form holds its number settings (Δt, px/mm, board geometry, view count) as
+ * The calibration form holds its number settings (px/mm, board geometry, view count) as
  * text: blank is unset, and the backend then uses the sidecar or says what is missing. The text
  * only ever comes from a number box that committed it (`useNumberField`, which refuses text
  * that does not read) or from a loaded number, so the readers below throw on any other text
@@ -236,6 +236,7 @@ export interface SidecarSettings {
     image_format?: string | null;
     image_type?: string | null;
     n_views?: number | null;
+    depths_mm?: number[] | null;
     zero_based_indexing?: boolean;
     use_camera_subfolders?: boolean;
     camera_subfolders?: string[];
@@ -243,19 +244,35 @@ export interface SidecarSettings {
   rig?: {
     camera?: number;
     camera_pair?: [number, number];
-    dt?: number | null;
     datum_frame?: number;
     interpolator?: string;
     piv_type?: string;
   };
   fit?: {
     fix_k2?: boolean;
-    self_cal_n_images?: number;
+    distortion_model?: string;
   };
   /** The board block (`BoardBlock`), null until one is chosen; read with `readBoardBlock`. */
   board?: unknown;
   methods?: Record<string, Record<string, unknown> | undefined>;
 }
+
+/** The sidecar's `fit.distortion_model` choices: the lens terms a pinhole fits. */
+export const DISTORTION_MODELS = ['full', 'simple', 'none'] as const;
+export type DistortionModel = (typeof DISTORTION_MODELS)[number];
+
+/**
+ * A tab's camera models (`methods.planar.model_type`, `methods.stereo.model_type`). The polynomial
+ * of a stepped or moved board is saved as `straight_lines`, that of one flat view as `polynomial`.
+ */
+export const CAMERA_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
+export type CameraModelType = (typeof CAMERA_MODEL_TYPES)[number];
+
+/** The model types a saved model may stamp for each choice. */
+export const STAMPED_MODEL_TYPES: Record<CameraModelType, readonly string[]> = {
+  polynomial: ['polynomial', 'straight_lines'],
+  pinhole: ['pinhole'],
+};
 
 /** The sidecar's `rig.piv_type` choices: which vectors the calibration is applied to. */
 export const PIV_TYPES = ['instantaneous', 'ensemble'] as const;

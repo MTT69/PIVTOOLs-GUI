@@ -64,7 +64,7 @@ function SettingsFileRefusedDialog({ refusal, open, resetting, resetError, onRes
         </DialogHeader>
         <p className="text-sm text-gray-700">
           Reset settings keeps the file beside your models as settings.refused-&lt;date&gt;.yaml and leaves your
-          models and images untouched. The board, the camera or pair, the planar model type, Δt, the Datum view,
+          models and images untouched. The board, the camera or pair, the camera model, the Datum view,
           the view count, the ChArUco minimum corners and the scale factor come back from the newest saved models
           (a preset board comes back as a custom board of the same geometry). Everything else goes back to its
           default, including the image settings, the fit settings, the interpolator, the data type and the Global

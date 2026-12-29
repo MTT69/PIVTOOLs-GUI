@@ -25,6 +25,7 @@ import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwrit
 import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import { parseJobStart } from '@/lib/applyJob';
 import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
+import { depthsFor, readDepths } from '@/lib/boardDepths';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
@@ -43,6 +44,8 @@ import {
   DetectionsByCamera,
   ModelData,
   SidecarSettings,
+  DISTORTION_MODELS,
+  DistortionModel,
   INTERPOLATORS,
   Interpolator,
   PIV_TYPES,
@@ -56,7 +59,6 @@ import {
   loadedNumberText,
   loadedRequired,
   loadedWhole,
-  numOrNull,
   positiveIntOrNull,
   SETTINGS_NOT_SAVED,
   viewCountMismatch,
@@ -243,7 +245,8 @@ export function useCalibrationCore({
   const [calibrationSources, setCalibrationSources] = useState<string[]>([]);
   const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean | null>(null);
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
-  const [dt, setDt] = useState('');
+  // image.depths_mm: the depth typed for each image of a moved board, null when it was not moved.
+  const [depthsMm, setDepthsMm] = useState<number[] | null>(null);
   const [datumFrame, setDatumFrame] = useState<number | null>(null);
   const [interpolator, setInterpolator] = useState<Interpolator | null>(null);
   const [pivType, setPivType] = useState<PivType | null>(null);
@@ -251,9 +254,8 @@ export function useCalibrationCore({
   const [board, setBoard] = useState<BoardBlock | null>(null);
   // fit.fix_k2: pin the r^4 radial term of a pinhole fit of fewer than FEW_VIEW_LIMIT views.
   const [fixK2, setFixK2] = useState<boolean | null>(null);
-  // fit.self_cal_n_images: the image pairs a stereo self-calibration correlates unless the user
-  // enters another; read on a pair tab only, null until the settings load.
-  const [selfCalNImages, setSelfCalNImages] = useState<number | null>(null);
+  // fit.distortion_model: the lens terms a pinhole fits.
+  const [distortionModel, setDistortionModel] = useState<DistortionModel | null>(null);
   // Model records a seeded (not yet saved) settings form could not read, one line each.
   const [skippedRecords, setSkippedRecords] = useState<string[]>([]);
 
@@ -394,18 +396,19 @@ export function useCalibrationCore({
       image_format: imageFormat === '' ? null : imageFormat,
       image_type: imageType === '' ? null : imageType,
       n_views: nViews,
+      depths_mm: depthsMm,
       zero_based_indexing: zeroBasedIndexing,
       use_camera_subfolders: useCameraSubfolders,
       camera_subfolders: cameraSubfolders,
     },
     rig: mode === 'mono'
-      ? { camera, dt: numOrNull(dt), datum_frame: datumFrame, piv_type: pivType }
-      : { camera_pair: [cam1, cam2], dt: numOrNull(dt), datum_frame: datumFrame, interpolator, piv_type: pivType },
-    fit: { fix_k2: fixK2 },
+      ? { camera, datum_frame: datumFrame, piv_type: pivType }
+      : { camera_pair: [cam1, cam2], datum_frame: datumFrame, interpolator, piv_type: pivType },
+    fit: { fix_k2: fixK2, distortion_model: distortionModel },
     board,
     methods: adapter.methods,
-  }), [imageFormat, imageType, nViews, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, mode, camera,
-      cam1, cam2, dt, datumFrame, interpolator, pivType, fixK2, board, adapter.methods]);
+  }), [imageFormat, imageType, nViews, depthsMm, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, mode, camera,
+      cam1, cam2, datumFrame, interpolator, pivType, fixK2, distortionModel, board, adapter.methods]);
   // The form as the last render holds it, for `settled`, which compares it after an await.
   const settingsPayloadRef = useRef(settingsPayload);
   settingsPayloadRef.current = settingsPayload;
@@ -442,7 +445,7 @@ export function useCalibrationCore({
     const rig = loadedRequired(s.rig, 'rig');
     const fit = loadedRequired(s.fit, 'fit');
     const nViewsText = loadedNumberText(img.n_views, 'image.n_views');
-    const dtText = loadedNumberText(rig.dt, 'rig.dt');
+    const depths = readDepths(loadedRequired(img.depths_mm, 'image.depths_mm'));
     const format = loadedRequired(img.image_format, 'image.image_format');
     const type = loadedRequired(img.image_type, 'image.image_type');
     const zeroBased = loadedFlag(img.zero_based_indexing, 'image.zero_based_indexing');
@@ -452,10 +455,10 @@ export function useCalibrationCore({
     const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
     const loadedBoard = readBoardBlock(loadedRequired(s.board, 'board'));
     const k2 = loadedFlag(fit.fix_k2, 'fit.fix_k2');
+    const lens = loadedChoice(fit.distortion_model, 'fit.distortion_model', DISTORTION_MODELS);
     const mono = mode === 'mono' ? loadedWhole(rig.camera, 'rig.camera') : null;
     const pair = loadedRequired(rig.camera_pair, 'rig.camera_pair');
     const interp = mode === 'pair' ? loadedChoice(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
-    const selfCalN = mode === 'pair' ? loadedWhole(fit.self_cal_n_images, 'fit.self_cal_n_images') : null;
     if (mode === 'pair' && (!Array.isArray(pair) || pair.length !== 2)) {
       throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(pair)}, not two camera numbers`);
     }
@@ -466,11 +469,12 @@ export function useCalibrationCore({
     setZeroBasedIndexing(zeroBased);
     setUseCameraSubfolders(useSubfolders);
     setCameraSubfolders(subfolders);
-    setDt(dtText);
+    setDepthsMm(depths);
     setDatumFrame(datum);
     setPivType(piv);
     setBoard(loadedBoard);
     setFixK2(k2);
+    setDistortionModel(lens);
     if (mode === 'mono') {
       setCamera(mono);
     } else {
@@ -479,7 +483,6 @@ export function useCalibrationCore({
       setCam2(loadedWhole(pair[1], 'rig.camera_pair[1]'));
       setActiveCam(first);
       setInterpolator(interp);
-      setSelfCalNImages(selfCalN);
     }
   }, [mode]);
 
@@ -676,6 +679,7 @@ export function useCalibrationCore({
       'image.image_format': (f) => putBack(setImageFormat, (f.sent as string | null) ?? '', storedText(f)),
       'image.image_type': (f) => putBack(setImageType, (f.sent as string | null) ?? '', storedText(f)),
       'image.n_views': (f) => putBackNumberText(setNumImages, f),
+      'image.depths_mm': (f) => putBack(setDepthsMm, f.sent as number[] | null, readDepths(f.stored ?? null)),
       'image.zero_based_indexing': (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
       'image.use_camera_subfolders': (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       'image.camera_subfolders': (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
@@ -692,11 +696,11 @@ export function useCalibrationCore({
         // The shown camera follows its slot of the pair.
         setActiveCam((shown) => (shown === sent[0] ? held[0] : shown === sent[1] ? held[1] : shown));
       },
-      'rig.dt': (f) => putBackNumberText(setDt, f),
       'rig.datum_frame': (f) => putBackNumber(setDatumFrame, f),
       'rig.interpolator': (f) => putBackChoice(setInterpolator, f, INTERPOLATORS),
       'rig.piv_type': (f) => putBackChoice(setPivType, f, PIV_TYPES),
       'fit.fix_k2': (f) => putBack<boolean | null>(setFixK2, f.sent as boolean, storedFlag(f)),
+      'fit.distortion_model': (f) => putBackChoice(setDistortionModel, f, DISTORTION_MODELS),
     });
     if (fields.some(isBoardField)) {
       putBack(setBoard, readBoardBlock(sent[BOARD_SECTION]), readBoardBlock(stored[BOARD_SECTION]));
@@ -1445,6 +1449,14 @@ export function useCalibrationCore({
   }, [applySuggestion, fillLines, sourcePathIdx]);
   const sourceLine = fillLines.view(sourcePathIdx, calibrationSources[sourcePathIdx] ?? '');
 
+  // ---------- Number of views ----------
+  /** Set the view count; typed depths follow it, since the settings hold one depth per view. */
+  const setViewCount = useCallback((text: string) => {
+    setNumImages(text);
+    const n = positiveIntOrNull(text);
+    if (n !== null) setDepthsMm((held) => (held === null ? held : depthsFor(held, n)));
+  }, []);
+
   // ---------- Camera subfolders: addressed by camera number (backend reads subfolders[camera-1]) ----------
   const setSubfolderFor = useCallback((cam: number, value: string) => {
     setCameraSubfolders(prev => {
@@ -1484,17 +1496,14 @@ export function useCalibrationCore({
    * explicit `active_paths`, so the request states what it applies to.
    */
   const startApply = useCallback(async (typeName: string, datasets: number[]) => {
-    const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
       method, source_path_idx: sourcePathIdx,
       ...(mode === 'pair' ? { camera_pair: cameras, interpolator } : {}),
       type_name: typeName,
-      // Empty dt is omitted: apply falls back to the model-stamped dt.
-      ...(dtVal != null ? { dt: dtVal } : {}),
       active_paths: sorted,
     }, postSettled);
-  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, dt, postSettled]);
+  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, postSettled]);
 
   const cancelApply = useCallback((job: CalibrationFamilyJob) => jobs.cancelApply(job), [jobs]);
 
@@ -1514,14 +1523,14 @@ export function useCalibrationCore({
     activeCam, setActiveCam, cameras, cameraOptions, cameraBody, multiCamera,
     // form (blank until formReady)
     formReady,
-    imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages,
+    imageFormat, setImageFormat, imageType, setImageType, numImages, setNumImages: setViewCount,
     zeroBasedIndexing, setZeroBasedIndexing,
     calibrationSources, setSourcePath, pickSourcePath, leaveSourcePath, sourceLine, applyDetectedCameras,
     loadedSourcePath,
     useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
-    dt, setDt, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
-    board, setBoard, fixK2, setFixK2, selfCalNImages, skippedRecords,
+    depthsMm, setDepthsMm, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
+    board, setBoard, fixK2, setFixK2, distortionModel, setDistortionModel, skippedRecords,
     nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteGenerateReply,
     // status
     configLoaded, sourceEpoch,

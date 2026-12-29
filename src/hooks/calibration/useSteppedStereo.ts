@@ -52,8 +52,6 @@ export interface SteppedStereoOptions {
   nViews: number | null;
   imageFormat: string;
   imageType: string;
-  /** The tab's Δt, numeric or null. */
-  dt: number | null;
   /** Changes whenever the images or the saved board change: the saved sequence is read again. */
   refreshKey: string;
   /** Show a fit's answer at once and reload the saved model (the core's generate hand-off). */
@@ -81,7 +79,7 @@ export interface SteppedStereoOptions {
  * the source's settings file, never from a request.
  */
 export function useSteppedStereo({
-  enabled, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
+  enabled, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, refreshKey,
   beginGenerate, isGenerateCurrent, setGeneratedModel, post,
 }: SteppedStereoOptions) {
   const calibrationFailure = useCalibrationFailure();
@@ -355,7 +353,6 @@ export function useSteppedStereo({
       const start = await post('/backend/calibration/stepped/generate_model', {
         method: 'stereo', camera_pair: pair, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
-        ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),
       });
       const job = await poll(`/backend/calibration/stepped/generate_model/status/${start.job_id}`, 'stepped/generate_model/status', setGenerateJob);
@@ -377,7 +374,7 @@ export function useSteppedStereo({
     } finally {
       if (gen.current === mine) setGenerateJob(null);
     }
-  }, [pair, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
+  }, [pair, sourcePathIdx, sequenceId, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
       calibrationFailure, post]);
 
   return {

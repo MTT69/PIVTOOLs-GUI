@@ -26,8 +26,6 @@ export interface SteppedPlanarOptions {
   nViews: number | null;
   imageFormat: string;
   imageType: string;
-  /** The tab's Δt text, numeric or null. */
-  dt: number | null;
   /** Changes whenever the images or the saved board change: the saved sequence is read again. */
   refreshKey: string;
   /** Show a fit's answer at once and reload the saved model (the core's generate hand-off). */
@@ -53,7 +51,7 @@ export interface SteppedPlanarOptions {
  * ask the user to detect again (`redetect`).
  */
 export function useSteppedPlanar({
-  enabled, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt, refreshKey,
+  enabled, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, refreshKey,
   beginGenerate, isGenerateCurrent, setGeneratedModel, post,
 }: SteppedPlanarOptions) {
   const calibrationFailure = useCalibrationFailure();
@@ -312,7 +310,6 @@ export function useSteppedPlanar({
       const start = await post('/backend/calibration/stepped/generate_model', {
         method: 'planar', camera, source_path_idx: sourcePathIdx,
         ...(sequenceId != null ? { sequence_id: sequenceId } : {}),
-        ...(dt != null ? { dt } : {}),
         ...(originMm !== undefined ? { origin_mm: originMm } : {}),
       });
       const job = await poll(`/backend/calibration/stepped/generate_model/status/${start.job_id}`, 'stepped/generate_model/status', setGenerateJob);
@@ -329,7 +326,7 @@ export function useSteppedPlanar({
     } finally {
       if (gen.current === mine) setGenerateJob(null);
     }
-  }, [camera, sourcePathIdx, sequenceId, dt, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
+  }, [camera, sourcePathIdx, sequenceId, beginGenerate, isGenerateCurrent, setGeneratedModel, poll,
       calibrationFailure, post]);
 
   return {

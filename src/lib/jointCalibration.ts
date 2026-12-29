@@ -325,6 +325,10 @@ export function labelledByText(labelled: LabelledBy, partner: ImageRef | null, p
 
 const MODEL = 'joint/model';
 
+/** Why cameras solved together take no typed depths: their polynomial maps one plane per camera. */
+export const MOVED_JOINT_PINHOLE_ONLY = 'With several cameras, a board moved to typed depths takes the pinhole only. '
+  + 'Choose the pinhole, or clear the depths.';
+
 /** A pinhole camera's distortion holds at least k1, k2, p1, p2. */
 const DIST_MIN_TERMS = 4;
 /** The cubic image-to-world polynomial has ten terms per axis. */

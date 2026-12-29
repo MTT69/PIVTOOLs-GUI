@@ -6,7 +6,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { NumberField, NumberInput } from "@/components/shared/NumberField";
 import { PathPicker } from "@/components/shared/PathPicker";
@@ -34,12 +33,16 @@ import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
 import { ModelBuildProgress } from "@/components/setup/calibration/ModelBuildProgress";
 import { PxPerMmTiles } from "@/components/setup/calibration/PxPerMm";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+import { LensFields } from "@/components/setup/calibration/LensFields";
+import { BoardDepthFields } from "@/components/setup/calibration/BoardDepthFields";
+import { LeftOutImages } from "@/components/setup/calibration/LeftOutImages";
+import { leftOutLines } from "@/lib/boardDepths";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { FramePanel } from "@/components/setup/calibration/FramePanel";
 import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import { CameraIdentityProvider } from "@/contexts/CameraIdentityContext";
 import { useNumberField } from "@/hooks/useNumberField";
-import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
+import { numberFieldText } from "@/lib/numberField";
 import { type ClickRecord, labelledViewCount, viewKey, type ViewState } from "@/lib/calibrationClicks";
 import {
   type ImageRef, STEPPED_JOINT_PINHOLE_ONLY, labelledByText, placementAt,
@@ -47,17 +50,18 @@ import {
 import { overlayLegend } from "@/lib/boardOverlay";
 import { type CameraPxPerMm, readPxPerMm } from "@/lib/pxPerMm";
 import {
-  FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type ModelData, type PivType, loaded, numOrNull, positiveIntOrNull,
+  CAMERA_MODEL_TYPES, FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type CameraModelType, type ModelData, type PivType,
+  loaded, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
 import {
-  PLANAR_MODEL_TYPES, type PlanarCalibration as PlanarState, type PlanarModelType, modelRms, usePlanarCalibration,
+  type PlanarCalibration as PlanarState, modelRms, usePlanarCalibration,
 } from "@/hooks/calibration/usePlanarCalibration";
 
 /** The `calibration.active` id of this tab, and the `method` its requests name. */
 const PLANAR_METHOD = "planar";
 
-const MODEL_TYPE_LABEL: Record<PlanarModelType, string> = {
-  polynomial: "Polynomial (cubic image-to-world map; a 3D polynomial on a stepped board)",
+const MODEL_TYPE_LABEL: Record<CameraModelType, string> = {
+  polynomial: "Polynomial (cubic image-to-world map)",
   pinhole: "Pinhole (OpenCV intrinsics, distortion and one pose per view)",
 };
 
@@ -666,13 +670,13 @@ function ModelSection({ planar }: { planar: PlanarState }) {
   const { core } = planar;
   const modelType = loaded(planar.modelType, "methods.planar.model_type");
   const pinholeOnly = planar.multiCamera && planar.isStepped;
-  const offered: readonly PlanarModelType[] = pinholeOnly ? ["pinhole"] : PLANAR_MODEL_TYPES;
+  const offered: readonly CameraModelType[] = pinholeOnly ? ["pinhole"] : CAMERA_MODEL_TYPES;
   return (
     <div className="border-t pt-4 space-y-3">
       <h3 className="text-sm font-semibold">Model</h3>
       <div className="max-w-md">
         <Label htmlFor="planar-model-type" className="text-sm font-medium">Camera model</Label>
-        <Select value={offered.includes(modelType) ? modelType : ""} onValueChange={(v) => planar.setModelType(v as PlanarModelType)}>
+        <Select value={offered.includes(modelType) ? modelType : ""} onValueChange={(v) => planar.setModelType(v as CameraModelType)}>
           <SelectTrigger id="planar-model-type"><SelectValue placeholder="Choose the camera model" /></SelectTrigger>
           <SelectContent>
             {offered.map((t) => <SelectItem key={t} value={t}>{MODEL_TYPE_LABEL[t]}</SelectItem>)}
@@ -680,24 +684,20 @@ function ModelSection({ planar }: { planar: PlanarState }) {
         </Select>
         {pinholeOnly && <p className="text-xs text-muted-foreground mt-1">{STEPPED_JOINT_PINHOLE_ONLY}</p>}
       </div>
-      {planar.showFixK2 && (
-        <div className="flex items-center gap-2">
-          <Switch id="planar-fix-k2" checked={loaded(core.fixK2, "fit.fix_k2")} onCheckedChange={core.setFixK2} />
-          <Label htmlFor="planar-fix-k2" className="text-sm">Hold k2 at 0 (the r⁴ radial distortion term)</Label>
-        </div>
-      )}
+      {modelType === "pinhole"
+        ? <LensFields core={core} idPrefix="planar" showFixK2={planar.showFixK2} />
+        : (!planar.multiCamera || core.depthsMm !== null) && <BoardDepthFields core={core} idPrefix="planar" />}
     </div>
   );
 }
 
 /**
- * Calibrate: Δt, the typed origin when the frame camera's datum has no clicks (a multi-camera rig's is in
+ * Calibrate: the typed origin when the frame camera's datum has no clicks (a multi-camera rig's is in
  * the Frame section, stored with the joint inputs), and Calibrate. The model is built in a job
  * whose step and outcome show below the button.
  */
 function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: number }) {
   const { core } = planar;
-  const dtField = useNumberField({ value: numOrNull(core.dt), rule: ANY_NUMBER_OR_AUTO, onCommit: (v) => { core.setDt(numberFieldText(v)); return true; } });
   const blocked = planar.generateBlocked;
   const multi = planar.multiCamera;
 
@@ -705,11 +705,6 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
     <div className="border-t pt-4 space-y-3">
       <h3 className="text-sm font-semibold">Calibrate</h3>
       <div className="grid md:grid-cols-3 gap-4">
-        <div>
-          <Label htmlFor="planar-dt" className="text-sm font-medium">Δt (seconds)</Label>
-          <NumberInput id="planar-dt" field={dtField} />
-          <p className="text-xs text-muted-foreground mt-1">Time between the two frames of a pair, stamped into the model.</p>
-        </div>
         {!multi && !planar.datumClicked && (
           <div className="md:col-span-2">
             <Label className="text-sm font-medium">Origin (mm)</Label>
@@ -789,7 +784,7 @@ function ApplySection({ planar, config, basePaths, pivType, setActive }: {
 /** The saved model's numbers, read from the model reply; a reply missing one is shown as an error. */
 type ModelSummary =
   | { kind: "polynomial"; coeffsX: number[]; coeffsY: number[]; norm: [number, number, number, number] }
-  | { kind: "polynomial3d"; planeRms: number[]; coeffsU: number[]; coeffsV: number[] }
+  | { kind: "straight_lines"; planeZ: number[]; planeRms: number[]; coeffsX: number[]; coeffsY: number[] }
   | { kind: "pinhole"; fx: number; fy: number; cx: number; cy: number; dist: number[] };
 
 const numbers = (v: unknown, key: string): number[] => {
@@ -810,12 +805,13 @@ function readModelSummary(d: ModelData): ModelSummary {
         coeffsY: numbers(d.coeffs_y, "coeffs_y"),
         norm: [number(d.x0, "x0"), number(d.sx, "sx"), number(d.y0, "y0"), number(d.sy, "sy")],
       };
-    case "polynomial3d":
+    case "straight_lines":
       return {
-        kind: "polynomial3d",
+        kind: "straight_lines",
         planeRms: numbers(d.plane_rms, "plane_rms"),
-        coeffsU: numbers(d.coeffs_u, "coeffs_u"),
-        coeffsV: numbers(d.coeffs_v, "coeffs_v"),
+        planeZ: numbers(d.plane_z_mm, "plane_z_mm"),
+        coeffsX: numbers(d.coeffs_x, "coeffs_x"),
+        coeffsY: numbers(d.coeffs_y, "coeffs_y"),
       };
     case "pinhole":
       return {
@@ -857,7 +853,7 @@ function ModelResults({ planar }: { planar: PlanarState }) {
         {read.error && <p role="alert" className="text-sm text-red-700">The saved model cannot be shown: {read.error}</p>}
         {read.pxPerMm && <PxPerMmTiles scales={read.pxPerMm} />}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
-          <div><span className="text-muted-foreground">Model:</span><span className="ml-2 font-medium">{String(data.model_type)}</span></div>
+          <div><span className="text-muted-foreground">Model:</span><span className="ml-2 font-medium">{data.model_type === "pinhole" ? "Pinhole" : "Polynomial"}</span></div>
           <div>
             <span className="text-muted-foreground">RMS residual:</span>
             <span className="ml-2 font-medium">{rms ? `${rms.value.toFixed(4)} ${rms.unit}` : "not stated by the model"}</span>
@@ -871,11 +867,11 @@ function ModelResults({ planar }: { planar: PlanarState }) {
             <div className="text-sm">Normalisation: x0 {s.norm[0].toFixed(1)} px, sx {s.norm[1].toFixed(1)} px, y0 {s.norm[2].toFixed(1)} px, sy {s.norm[3].toFixed(1)} px</div>
           </div>
         )}
-        {s?.kind === "polynomial3d" && (
+        {s?.kind === "straight_lines" && (
           <div className="grid md:grid-cols-2 gap-4 text-xs">
-            <div><h4 className="text-sm font-semibold mb-1">Coefficients u (px)</h4><div className="font-mono bg-muted p-2 rounded break-all">{coeffText(s.coeffsU)}</div></div>
-            <div><h4 className="text-sm font-semibold mb-1">Coefficients v (px)</h4><div className="font-mono bg-muted p-2 rounded break-all">{coeffText(s.coeffsV)}</div></div>
-            <div className="text-sm">RMS per level: {s.planeRms.map((r) => `${r.toFixed(4)} px`).join(", ")}</div>
+            <div><h4 className="text-sm font-semibold mb-1">Coefficients X (mm)</h4><div className="font-mono bg-muted p-2 rounded break-all">{coeffText(s.coeffsX)}</div></div>
+            <div><h4 className="text-sm font-semibold mb-1">Coefficients Y (mm)</h4><div className="font-mono bg-muted p-2 rounded break-all">{coeffText(s.coeffsY)}</div></div>
+            <div className="text-sm">RMS at each depth: {s.planeRms.map((r, i) => `Z ${s.planeZ[i].toFixed(1)} mm ${r.toFixed(4)} px`).join(", ")}</div>
           </div>
         )}
         {s?.kind === "pinhole" && (
@@ -884,6 +880,7 @@ function ModelResults({ planar }: { planar: PlanarState }) {
             <div><span className="text-muted-foreground">Distortion:</span><span className="ml-2 font-mono text-xs">{coeffText(s.dist)}</span></div>
           </div>
         )}
+        <LeftOutImages lines={leftOutLines(data.left_out)} />
         <CalibrationFigureGallery
           query={{ method: PLANAR_METHOD, camera: core.camera, source_path_idx: core.sourcePathIdx }}
           trigger={data}

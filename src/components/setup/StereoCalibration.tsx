@@ -5,7 +5,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { NumberField } from "@/components/shared/NumberField";
 import { PathPicker } from "@/components/shared/PathPicker";
@@ -22,7 +21,6 @@ import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine"
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
-import { SelfCalibrationSection } from "@/components/setup/SelfCalibrationSection";
 import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
@@ -30,12 +28,15 @@ import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibratio
 import { DetectProgress } from "@/components/setup/calibration/DetectProgress";
 import { ModelBuildProgress } from "@/components/setup/calibration/ModelBuildProgress";
 import { PxPerMmTiles } from "@/components/setup/calibration/PxPerMm";
+import { LeftOutImages } from "@/components/setup/calibration/LeftOutImages";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+import { LensFields } from "@/components/setup/calibration/LensFields";
+import { BoardDepthFields } from "@/components/setup/calibration/BoardDepthFields";
 import { ClickPanel } from "@/components/setup/calibration/ClickPanel";
 import { PairSaveRow, SameDotsPair, type SameDotsSide } from "@/components/setup/calibration/SameDotsPair";
 import { FramePanel, Z_AXIS_TEXT } from "@/components/setup/calibration/FramePanel";
-import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, numOrNull, positiveIntOrNull } from "@/hooks/calibration/shared";
-import { ANY_NUMBER_OR_AUTO, numberFieldText } from "@/lib/numberField";
+import { FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, positiveIntOrNull, CAMERA_MODEL_TYPES, type CameraModelType, loaded } from "@/hooks/calibration/shared";
+import { numberFieldText } from "@/lib/numberField";
 import { type BoardBlock } from "@/lib/calibrationBoard";
 import { LEVEL_LABEL, labelledViewCount, viewKey } from "@/lib/calibrationClicks";
 import { type ViewOverlay, overlayLegend } from "@/lib/boardOverlay";
@@ -53,6 +54,11 @@ interface StereoCalibrationProps {
 
 /** `calibration.active` of this tab. */
 const STEREO_METHOD = "stereo";
+
+const MODEL_TYPE_TEXT: Record<CameraModelType, string> = {
+  pinhole: "Pinhole",
+  polynomial: "Polynomial",
+};
 
 /** What each stereo configuration means to the user. */
 const STEREO_CONFIG_TEXT: Record<StereoConfig, string> = {
@@ -141,8 +147,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
         <CardHeader>
           <CardTitle>Stereo calibration</CardTitle>
           <CardDescription>
-            Two pinhole cameras and their relative pose, for 3-component vectors. The board picks the detector;
-            the world frame is camera 1&apos;s.
+            Two cameras&apos; models in one world frame, camera 1&apos;s, for 3-component vectors.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -348,7 +353,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                 {board != null && board.kind !== "charuco" && s.views.length > 0 && (
                   <p className="text-xs text-muted-foreground">
                     The two cameras are matched dot for dot by their labels. Where either camera&apos;s view needs clicks,
-                    click the same three dots (origin, +X and +Y) in both cameras at that view: at {isStepped
+                    click the same three dots (origin, +X and +Y) in both cameras at that view: at {isStepped && !(s.modelType === "polynomial" && core.depthsMm !== null)
                       ? "the datum view"
                       : "every view both cameras detect"}. Click on either camera&apos;s row opens both side by side.
                   </p>
@@ -471,22 +476,18 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
               {/* ---------- Model ---------- */}
               <section className="space-y-3 border-t pt-4">
                 <h3 className="text-sm font-semibold">Model</h3>
-                <p className="text-sm">Pinhole: each camera&apos;s intrinsics and distortion, and the pose of camera 2 relative to camera 1.</p>
-                {s.showFixK2 && core.fixK2 != null && (
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <Switch id="stereo-fix-k2" checked={core.fixK2} onCheckedChange={core.setFixK2} />
-                      <Label htmlFor="stereo-fix-k2" className="text-sm">
-                        Hold k2 at 0 (the r⁴ radial distortion term)
-                      </Label>
-                    </div>
-                    <p className="text-xs text-muted-foreground ml-10">
-                      {core.fixK2
-                        ? `k2 is held at 0 in a camera fitting fewer than ${s.fewViewLimit} views: so few views of a plane cannot constrain the r⁴ radial term, and a free k2 corrupts the focal length and the stereo angle.`
-                        : `k2 is fitted: do this only if you trust fewer than ${s.fewViewLimit} views to pin the r⁴ radial term.`}
-                    </p>
-                  </div>
-                )}
+                <div className="max-w-md">
+                  <Label htmlFor="stereo-model-type" className="text-sm font-medium">Camera model</Label>
+                  <Select value={loaded(s.modelType, "methods.stereo.model_type")} onValueChange={(v) => s.setModelType(v as CameraModelType)}>
+                    <SelectTrigger id="stereo-model-type"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {CAMERA_MODEL_TYPES.map((t) => <SelectItem key={t} value={t}>{MODEL_TYPE_TEXT[t]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {s.modelType === "pinhole"
+                  ? <LensFields core={core} idPrefix="stereo" showFixK2={s.showFixK2} />
+                  : <BoardDepthFields core={core} idPrefix="stereo" />}
                 {isStepped && s.stereoConfig != null && (
                   <div className="max-w-md">
                     <label className="text-sm font-medium">Stereo arrangement</label>
@@ -503,12 +504,6 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
               {/* ---------- Calibrate ---------- */}
               <section className="space-y-3 border-t pt-4">
                 <h3 className="text-sm font-semibold">Calibrate</h3>
-                <div className="max-w-xs">
-                  <label className="text-sm font-medium">Δt (seconds)</label>
-                  <NumberField value={numOrNull(core.dt)} rule={ANY_NUMBER_OR_AUTO}
-                    onCommit={(v) => { core.setDt(numberFieldText(v)); return true; }} />
-                  <p className="text-xs text-muted-foreground mt-1">Time between the two frames of a PIV pair, stamped into the model.</p>
-                </div>
                 <div className="flex items-center gap-3 flex-wrap">
                   <Button onClick={() => void s.generate()} disabled={s.generating || s.generateBlocked !== null}
                     title={s.generateBlocked ?? undefined} className="bg-blue-600 hover:bg-blue-700 text-white">
@@ -574,10 +569,6 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
         <StereoModelCard model={model} query={{ method: STEREO_METHOD, camera_pair: `${cam1},${cam2}`, source_path_idx: sourcePathIdx }} />
       )}
 
-      {cam1 != null && cam2 != null && (
-        <SelfCalibrationSection cam1={cam1} cam2={cam2} hasModel={hasModel} sourcePathIdx={sourcePathIdx}
-          settingsNImages={core.selfCalNImages} onBaked={core.loadModel} />
-      )}
     </div>
     </CameraIdentityProvider>
   );
@@ -588,29 +579,29 @@ function StereoModelCard({ model, query }: {
   model: StereoModel;
   query: { source_path_idx: number } & Record<string, string | number>;
 }) {
+  const pinhole = model.modelType === "pinhole";
   return (
     <Card>
       <CardHeader>
         <CardTitle>Stereo model</CardTitle>
-        <CardDescription>Cameras {model.cam1} and {model.cam2}, in the order the model was solved.</CardDescription>
+        <CardDescription>{pinhole ? "Pinhole" : "Polynomial"}, cameras {model.cam1} and {model.cam2}, in the order the model was solved.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {model.modelType !== "pinhole" && (
-          <p role="alert" className="text-sm text-red-700">
-            The saved model is a {model.modelType} model, which the Stereo tab does not make. Generate to replace it with a pinhole model.
-          </p>
-        )}
         <PxPerMmTiles scales={model.pxPerMm} />
         <div className="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
           <Metric label={`RMS camera ${model.cam1}`} value={`${model.rmsCam1.toFixed(4)} px`} />
           <Metric label={`RMS camera ${model.cam2}`} value={`${model.rmsCam2.toFixed(4)} px`} />
-          <Metric label="Angle between the optical axes" value={model.angleDeg != null ? `${model.angleDeg.toFixed(2)}°` : "—"} />
-          <Metric label="Baseline" value={model.baselineMm != null ? `${model.baselineMm.toFixed(2)} mm` : "—"} />
-          <Metric label="Stereo RMS" value={model.stereoRmsPx != null ? `${model.stereoRmsPx.toFixed(4)} px` : "—"} />
+          {pinhole && (
+            <>
+              <Metric label="Angle between the optical axes" value={model.angleDeg != null ? `${model.angleDeg.toFixed(2)}°` : "—"} />
+              <Metric label="Baseline" value={model.baselineMm != null ? `${model.baselineMm.toFixed(2)} mm` : "—"} />
+              <Metric label="Stereo RMS" value={model.stereoRmsPx != null ? `${model.stereoRmsPx.toFixed(4)} px` : "—"} />
+            </>
+          )}
         </div>
         <p className="text-xs text-muted-foreground">
           {model.nPairs != null && `${model.nPairs} view pairs used. `}
-          {model.method && `Cross-camera pose: ${model.method}. `}
+          {pinhole && model.method && `Cross-camera pose: ${model.method}. `}
           {model.stereoConfig && `Arrangement: ${model.stereoConfig.replace("_", " ")}.`}
         </p>
         {model.gated.length > 0 && (
@@ -618,7 +609,8 @@ function StereoModelCard({ model, query }: {
             The reprojection gate removed {model.gated.map((g) => `${g.n} dots from camera ${g.camera}${g.limitPx != null ? ` (above ${g.limitPx.toFixed(2)} px)` : ""}`).join(", ")}.
           </p>
         )}
-        <div className="grid md:grid-cols-2 gap-6">
+        <LeftOutImages lines={model.leftOut} />
+        {pinhole && <div className="grid md:grid-cols-2 gap-6">
           {[{ cam: model.cam1, intr: model.intrinsics1 }, { cam: model.cam2, intr: model.intrinsics2 }].map(({ cam, intr }) => (
             <div key={cam} className="p-3 border rounded space-y-2">
               <h4 className="text-sm font-semibold">Camera {cam}</h4>
@@ -637,7 +629,7 @@ function StereoModelCard({ model, query }: {
               )}
             </div>
           ))}
-        </div>
+        </div>}
         <CalibrationFigureGallery query={query} trigger={model} />
       </CardContent>
     </Card>

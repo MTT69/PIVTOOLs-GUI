@@ -184,7 +184,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
 
   // --- Scale-factor params (persist to the sidecar; NO frontend defaults) --------
   const [pxPerMm, setPxPerMm] = useState<string>('');
-  const [dt, setDt] = useState<string>('');
   const [originPx, setOriginPx] = useState<[number, number] | null>(null);
   // Whether originPx belongs on the calibration images: false while it is the origin of a
   // restored model made without images (its world_frame.image_used is false), whose pixel was
@@ -256,7 +255,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       "image.zero_based_indexing": (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
       "image.use_camera_subfolders": (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       "image.camera_subfolders": (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
-      "rig.dt": (f) => putBackNumberText(setDt, f),
       "rig.piv_type": (f) => putBackChoice(setVectorTypeName, f, PIV_TYPES),
       "methods.scale_factor.px_per_mm": (f) => putBackNumberText(setPxPerMm, f),
       "methods.scale_factor.use_images": (f) => putBack<boolean | null>(setUseImages, f.sent as boolean, storedFlag(f)),
@@ -371,7 +369,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         const zeroBased = loadedFlag(img.zero_based_indexing, 'image.zero_based_indexing');
         const useSubfolders = loadedFlag(img.use_camera_subfolders, 'image.use_camera_subfolders');
         const subfolders = loadedRequired(img.camera_subfolders, 'image.camera_subfolders');
-        const dtText = loadedNumberText(rig.dt, 'rig.dt');
         const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
         const pxPerMmText = loadedNumberText(sf.px_per_mm, 'methods.scale_factor.px_per_mm');
         const images = loadedFlag(sf.use_images, 'methods.scale_factor.use_images');
@@ -384,7 +381,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         setZeroBasedIndexing(zeroBased);
         setUseCameraSubfolders(useSubfolders);
         setCameraSubfolders(subfolders);
-        setDt(dtText);
         setVectorTypeName(piv);
         setPxPerMm(pxPerMmText);
         setUseImages(images);
@@ -442,7 +438,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
           use_camera_subfolders: useCameraSubfolders,
           camera_subfolders: cameraSubfolders,
         },
-        rig: { dt: numOrNull(dt) },
         methods: {
           scale_factor: {
             px_per_mm: numOrNull(pxPerMm),
@@ -491,7 +486,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       setSourceReloadTick(n => n + 1);
     }
   }, [imageFormat, imageType, zeroBasedIndexing, calibrationSources, useCameraSubfolders, cameraSubfolders,
-      pxPerMm, useImages, axes, dt, sourcePathIdx, restoreSent, noteSettingsAnswer, resetOrigin]);
+      pxPerMm, useImages, axes, sourcePathIdx, restoreSent, noteSettingsAnswer, resetOrigin]);
   const persistRef = useRef(persist);
   useEffect(() => {
     persistRef.current = persist;
@@ -640,8 +635,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         // same image rather than always frame 1.
         if (imageFrame.frame != null) setFrameIdx(imageFrame.frame);
         setOriginOnImage(imageFrame.imageUsed);
-        // The axes, px/mm and dt are the settings file's (methods.scale_factor.x_dir / y_dir /
-        // px_per_mm, rig.dt), never the model's: the backend seeds that file from the newest
+        // The axes and px/mm are the settings file's (methods.scale_factor.x_dir / y_dir /
+        // px_per_mm), never the model's: the backend seeds that file from the newest
         // records when the source has none. The result card shows what the model holds.
         if (Array.isArray(m.origin_mm)) {
           setOriginMmX(String(m.origin_mm[0]));
@@ -867,21 +862,15 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       c2.setError("Correct the origin (mm) marked in red first.");
       return;
     }
-    // px/mm and dt have no defaults — an unset field is an error, never a 1.0.
+    // px/mm has no default: an unset field is an error, never a 1.0.
     const px = numOrNull(pxPerMm);
-    const dtVal = numOrNull(dt);
     if (px === null || px <= 0) {
       c2.setError("Set the scale (px/mm) first.");
-      return;
-    }
-    if (dtVal === null || dtVal <= 0) {
-      c2.setError("Set Δt (seconds) first — it is stamped into the model.");
       return;
     }
     const answer = await c2.generateScaleFactor({
       ...locator(),
       px_per_mm: px,
-      dt: dtVal,
       origin_px: originPx,
       origin_mm: originMm.value,
       x_dir: axes.x_dir, y_dir: axes.y_dir,
@@ -892,7 +881,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       setResult(answer.model);
       setGenerated(answer);
     }
-  }, [sourcePathSet, originPx, originMm, pxPerMm, dt, axes, frameIdx,
+  }, [sourcePathSet, originPx, originMm, pxPerMm, axes, frameIdx,
       imageFormat, imageType, useImages, locator, postSettled]);
 
   // --- Apply (model-agnostic mono apply job) ------------------------------------
@@ -908,17 +897,14 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   const runApply = useCallback(async (datasets: number[]) => {
     // The apply buttons wait for the settings; a press before them is a bug, not a choice.
     if (vectorTypeName === null) throw new Error("the PIV type has not loaded from the calibration settings");
-    const dtVal = numOrNull(dt);
     const sorted = [...datasets].sort((a, b) => a - b);
     await jobs.startApply({ ...applyFamily, datasets: sorted }, {
       method: SCALE_FACTOR_METHOD, source_path_idx: sourcePathIdx,
       type_name: vectorTypeName,
-      // Empty dt is omitted: apply falls back to the model-stamped dt.
-      ...(dtVal !== null ? { dt: dtVal } : {}),
       // Always explicit, so the request states which datasets it applies to.
       active_paths: sorted,
     }, postSettled);
-  }, [jobs, applyFamily, dt, vectorTypeName, sourcePathIdx, postSettled]);
+  }, [jobs, applyFamily, vectorTypeName, sourcePathIdx, postSettled]);
 
   // --- Set as active ------------------------------------------------------------
 
@@ -934,8 +920,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         <CardHeader>
           <CardTitle>Scale Factor Calibration (Planar)</CardTitle>
           <CardDescription>
-            Pick a world origin and axes on the image, then set scale (px/mm) and Δt.
-            World mm = (pixel − origin) / px_per_mm; velocity = displacement / px_per_mm / Δt.
+            Pick a world origin and axes on the image, then set the scale (px/mm).
+            World mm = (pixel − origin) / px_per_mm.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -951,7 +937,7 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                 ? "Stored in the calibration source's settings: it loads once the calibration folder is set."
                 : useImages
                   ? "Pick the origin and measure scale on calibration images."
-                  : "No images required. Type the origin, scale and Δt."}
+                  : "No images required. Type the origin and scale."}
             </p>
           </div>
 
@@ -1205,12 +1191,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                            onCommit={(v) => { setPxPerMm(numberFieldText(v)); return true; }} />
               <p className="text-xs text-muted-foreground mt-1">Pixels per millimetre</p>
             </div>
-            <div>
-              <Label className="text-sm font-medium">Δt (seconds)</Label>
-              <NumberField value={numOrNull(dt)} rule={ANY_NUMBER_OR_AUTO}
-                           onCommit={(v) => { setDt(numberFieldText(v)); return true; }} />
-              <p className="text-xs text-muted-foreground mt-1">Time between frames</p>
-            </div>
             <div className="col-span-2">
               <Label htmlFor="sf-axes" className="text-sm font-medium">Axes</Label>
               {calibrationDefaults.error ? (
@@ -1322,10 +1302,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
                 <span className="ml-2 font-medium">({result.origin_px?.[0]?.toFixed(1)}, {result.origin_px?.[1]?.toFixed(1)})</span></div>
               <div><span className="text-muted-foreground">Origin (mm):</span>
                 <span className="ml-2 font-medium">({result.origin_mm?.[0] ?? 0}, {result.origin_mm?.[1] ?? 0})</span></div>
-              <div><span className="text-muted-foreground">Δt:</span>
-                {result.dt == null
-                  ? <span className="ml-2 font-medium text-amber-600">dt missing — regenerate</span>
-                  : <span className="ml-2 font-medium">{result.dt} s</span>}</div>
               <div><span className="text-muted-foreground">Axes:</span>
                 <span className="ml-2 font-medium">+X {result.x_dir}, +Y {result.y_dir}</span></div>
             </div>

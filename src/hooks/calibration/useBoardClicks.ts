@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backendError, errorMessage } from '@/lib/api';
 import { useCalibrationFailure } from '@/contexts/SettingsRefusalContext';
 import { ANY_NUMBER, parseNumberField } from '@/lib/numberField';
+import { depthsProblem } from '@/lib/boardDepths';
 import { clicksLabelViews } from '@/lib/calibrationBoard';
 import { datumClicksMismatch, labelledImageCounts, readJointWrite } from '@/lib/jointCalibration';
 import {
@@ -92,6 +93,8 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const frameCamera = cameras[0] ?? null;
   /** Whether the stepped routes serve the views and clicks: a stepped board, not on a multi-camera rig. */
   const steppedRoutes = isStepped && !multiCamera;
+  /** Whether the polynomial is fitted to a board moved to typed depths: every image then sets lines of sight. */
+  const movedBoard = !pinholeFit && core.depthsMm !== null;
   /** Stepped routes: why the sequence's datum is not the Datum view (datum clicks and Calibrate wait for a Detect). */
   const steppedDatumMoved = steppedRoutes ? stepped.datumMoved : null;
 
@@ -283,7 +286,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
 
   /**
    * Whether a dot-board stereo pair ties its two cameras' labels at `frame` by clicks: a view the
-   * pair is tied at (stepped, the datum view; flat, any view) that neither camera refused, where a
+   * pair is tied at (stepped, the datum view unless the board was moved to typed depths; flat, any view) that neither camera refused, where a
    * camera's view needs clicks and is not skipped. The user then clicks the same origin, +X and +Y
    * dots in both cameras there, side by side (`sameDots`). Camera 1's clicks on a labelled datum view
    * set the world frame only, and tie nothing.
@@ -291,11 +294,11 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const tiedByClicks = useCallback((frame: number): boolean => {
     // A multi-camera rig ties its images by pairings, not by the stereo pair's same-view clicks.
     if (multiCamera || cameras.length < 2 || board == null || !clicksLabelViews(board)) return false;
-    if (isStepped && frame !== datumFrame) return false;
+    if (isStepped && !movedBoard && frame !== datumFrame) return false;
     const here = cameras.map((c) => viewAt(c, frame));
     if (here.some((v) => v == null || v.status === 'refused')) return false;
     return here.some((v) => v?.status === 'needs_clicks' && !skipped.has(viewKey(v.camera, v.frame)));
-  }, [multiCamera, cameras, board, isStepped, datumFrame, viewAt, skipped]);
+  }, [multiCamera, cameras, board, isStepped, movedBoard, datumFrame, viewAt, skipped]);
 
   // ---------- Stereo: both cameras' views at a view tied by clicks, side by side ----------
   const pairA = useClickPicks({ stepped: isStepped, snap, typesOriginMm: true });
@@ -507,6 +510,10 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
   const generateBlocked = useMemo((): string | null => {
     if (!core.validation?.valid) return 'Validate the calibration images first';
     if (views.length === 0) return 'Detect the views first';
+    if (movedBoard && core.depthsMm !== null) {
+      const problem = depthsProblem(core.depthsMm, core.frameCount);
+      if (problem !== null) return problem;
+    }
     if (multiCamera) {
       // Only the frame camera must label the datum view; the solver checks that the rest of the rig connects.
       if (frameCamera == null) return 'No rig cameras are configured';
@@ -546,7 +553,7 @@ export function useBoardClicks({ core, isStepped, stepped, pinholeFit }: BoardCl
       return `Click or skip ${named.join(', ')} first`;
     }
     return typedOrigin.ok ? null : typedOrigin.error;
-  }, [core.validation?.valid, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, steppedDatumMoved,
+  }, [core.validation?.valid, core.depthsMm, core.frameCount, movedBoard, views, multiCamera, frameCamera, datumMismatch, jointResolve, originUnsaved, steppedDatumMoved,
       cameras, datumState, datumFrame, storedClicks, skipped, typedOrigin]);
 
   // ---------- fix_k2 ----------

@@ -14,7 +14,7 @@
  *   estimated_remaining seconds; present only while running with progress > 0.
  *   out_dirs            output directory of each dataset unit.
  *   dt_used / dt_source per unit, aligned with out_dirs: the dt (s) that unit is calibrated with
- *                       and whether it came from the request or the model-stamped dt.
+ *                       and whether the recording carries it or it was typed for the run.
  *   warnings            problems that did not stop the run: stereo frame pairs skipped, a run
  *                       config that could not be stamped; the vectors were still written. Always
  *                       a list; required.
@@ -59,7 +59,7 @@ export interface ApplyJobStatus {
   /** Per-unit dt (s), aligned with `out_dirs`. */
   dt_used?: number[];
   /** Per-unit dt origin, aligned with `out_dirs`. */
-  dt_source?: ('request' | 'model')[];
+  dt_source?: ('recording' | 'typed')[];
   /** Non-fatal problems the run reported; undefined only on the client's placeholder statuses. */
   warnings?: string[];
   /**
@@ -161,7 +161,7 @@ export function isApplyJobActive(job: ApplyJobStatus): boolean {
 }
 
 /**
- * "dt used: X s (model)" for an apply job: one value when every unit shares the same dt and
+ * "dt used: X s (typed)" for an apply job: one value when every unit shares the same dt and
  * source, else one entry per unit labelled by its output folder. null until reported.
  */
 export function formatDtUsed(job: ApplyJobStatus): string | null {

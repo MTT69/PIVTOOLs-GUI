@@ -5,7 +5,10 @@ import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
 import { useFlatGenerate } from './useFlatGenerate';
 import { useSteppedStereo } from './useSteppedStereo';
-import { type ModelData, type SidecarSettings, numOrNull } from './shared';
+import {
+  CAMERA_MODEL_TYPES, type CameraModelType, type ModelData, type SidecarSettings, STAMPED_MODEL_TYPES, loadedChoice,
+} from './shared';
+import { leftOutLines } from '@/lib/boardDepths';
 
 /**
  * How the two cameras of a stepped-board stereo rig see the board (`methods.stereo.stereo_config`):
@@ -14,8 +17,8 @@ import { type ModelData, type SidecarSettings, numOrNull } from './shared';
 export const STEREO_CONFIGS = ['auto', 'same_side', 'transmission'] as const;
 export type StereoConfig = (typeof STEREO_CONFIGS)[number];
 
-/** The one model the Stereo tab fits. */
-const STEREO_MODEL_TYPE = 'pinhole';
+/** Why the polynomial cannot be fitted to one flat view per camera. */
+const FLAT_POLYNOMIAL_NEEDS_DEPTHS = 'The stereo polynomial needs a stepped board, or a board moved to a known depth for each image';
 
 /** Pinhole intrinsics of one camera as the model and generate replies carry them. */
 export interface CamIntrinsics {
@@ -50,6 +53,8 @@ export interface StereoModel {
   stereoConfig: string | null;
   /** Dots the stepped fit's reprojection gate removed per camera, and its limit in px. */
   gated: { camera: number; n: number; limitPx: number | null }[];
+  /** Images a moved-board fit left out, one line each. */
+  leftOut: string[];
   /** Each camera's image scale on the board plane. */
   pxPerMm: CameraPxPerMm[];
 }
@@ -90,12 +95,13 @@ function toStereoModel(d: ModelData): StereoModel {
     nPairs: finiteOrNull(d.num_pairs_used),
     stereoConfig: typeof d.stereo_config === 'string' ? d.stereo_config : null,
     gated,
+    leftOut: leftOutLines(d.left_out),
     pxPerMm: readPxPerMm(d.px_per_mm, 'the stereo model reply', [cam1, cam2]),
   };
 }
 
 /**
- * The Stereo tab: two pinhole cameras and their relative pose from views of one board, on the
+ * The Stereo tab: two cameras' models, pinhole or polynomial, from views of one board, on the
  * shared core (pair). The board decides the routes: a dot or ChArUco board uses the flat
  * routes with the stereo method and the camera pair, a stepped board the stepped routes for the pair.
  *
@@ -107,17 +113,19 @@ function toStereoModel(d: ModelData): StereoModel {
  * name; the refusal is shown as the generate's answer.
  */
 export function useStereoCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
-  // methods.stereo.stereo_config and methods.charuco.min_corners; null until the settings load.
+  // methods.stereo.model_type and stereo_config, and methods.charuco.min_corners; null until the settings load.
+  const [modelType, setModelType] = useState<CameraModelType | null>(null);
   const [stereoConfig, setStereoConfig] = useState<StereoConfig | null>(null);
   const [minCorners, setMinCorners] = useState<number | null>(null);
 
   const methods = useMemo(() => ({
-    stereo: { stereo_config: stereoConfig },
+    stereo: { model_type: modelType, stereo_config: stereoConfig },
     charuco: { min_corners: minCorners },
-  }), [stereoConfig, minCorners]);
+  }), [modelType, stereoConfig, minCorners]);
 
   const adapter: MethodAdapter = {
     readSettings: (s: SidecarSettings) => {
+      const mt = loadedChoice(s.methods?.stereo?.model_type, 'methods.stereo.model_type', CAMERA_MODEL_TYPES);
       const sc = s.methods?.stereo?.stereo_config;
       if (!STEREO_CONFIGS.includes(sc as StereoConfig)) {
         throw new Error(`settings.yaml methods.stereo.stereo_config is ${JSON.stringify(sc)}, not ${STEREO_CONFIGS.join(', ')}`);
@@ -126,13 +134,19 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
       if (typeof mc !== 'number' || !Number.isInteger(mc)) {
         throw new Error(`settings.yaml methods.charuco.min_corners is ${JSON.stringify(mc)}, not a whole number`);
       }
+      setModelType(mt);
       setStereoConfig(sc as StereoConfig);
       setMinCorners(mc);
     },
     methods,
-    geometryDiff: (geo) => (
-      geo.min_corners != null && minCorners != null && geo.min_corners !== minCorners ? ['minimum corners'] : []
-    ),
+    geometryDiff: (geo) => {
+      const out: string[] = [];
+      if (modelType && typeof geo.model_type === 'string' && !STAMPED_MODEL_TYPES[modelType].includes(geo.model_type)) {
+        out.push('camera model');
+      }
+      if (geo.min_corners != null && minCorners != null && geo.min_corners !== minCorners) out.push('minimum corners');
+      return out;
+    },
   };
 
   const core = useCalibrationCore({ adapter, mode: 'pair', cameraOptions, refetchConfig });
@@ -145,19 +159,20 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
   const pair = useMemo((): readonly [number, number] | null => (
     cam1 == null || cam2 == null ? null : [cam1, cam2]
   ), [cam1, cam2]);
-  const dtValue = numOrNull(core.dt);
 
   const stepped = useSteppedStereo({
-    enabled: isStepped, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
+    enabled: isStepped, pair, sourcePathIdx, datumFrame, nViews, imageFormat, imageType,
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
     beginGenerate, isGenerateCurrent, setGeneratedModel, post: postSettled,
   });
   const { generate: steppedGenerate, detect: steppedDetect } = stepped;
 
   // The clicks, skips, typed origin, Calibrate gate and fix_k2 box, shared with the Planar tab.
-  // Every stereo fit is a pinhole fit.
-  const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: true });
-  const { generateBlocked, generateOrigin, selectionKey } = boardClicks;
+  const boardClicks = useBoardClicks({ core, isStepped, stepped, pinholeFit: modelType === 'pinhole' });
+  const { generateOrigin, selectionKey } = boardClicks;
+  const modelRefused = modelType === 'polynomial' && core.board != null && !isStepped && core.depthsMm === null
+    ? FLAT_POLYNOMIAL_NEEDS_DEPTHS : null;
+  const generateBlocked = modelRefused ?? boardClicks.generateBlocked;
 
   // ---------- Generate ----------
   const flat = useFlatGenerate({ selectionKey, sourcePathIdx, beginGenerate, isGenerateCurrent, post: postSettled });
@@ -172,23 +187,16 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
     await flatGenerate({
       method, camera_pair: pair, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       frame_total: nViews, image_format: imageFormat, image_type: imageType,
-      // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
-      ...(dtValue != null ? { dt: dtValue } : {}),
       ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
     }, (token, answer) => {
-      // The generate reply is in the pair's order and carries no camera fields or model type
-      // (the flat stereo solve fits pinhole only). Its stereo_angle_deg is the R_stereo
-      // rotation angle, not the optical-axis angle the saved record gives, so the card waits
-      // for the record's angle (reloaded at once) instead of showing the other one.
-      setGeneratedModel(token, {
-        ...answer, cam1: pair[0], cam2: pair[1], model_type: STEREO_MODEL_TYPE, stereo_angle_deg: null,
-      }, 'generate_model');
+      // The generate reply is in the pair's order and carries no camera fields.
+      setGeneratedModel(token, { ...answer, cam1: pair[0], cam2: pair[1] }, 'generate_model');
       noteGenerateReply(answer);
       // The generate stores the detections it used: their statuses refresh the lists.
       void restoreDetections();
     });
   }, [pair, generateBlocked, generateOrigin, isStepped, steppedGenerate, flatGenerate, method,
-      sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue, setGeneratedModel,
+      sourcePathIdx, datumFrame, nViews, imageFormat, imageType, setGeneratedModel,
       noteGenerateReply, restoreDetections]);
 
   /** Detect every view of both cameras again, with the routes the board uses. */
@@ -209,8 +217,8 @@ export function useStereoCalibration(cameraOptions: number[], refetchConfig: () 
 
   return {
     core, backend, isStepped, pair,
-    stereoConfig, setStereoConfig, minCorners, setMinCorners,
-    ...boardClicks, datumLevels: stepped.datumLevels,
+    modelType, setModelType, modelRefused, stereoConfig, setStereoConfig, minCorners, setMinCorners,
+    ...boardClicks, generateBlocked, datumLevels: stepped.datumLevels,
     detect, detecting: isStepped ? stepped.detecting : core.detecting,
     detectJob: isStepped ? stepped.detectJob : core.detectJob,
     detectError: isStepped ? stepped.error : core.detectError,

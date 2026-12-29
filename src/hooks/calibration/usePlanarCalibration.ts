@@ -1,24 +1,16 @@
 import { useCallback, useMemo, useState } from 'react';
 import { boardBackend } from '@/lib/calibrationBoard';
-import { STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
+import { MOVED_JOINT_PINHOLE_ONLY, STEPPED_JOINT_PINHOLE_ONLY } from '@/lib/jointCalibration';
 import type { ViewOverlay } from '@/lib/boardOverlay';
-import { type ModelData, type SidecarSettings, numOrNull } from './shared';
+import {
+  CAMERA_MODEL_TYPES, type CameraModelType, type ModelData, type SidecarSettings, STAMPED_MODEL_TYPES, loadedChoice,
+} from './shared';
 import { type MethodAdapter, useCalibrationCore } from './useCalibrationCore';
 import { useBoardClicks } from './useBoardClicks';
 import { useFlatGenerate } from './useFlatGenerate';
 import { useSteppedPlanar } from './useSteppedPlanar';
 import { useJointSolve } from './useJointSolve';
 import { useJointTies } from './useJointTies';
-
-/** The Planar tab's two models (`methods.planar.model_type`); a stepped board fits polynomial as a 3D polynomial. */
-export const PLANAR_MODEL_TYPES = ['polynomial', 'pinhole'] as const;
-export type PlanarModelType = (typeof PLANAR_MODEL_TYPES)[number];
-
-/** The model types a saved model may stamp for each Planar choice. */
-const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
-  polynomial: ['polynomial', 'polynomial3d'],
-  pinhole: ['pinhole'],
-};
 
 /**
  * The Planar tab: one camera's model from views of a board, or a multi-camera rig's joint model,
@@ -35,7 +27,7 @@ const STAMPED_MODEL_TYPES: Record<PlanarModelType, readonly string[]> = {
  */
 export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () => Promise<void>) {
   // methods.planar.model_type and methods.charuco.min_corners; null until the settings load.
-  const [modelType, setModelType] = useState<PlanarModelType | null>(null);
+  const [modelType, setModelType] = useState<CameraModelType | null>(null);
   const [minCorners, setMinCorners] = useState<number | null>(null);
 
   const methods = useMemo(() => ({
@@ -47,15 +39,12 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     readSettings: (s: SidecarSettings) => {
       const planar = s.methods?.planar;
       const charuco = s.methods?.charuco;
-      const mt = planar?.model_type;
-      if (!PLANAR_MODEL_TYPES.includes(mt as PlanarModelType)) {
-        throw new Error(`settings.yaml methods.planar.model_type is ${JSON.stringify(mt)}, not polynomial or pinhole`);
-      }
+      const mt = loadedChoice(planar?.model_type, 'methods.planar.model_type', CAMERA_MODEL_TYPES);
       const mc = charuco?.min_corners;
       if (typeof mc !== 'number' || !Number.isInteger(mc)) {
         throw new Error(`settings.yaml methods.charuco.min_corners is ${JSON.stringify(mc)}, not a whole number`);
       }
-      setModelType(mt as PlanarModelType);
+      setModelType(mt);
       setMinCorners(mc);
     },
     methods,
@@ -81,12 +70,17 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
   const isStepped = backend === 'stepped';
   /** Whether the single-camera stepped routes serve the tab: a stepped board on one camera. */
   const steppedRoutes = isStepped && !multiCamera;
-  /** Why Calibrate cannot run on this model choice, null when it can: a stepped rig's joint solve is pinhole only. */
-  const modelRefused = multiCamera && isStepped && modelType === 'polynomial' ? STEPPED_JOINT_PINHOLE_ONLY : null;
-  const dtValue = numOrNull(core.dt);
+  /**
+   * Why Calibrate cannot run on this model choice, null when it can: cameras solved together fit the
+   * polynomial to one flat view each, so neither a stepped board nor typed depths.
+   */
+  const jointPolynomial = multiCamera && modelType === 'polynomial';
+  const modelRefused = !jointPolynomial ? null
+    : isStepped ? STEPPED_JOINT_PINHOLE_ONLY
+      : core.depthsMm !== null ? MOVED_JOINT_PINHOLE_ONLY : null;
 
   const stepped = useSteppedPlanar({
-    enabled: steppedRoutes, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dt: dtValue,
+    enabled: steppedRoutes, camera, sourcePathIdx, datumFrame, nViews, imageFormat, imageType,
     refreshKey: `${viewerRefreshKey}|${core.sourceEpoch}`,
     beginGenerate, isGenerateCurrent, setGeneratedModel, post: postSettled,
   });
@@ -126,8 +120,6 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     await flatGenerate({
       method, camera, source_path_idx: sourcePathIdx, datum_frame: datumFrame,
       frame_total: nViews, image_format: imageFormat, image_type: imageType,
-      // Δt is stamped into the model; blank is omitted, so the backend uses rig.dt or says it is missing.
-      ...(dtValue != null ? { dt: dtValue } : {}),
       ...(generateOrigin !== undefined ? { origin_mm: generateOrigin } : {}),
     }, (token, answer) => {
       setGeneratedModel(token, answer, 'generate_model');
@@ -135,7 +127,7 @@ export function usePlanarCalibration(cameraOptions: number[], refetchConfig: () 
     });
   }, [camera, generateBlocked, multiCamera, jointGenerate, loadModel, restoreDetections,
       generateOrigin, steppedRoutes, steppedGenerate, flatGenerate, method, beginGenerate, isGenerateCurrent,
-      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType, dtValue]);
+      setGeneratedModel, noteGenerateReply, sourcePathIdx, datumFrame, nViews, imageFormat, imageType]);
 
   /** Detect every view again, with the route the board uses. */
   const detect = useCallback(async () => {
