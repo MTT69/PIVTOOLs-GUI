@@ -76,6 +76,8 @@ export interface ApplyJobStatus {
   n_frames_skipped?: number;
   /** Runs left out until their light sheet is decided; undefined only on the client's placeholder statuses. */
   waiting?: WaitingRun[];
+  /** Conversions that failed while the others carried on; undefined only on the client's placeholder statuses. */
+  failed?: WaitingRun[];
   /** Number of cameras the job calibrates; undefined until the backend reports it. */
   n_cameras?: number;
   /** Camera numbers the job calibrates; undefined until the backend reports them. */
@@ -154,6 +156,7 @@ export function readApplyJobStatus(data: any): ApplyJobStatus {
     dt_source: data.dt_source,
     warnings: parseWarnings(data, 'apply status'),
     waiting: readWaiting(data.waiting, 'apply status'),
+    failed: readWaiting(data.failed, 'apply status', 'failed'),
     n_frames_skipped: typeof data.n_frames_skipped === 'number' ? data.n_frames_skipped : 0,
     n_cameras: typeof data.n_cameras === 'number' ? data.n_cameras : undefined,
     cameras: isNumberArray(data.cameras) ? data.cameras : undefined,

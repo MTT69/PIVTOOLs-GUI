@@ -29,9 +29,9 @@ export interface WaitingRun {
   reason: string;
 }
 
-/** The `waiting` list of a conversion's status; throws when a reply has none. */
-export function readWaiting(value: unknown, where: string): WaitingRun[] {
-  if (!Array.isArray(value)) throw new Error(`${where} has no "waiting" list; the backend is older than this GUI`);
+/** The `waiting` list, or the `failed` one in the same shape, of a conversion's status; throws when a reply has none. */
+export function readWaiting(value: unknown, where: string, list = 'waiting'): WaitingRun[] {
+  if (!Array.isArray(value)) throw new Error(`${where} has no "${list}" list; the backend is older than this GUI`);
   return value as WaitingRun[];
 }
 

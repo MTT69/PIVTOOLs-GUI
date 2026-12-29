@@ -14,6 +14,10 @@ describe('readSheetJob', () => {
     const read = job(run(2, 'done', { windows_measured: 588, windows_total: 594, figures_unwritten: {} }));
     expect(read.runs[0]).toMatchObject({ index: 2, state: 'done', windowsMeasured: 588, windowsTotal: 594 });
   });
+  it('reads why no sheet was found, and null when one was', () => {
+    const read = job(run(0, 'done', { lost: '3 of 594 windows match' }), run(1, 'done', { lost: null }));
+    expect(read.runs.map((r) => r.lost)).toEqual(['3 of 594 windows match', null]);
+  });
   it('refuses a reply without runs', () => {
     expect(() => readSheetJob({ status: 'running', notes: [] })).toThrow('runs');
   });

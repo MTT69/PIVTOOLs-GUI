@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { parseJobStart } from './applyJob';
+import { parseJobStart, readApplyJobStatus } from './applyJob';
+
+describe('readApplyJobStatus', () => {
+  it('names each conversion that failed beside the folders the others wrote', () => {
+    const read = readApplyJobStatus({
+      status: 'failed', error: '1 of 3 conversions failed. b/Cam1: no vectors', warnings: [], waiting: [], total: 3,
+      out_dirs: ['r/a', 'r/c'], failed: [{ index: 1, label: 'b/Cam1', reason: 'no vectors' }],
+    });
+    expect(read.failed).toEqual([{ index: 1, label: 'b/Cam1', reason: 'no vectors' }]);
+    expect(read.out_dirs).toEqual(['r/a', 'r/c']);
+  });
+});
 
 describe('parseJobStart', () => {
   it('says why each run waits when a conversion had nothing else to do', () => {

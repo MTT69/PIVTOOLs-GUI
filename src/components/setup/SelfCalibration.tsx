@@ -194,6 +194,9 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                         {jobRun.windowsMeasured} of {jobRun.windowsTotal} windows measured
                       </span>
                     )}
+                    {stage === null && jobRun?.lost != null && (
+                      <span role="alert" className="block text-xs text-amber-700 whitespace-pre-wrap break-words">No sheet found: {jobRun.lost}.</span>
+                    )}
                     {stage === null && failed !== null && (
                       <span role="alert" className="block text-xs text-red-700 whitespace-pre-wrap break-words">{failed}</span>
                     )}

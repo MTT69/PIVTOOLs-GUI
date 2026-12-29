@@ -20,6 +20,8 @@ export interface SheetRun {
   /** Windows whose correlation was measured, of how many; null until it is done. */
   windowsMeasured: number | null;
   windowsTotal: number | null;
+  /** Why no sheet could be found, its saved one being "not settled"; null otherwise. */
+  lost: string | null;
   figuresUnwritten: FiguresUnwritten;
 }
 
@@ -53,6 +55,7 @@ export function readSheetJob(body: Record<string, unknown>): SheetJob {
       error: (r.error ?? null) as string | null,
       windowsMeasured: (r.windows_measured ?? null) as number | null,
       windowsTotal: (r.windows_total ?? null) as number | null,
+      lost: (r.lost ?? null) as string | null,
       figuresUnwritten: (r.figures_unwritten ?? {}) as FiguresUnwritten,
     })),
   };
