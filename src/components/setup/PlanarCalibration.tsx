@@ -18,7 +18,6 @@ import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
-import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { type RowStatus, ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { CharucoLinkPanel } from "@/components/setup/calibration/CharucoLinkPanel";
@@ -50,7 +49,7 @@ import {
 import { overlayLegend } from "@/lib/boardOverlay";
 import { type CameraPxPerMm, readPxPerMm } from "@/lib/pxPerMm";
 import {
-  CAMERA_MODEL_TYPES, FRAME_NUMBER, MIN_CORNERS, PIV_TYPES, VIEW_COUNT, type CameraModelType, type ModelData, type PivType,
+  CAMERA_MODEL_TYPES, FRAME_NUMBER, MIN_CORNERS, VIEW_COUNT, type CameraModelType, type ModelData,
   loaded, positiveIntOrNull,
 } from "@/hooks/calibration/shared";
 import {
@@ -65,7 +64,6 @@ const MODEL_TYPE_LABEL: Record<CameraModelType, string> = {
   pinhole: "Pinhole (OpenCV intrinsics, distortion and one pose per view)",
 };
 
-const PIV_TYPE_LABEL: Record<PivType, string> = { instantaneous: "Instantaneous", ensemble: "Ensemble" };
 
 /** The parts of config.yaml this tab reads (the Set as Active button reads `calibration`). */
 interface PlanarConfig {
@@ -86,7 +84,7 @@ interface PlanarCalibrationProps {
 /**
  * The Planar tab: one camera's model from views of a board (dot, ChArUco or stepped), or the
  * joint solve of a multi-camera rig on any of them. Sections in order: Images, Board,
- * Detect, Frame, Model, Calibrate, Apply.
+ * Detect, Frame, Model, Calibrate.
  */
 export const PlanarCalibration: React.FC<PlanarCalibrationProps> = ({
   config, updateConfig, cameraOptions, sourcePaths, refetchConfig,
@@ -185,8 +183,6 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
   const { core } = planar;
   const camera = loaded(core.camera, "rig.camera");
   const datumFrame = loaded(core.datumFrame, "rig.datum_frame");
-  const pivType = loaded(core.pivType, "rig.piv_type");
-  const basePaths: string[] = config.paths.base_paths;
   const setActive = <SetActiveButton method={PLANAR_METHOD} config={config} updateConfig={updateConfig} />;
 
   return (
@@ -214,10 +210,10 @@ function PlanarForm({ planar, config, updateConfig }: { planar: PlanarState; con
           </div>
           <ModelSection planar={planar} />
           <CalibrateSection planar={planar} camera={camera} />
-          <ApplySection planar={planar} config={config} basePaths={basePaths} pivType={pivType} setActive={setActive} />
+          <div className="border-t pt-4">{setActive}</div>
         </>
       ) : (
-        <p className="text-sm text-muted-foreground">Choose the board to detect, calibrate and apply.</p>
+        <p className="text-sm text-muted-foreground">Choose the board to detect and calibrate.</p>
       )}
     </>
   );
@@ -745,38 +741,6 @@ function CalibrateSection({ planar, camera }: { planar: PlanarState; camera: num
         </div>
       )}
       {core.figuresUnwritten && <FiguresUnwrittenLines unwritten={core.figuresUnwritten} />}
-    </div>
-  );
-}
-
-/** Apply: which vectors, which datasets, and making this method the active one. */
-function ApplySection({ planar, config, basePaths, pivType, setActive }: {
-  planar: PlanarState; config: PlanarConfig; basePaths: string[]; pivType: PivType; setActive: React.ReactNode;
-}) {
-  const { core } = planar;
-  const hasModel = core.modelData?.exists === true;
-  return (
-    <div className="border-t pt-4 space-y-3">
-      <h3 className="text-sm font-semibold">Apply</h3>
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-sm font-medium">Calibrate vectors:</span>
-        <Select value={pivType} onValueChange={(v) => core.setPivType(v as PivType)} disabled={core.applyRunning}>
-          <SelectTrigger className="w-[140px]"><SelectValue /></SelectTrigger>
-          <SelectContent>{PIV_TYPES.map((t) => <SelectItem key={t} value={t}>{PIV_TYPE_LABEL[t]}</SelectItem>)}</SelectContent>
-        </Select>
-        <ApplyDatasetButtons
-          basePaths={basePaths}
-          defaultIdx={defaultDatasetIdx(config)}
-          jobs={core.applyJobs}
-          onApply={(datasets) => void core.startApply(pivType, datasets)}
-          disabled={!hasModel}
-          title={hasModel ? "Calibrate the vectors with the saved model" : "Calibrate a model first"}
-          buttonClassName="bg-green-600 hover:bg-green-700 text-white"
-          cameraCount={core.cameraOptions.length}
-        />
-        {setActive}
-      </div>
-      <ApplyJobsStatus jobs={core.applyJobs} basePaths={basePaths} title="Vector calibration" onCancel={core.cancelApply} />
     </div>
   );
 }

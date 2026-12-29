@@ -35,6 +35,7 @@ import {
   parseJobStart,
   readApplyJobStatus,
 } from "@/lib/applyJob";
+import type { VectorType } from "@/lib/convert";
 import { ApplyLaunch, ConfigPaths, applyJobShown, launchedPaths } from "@/lib/jobPaths";
 
 const STALE_JOB_HOURS = 24;
@@ -43,8 +44,10 @@ const STORAGE_KEY = "pivtools_calibration_jobs";
 /** Which model a job applies: one calibration method's model (planar, stereo, scale_factor) for one source and camera set. */
 export interface CalibrationJobFamily {
   method: string;
+  /** The vectors it converts. */
+  vectorType: VectorType;
   sourcePathIdx: number;
-  /** The calibration source folder at `sourcePathIdx`, as the tab shows it. */
+  /** The calibration source folder at `sourcePathIdx`, as the config holds it. */
   calibrationSource: string;
   /** Stereo pair, or empty for a mono apply (the backend applies every camera of the method). */
   cameras?: number[];
@@ -97,20 +100,19 @@ interface CalibrationJobContextType {
    */
   jobsFor: (family: CalibrationJobFamily) => CalibrationFamilyJob[];
   /**
-   * POST `/calibration/apply` with `payload` through `post` and poll the job under `slot`. The
-   * route reads the source's settings file, so a tab whose settings save is debounced passes a
-   * `post` that lands that save first; a `post` that throws is shown as the job's failure.
+   * POST `/calibration/apply` with `payload` and poll the job under `slot`. A start that fails
+   * is shown as the job's failure.
    */
-  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson) => Promise<void>;
+  startApply: (slot: CalibrationJobSlot, payload: Record<string, unknown>) => Promise<void>;
   /** Ask the backend to stop the job's run; polling reports the final state. */
   cancelApply: (job: CalibrationFamilyJob) => Promise<void>;
 }
 
 const CalibrationJobContext = createContext<CalibrationJobContextType | null>(null);
 
-/** Stable identity of a family: method, source index and the (ordered as given) cameras. */
+/** Stable identity of a family: method, vector type, source index and the (ordered as given) cameras. */
 function familyKey(family: CalibrationJobFamily): string {
-  return `${family.method}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
+  return `${family.method}|${family.vectorType}|${family.sourcePathIdx}|${(family.cameras ?? []).join(",")}`;
 }
 
 /** Stable identity of a slot: its family key, the target datasets, then the folder text at launch. */
@@ -291,7 +293,7 @@ export function CalibrationJobProvider({ children, paths }: CalibrationJobProvid
   }, [slots, paths]);
 
   const startApply = useCallback(async (
-    slot: CalibrationJobSlot, payload: Record<string, unknown>, post: typeof postJson,
+    slot: CalibrationJobSlot, payload: Record<string, unknown>,
   ) => {
     const launch: ApplyLaunch = {
       calibrationSource: slot.calibrationSource,
@@ -308,7 +310,7 @@ export function CalibrationJobProvider({ children, paths }: CalibrationJobProvid
     }, { slot, launch });
     let start: JobStart;
     try {
-      start = parseJobStart(await post("/backend/calibration/apply", payload), "calibration apply");
+      start = parseJobStart(await postJson("/backend/calibration/apply", payload), "calibration apply");
     } catch (e) {
       // A 400 is a refusal (e.g. a .pivraw run the reader refuses): its text says why.
       // Anything else failed outright.

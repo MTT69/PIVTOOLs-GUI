@@ -26,6 +26,7 @@
  */
 
 import { ApiError, backendError } from './api';
+import { readWaiting, type WaitingRun } from './convert';
 
 /** Status poll interval of a calibration job (apply, self-calibration), ms. */
 export const POLL_INTERVAL_MS = 1000;
@@ -73,6 +74,8 @@ export interface ApplyJobStatus {
    * (always 0 for mono). Undefined only on the client's own placeholder statuses.
    */
   n_frames_skipped?: number;
+  /** Runs left out until their light sheet is decided; undefined only on the client's placeholder statuses. */
+  waiting?: WaitingRun[];
   /** Number of cameras the job calibrates; undefined until the backend reports it. */
   n_cameras?: number;
   /** Camera numbers the job calibrates; undefined until the backend reports them. */
@@ -148,6 +151,7 @@ export function readApplyJobStatus(data: any): ApplyJobStatus {
     dt_used: data.dt_used,
     dt_source: data.dt_source,
     warnings: parseWarnings(data, 'apply status'),
+    waiting: readWaiting(data.waiting, 'apply status'),
     n_frames_skipped: typeof data.n_frames_skipped === 'number' ? data.n_frames_skipped : 0,
     n_cameras: typeof data.n_cameras === 'number' ? data.n_cameras : undefined,
     cameras: isNumberArray(data.cameras) ? data.cameras : undefined,

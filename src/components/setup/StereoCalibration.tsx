@@ -14,14 +14,12 @@ import CalibrationImageViewer from "@/components/viewer/CalibrationImageViewer";
 import type { MarkerPoint } from "@/components/viewer/zoomableCanvas";
 import { ValidationAlert } from "@/components/setup/ValidationAlert";
 import { SetActiveButton } from "@/components/setup/SetActiveButton";
-import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/components/setup/CameraSubfolderInputs";
 import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
 import { ChangedSinceGenerate } from "@/components/setup/ChangedSinceGenerate";
 import { CalibrationFigureGallery } from "@/components/setup/CalibrationFigureGallery";
-import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { BoardPicker } from "@/components/setup/calibration/BoardPicker";
 import { ViewStatusList } from "@/components/setup/calibration/ViewStatusList";
 import { ClicksIgnoredNote, RedetectNotice } from "@/components/setup/calibration/DetectionNotices";
@@ -123,9 +121,7 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
   });
 
   // ---------- Form fields ----------
-  const basePaths: string[] = config.paths.base_paths;
   const model = s.stereoModel;
-  const hasModel = model != null;
 
   if (cameraOptions.length < 2) {
     return (
@@ -533,32 +529,8 @@ export const StereoCalibration: React.FC<StereoCalibrationProps> = ({
                 )}
               </section>
 
-              {/* ---------- Apply ---------- */}
-              <section className="space-y-3 border-t pt-4">
-                <h3 className="text-sm font-semibold">Apply</h3>
-                <div className="flex gap-2 items-center flex-wrap">
-                  <span className="text-sm font-medium">Reconstruct 3D vectors:</span>
-                  <Select value={core.pivType ?? undefined} onValueChange={(v) => core.setPivType(v as "instantaneous" | "ensemble")}
-                    disabled={core.applyRunning}>
-                    <SelectTrigger className="w-[130px]"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="instantaneous">Instantaneous</SelectItem>
-                      <SelectItem value="ensemble">Ensemble</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <InterpolatorSelect value={core.interpolator} onValueChange={core.setInterpolator} disabled={core.applyRunning} />
-                  <ApplyDatasetButtons
-                    basePaths={basePaths}
-                    defaultIdx={defaultDatasetIdx(config)}
-                    jobs={core.applyJobs}
-                    onApply={(datasets) => { if (core.pivType) void core.startApply(core.pivType, datasets); }}
-                    disabled={!hasModel || core.pivType == null}
-                    title={!hasModel ? "Generate or load a stereo model first" : "Reconstruct 3D velocity vectors"}
-                    buttonClassName="border border-green-500 bg-white text-green-700 hover:bg-green-50"
-                  />
-                  <SetActiveButton method={STEREO_METHOD} config={config} updateConfig={updateConfig} />
-                </div>
-                <ApplyJobsStatus jobs={core.applyJobs} basePaths={basePaths} title="3D reconstruction" onCancel={core.cancelApply} />
+              <section className="border-t pt-4">
+                <SetActiveButton method={STEREO_METHOD} config={config} updateConfig={updateConfig} />
               </section>
             </>
           )}

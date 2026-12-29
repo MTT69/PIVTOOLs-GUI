@@ -14,6 +14,7 @@ import { useFftSizes } from "@/hooks/useFftSizes";
 import { WindowSizeSelect } from "./WindowSizeSelect";
 import ImagePairViewer from "@/components/viewer/ImagePairViewer";
 import RunPIV from "./RunPIV";
+import ConvertCard from "./ConvertCard";
 import OutlierDetectionSettings from "@/components/shared/OutlierDetectionSettings";
 import InfillingSettings from "@/components/shared/InfillingSettings";
 import PerformanceSettings from "@/components/shared/PerformanceSettings";
@@ -414,6 +415,8 @@ export default function InstantaneousPIV({ config, updateConfig, onGoToSetup }: 
 
       {/* PIV Runner */}
       <RunPIV config={config} mode="instantaneous" />
+
+      <ConvertCard config={config} updateConfig={updateConfig} type="instantaneous" />
     </div>
   );
 }

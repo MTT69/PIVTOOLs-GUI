@@ -3,12 +3,10 @@ import { backendError, errorMessage, fetchJson, postJson, saveErrorText } from '
 import { fetchCalibrationSources } from '@/lib/configBody';
 import { retrySource, settingsFilePointer } from '@/lib/settingsFileRefusal';
 import { useCalibrationFailure, useNoteSettingsAnswer, useShowSettingsRefusal } from '@/contexts/SettingsRefusalContext';
-import { isApplyJobActive } from '@/lib/applyJob';
 import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from '@/lib/sourceDiagnosis';
 import { CommitKind } from '@/lib/sourceFill';
 import { sanitizePath, withSourceAt } from '@/lib/sourcePath';
 import { NO_IDENTITIES } from '@/lib/cameraIdentity';
-import { CalibrationFamilyJob, CalibrationJobFamily, useCalibrationJobs } from '@/contexts/CalibrationJobContext';
 import {
   calibrationViewerRefreshKey,
   clearCalibrationFrameCache,
@@ -46,10 +44,6 @@ import {
   SidecarSettings,
   DISTORTION_MODELS,
   DistortionModel,
-  INTERPOLATORS,
-  Interpolator,
-  PIV_TYPES,
-  PivType,
   ViewCount,
   autoViewCountText,
   calibrationIdentities,
@@ -209,9 +203,7 @@ function readFrameTotal(data: Record<string, unknown>, where: string): ViewCount
  *     itself never triggers a save, and a pending save is flushed — not dropped — on source
  *     switch and unmount;
  *   - validation of each camera, the viewer cache key and the frame-cache warmup;
- *   - the saved model (raw backend payload, mapped by the tab) and the stored detections;
- *   - the apply jobs (one per target dataset selection), through `CalibrationJobContext` so
- *     they survive tab switches.
+ *   - the saved model (raw backend payload, mapped by the tab) and the stored detections.
  *
  * Every async read is guarded: a response that a newer request or a source/camera change has
  * superseded is dropped instead of painting another selection's data.
@@ -248,8 +240,6 @@ export function useCalibrationCore({
   // image.depths_mm: the depth typed for each image of a moved board, null when it was not moved.
   const [depthsMm, setDepthsMm] = useState<number[] | null>(null);
   const [datumFrame, setDatumFrame] = useState<number | null>(null);
-  const [interpolator, setInterpolator] = useState<Interpolator | null>(null);
-  const [pivType, setPivType] = useState<PivType | null>(null);
   // The source's board block (null: none chosen yet), shared by the Planar and Stereo tabs.
   const [board, setBoard] = useState<BoardBlock | null>(null);
   // fit.fix_k2: pin the r^4 radial term of a pinhole fit of fewer than FEW_VIEW_LIMIT views.
@@ -402,13 +392,13 @@ export function useCalibrationCore({
       camera_subfolders: cameraSubfolders,
     },
     rig: mode === 'mono'
-      ? { camera, datum_frame: datumFrame, piv_type: pivType }
-      : { camera_pair: [cam1, cam2], datum_frame: datumFrame, interpolator, piv_type: pivType },
+      ? { camera, datum_frame: datumFrame }
+      : { camera_pair: [cam1, cam2], datum_frame: datumFrame },
     fit: { fix_k2: fixK2, distortion_model: distortionModel },
     board,
     methods: adapter.methods,
   }), [imageFormat, imageType, nViews, depthsMm, zeroBasedIndexing, useCameraSubfolders, cameraSubfolders, mode, camera,
-      cam1, cam2, datumFrame, interpolator, pivType, fixK2, distortionModel, board, adapter.methods]);
+      cam1, cam2, datumFrame, fixK2, distortionModel, board, adapter.methods]);
   // The form as the last render holds it, for `settled`, which compares it after an await.
   const settingsPayloadRef = useRef(settingsPayload);
   settingsPayloadRef.current = settingsPayload;
@@ -452,13 +442,11 @@ export function useCalibrationCore({
     const useSubfolders = loadedFlag(img.use_camera_subfolders, 'image.use_camera_subfolders');
     const subfolders = loadedRequired(img.camera_subfolders, 'image.camera_subfolders');
     const datum = loadedWhole(rig.datum_frame, 'rig.datum_frame');
-    const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
     const loadedBoard = readBoardBlock(loadedRequired(s.board, 'board'));
     const k2 = loadedFlag(fit.fix_k2, 'fit.fix_k2');
     const lens = loadedChoice(fit.distortion_model, 'fit.distortion_model', DISTORTION_MODELS);
     const mono = mode === 'mono' ? loadedWhole(rig.camera, 'rig.camera') : null;
     const pair = loadedRequired(rig.camera_pair, 'rig.camera_pair');
-    const interp = mode === 'pair' ? loadedChoice(rig.interpolator, 'rig.interpolator', INTERPOLATORS) : null;
     if (mode === 'pair' && (!Array.isArray(pair) || pair.length !== 2)) {
       throw new Error(`settings.yaml rig.camera_pair is ${JSON.stringify(pair)}, not two camera numbers`);
     }
@@ -471,7 +459,6 @@ export function useCalibrationCore({
     setCameraSubfolders(subfolders);
     setDepthsMm(depths);
     setDatumFrame(datum);
-    setPivType(piv);
     setBoard(loadedBoard);
     setFixK2(k2);
     setDistortionModel(lens);
@@ -482,8 +469,7 @@ export function useCalibrationCore({
       setCam1(first);
       setCam2(loadedWhole(pair[1], 'rig.camera_pair[1]'));
       setActiveCam(first);
-      setInterpolator(interp);
-    }
+      }
   }, [mode]);
 
   /**
@@ -697,8 +683,6 @@ export function useCalibrationCore({
         setActiveCam((shown) => (shown === sent[0] ? held[0] : shown === sent[1] ? held[1] : shown));
       },
       'rig.datum_frame': (f) => putBackNumber(setDatumFrame, f),
-      'rig.interpolator': (f) => putBackChoice(setInterpolator, f, INTERPOLATORS),
-      'rig.piv_type': (f) => putBackChoice(setPivType, f, PIV_TYPES),
       'fit.fix_k2': (f) => putBack<boolean | null>(setFixK2, f.sent as boolean, storedFlag(f)),
       'fit.distortion_model': (f) => putBackChoice(setDistortionModel, f, DISTORTION_MODELS),
     });
@@ -1480,33 +1464,6 @@ export function useCalibrationCore({
     // adapter.methods carries the tab fields geometryDiff reads.
   }, [modelData, board, datumFrame, nViews, adapter.methods]);
 
-  // ---------- Apply (persistent job) ----------
-  const jobs = useCalibrationJobs();
-  const calibrationSource = calibrationSources[sourcePathIdx] ?? '';
-  const applyFamily: CalibrationJobFamily = useMemo(() => ({
-    method,
-    sourcePathIdx,
-    calibrationSource,
-    cameras: mode === 'mono' ? [] : cameras,
-  }), [method, mode, sourcePathIdx, calibrationSource, cameras]);
-  const applyJobs = jobs.jobsFor(applyFamily);
-
-  /**
-   * Apply the saved model to `datasets` (indices into `paths.base_paths`). Always sent as an
-   * explicit `active_paths`, so the request states what it applies to.
-   */
-  const startApply = useCallback(async (typeName: string, datasets: number[]) => {
-    const sorted = [...datasets].sort((a, b) => a - b);
-    await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      method, source_path_idx: sourcePathIdx,
-      ...(mode === 'pair' ? { camera_pair: cameras, interpolator } : {}),
-      type_name: typeName,
-      active_paths: sorted,
-    }, postSettled);
-  }, [jobs, applyFamily, method, mode, sourcePathIdx, cameras, interpolator, postSettled]);
-
-  const cancelApply = useCallback((job: CalibrationFamilyJob) => jobs.cancelApply(job), [jobs]);
-
   // ---------- Stored clicks the tab shows ----------
   // A joint rig's datum click record is shown on the camera and image it was clicked on (which
   // may no longer be the datum camera or the Datum view: that mismatch is refused, never moved).
@@ -1529,7 +1486,7 @@ export function useCalibrationCore({
     loadedSourcePath,
     useCameraSubfolders, setUseCameraSubfolders,
     cameraSubfolders, setCameraSubfolders, setSubfolderFor,
-    depthsMm, setDepthsMm, datumFrame, setDatumFrame, interpolator, setInterpolator, pivType, setPivType,
+    depthsMm, setDepthsMm, datumFrame, setDatumFrame,
     board, setBoard, fixK2, setFixK2, distortionModel, setDistortionModel, skippedRecords,
     nViews, frameCount, autoViewCount, autoViewCountText: autoViewCountText(autoViewCount), noteGenerateReply,
     // status
@@ -1546,9 +1503,6 @@ export function useCalibrationCore({
     // A tab's own datum detect (for snapping) reports its `clicks_ignored` here too.
     clicksIgnored, noteClicksIgnored: setClicksIgnored,
     withDetections, restoreDetections, detectAllViews,
-    // apply
-    applyJobs, applyRunning: applyJobs.some(j => isApplyJobActive(j.status)),
-    startApply, cancelApply,
   };
 }
 

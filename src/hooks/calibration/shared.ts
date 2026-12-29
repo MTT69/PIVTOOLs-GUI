@@ -246,7 +246,6 @@ export interface SidecarSettings {
     camera_pair?: [number, number];
     datum_frame?: number;
     interpolator?: string;
-    piv_type?: string;
   };
   fit?: {
     fix_k2?: boolean;
@@ -273,10 +272,6 @@ export const STAMPED_MODEL_TYPES: Record<CameraModelType, readonly string[]> = {
   polynomial: ['polynomial', 'straight_lines'],
   pinhole: ['pinhole'],
 };
-
-/** The sidecar's `rig.piv_type` choices: which vectors the calibration is applied to. */
-export const PIV_TYPES = ['instantaneous', 'ensemble'] as const;
-export type PivType = (typeof PIV_TYPES)[number];
 
 /** The sidecar's `rig.interpolator` choices for a stereo rig's image remap. */
 export const INTERPOLATORS = ['linear', 'cubic', 'lanczos'] as const;

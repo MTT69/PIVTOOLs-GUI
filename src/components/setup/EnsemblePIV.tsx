@@ -14,6 +14,7 @@ import { useFftSizes } from "@/hooks/useFftSizes";
 import { WindowSizeSelect } from "./WindowSizeSelect";
 import ImagePairViewer from "@/components/viewer/ImagePairViewer";
 import RunPIV from "./RunPIV";
+import ConvertCard from "./ConvertCard";
 import OutlierDetectionSettings from "@/components/shared/OutlierDetectionSettings";
 import InfillingSettings from "@/components/shared/InfillingSettings";
 import PerformanceSettings from "@/components/shared/PerformanceSettings";
@@ -660,6 +661,8 @@ export default function EnsemblePIV({ config, updateConfig, onGoToSetup }: Ensem
         mode="ensemble"
         title="Run Ensemble PIV"
       />
+
+      <ConvertCard config={config} updateConfig={updateConfig} type="ensemble" />
     </div>
   );
 }

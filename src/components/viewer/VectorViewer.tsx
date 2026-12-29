@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel, SelectSeparator } from "@/components/ui/select";
 import { useVectorViewer, GroupedVariables, DataSourceType, isEnsembleDataSource, sourceExists, stereoEntryFor, cameraPairKey } from "@/hooks/useVectorViewer";
 import { useStatisticsCalculation } from "@/hooks/useStatisticsCalculation";
+import { outOfDateText } from "@/lib/convert";
 import DataSourceToggle from "@/components/shared/DataSourceToggle";
 import ColormapSelect from "@/components/shared/ColormapSelect";
 import { unitsForVar, wallScaleDivisor } from "@/lib/plotUnits";
@@ -491,6 +492,8 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
     () => (type.includes(':') ? type.split(':').slice(1).join(':') : type),
     [type]
   );
+  /** Why the result on screen no longer matches what it was made from, or null. */
+  const outOfDate = outOfDateText(meta?.out_of_date);
   const nanReasonPipeline: NanReasonPipeline = isEnsembleDataSource(dataSource)
     ? 'ensemble'
     : 'instantaneous';
@@ -700,7 +703,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {/* Instantaneous options */}
                   {availableDataSources.calibrated_instantaneous.exists && (
                     <SelectItem value="calibrated_instantaneous">
-                      Calibrated Instantaneous ({availableDataSources.calibrated_instantaneous.frame_count} frames)
+                      Calibrated Instantaneous ({availableDataSources.calibrated_instantaneous.frame_count} frames){outOfDateText(availableDataSources.calibrated_instantaneous.out_of_date) !== null && " (out of date)"}
                     </SelectItem>
                   )}
                   {availableDataSources.uncalibrated_instantaneous.exists && (
@@ -716,7 +719,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {/* Ensemble options */}
                   {availableDataSources.calibrated_ensemble.exists && (
                     <SelectItem value="calibrated_ensemble">
-                      Calibrated Ensemble (Mean)
+                      Calibrated Ensemble (Mean){outOfDateText(availableDataSources.calibrated_ensemble.out_of_date) !== null && " (out of date)"}
                     </SelectItem>
                   )}
                   {availableDataSources.uncalibrated_ensemble.exists && (
@@ -734,6 +737,7 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {sourceExists(availableDataSources, "stereo_instantaneous") && (
                     <SelectItem value="stereo_instantaneous">
                       Stereo Instantaneous ({stereoEntryFor(availableDataSources.stereo_instantaneous, stereoPairKey)?.frame_count} frames)
+                      {outOfDateText(stereoEntryFor(availableDataSources.stereo_instantaneous, stereoPairKey)?.out_of_date) !== null && " (out of date)"}
                     </SelectItem>
                   )}
                   {sourceExists(availableDataSources, "stereo_ensemble") && (
@@ -1280,6 +1284,10 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                 </div>
               </div>
             </div>
+          )}
+
+          {imageSrc && !error && outOfDate !== null && (
+            <p role="status" className="text-sm text-amber-800 bg-amber-50 border border-amber-300 rounded p-2">{outOfDate}</p>
           )}
 
           {/* ========== SECTION 4: PLOT/IMAGE DISPLAY ========== */}

@@ -68,6 +68,8 @@ interface DataSourceAvailability {
   // Set when the folder's PIV run is running or failed: the source is not offered,
   // and this says why.
   unfinished?: string;
+  /** Why this result no longer matches what it was made from; empty when it does. Absent where nothing is there. */
+  out_of_date?: string[];
 }
 
 /** One stereo camera pair's result tree: the pair is part of where the data lives. */
@@ -156,6 +158,8 @@ export interface PlotMeta {
   height?: number;
   axes_bbox?: { left: number; top: number; width: number; height: number; png_width: number; png_height: number; xlim: [number, number]; ylim: [number, number] };
   axes?: { x: PlotAxis; y: PlotAxis };
+  /** Why the result drawn no longer matches what it was made from; empty when it does. */
+  out_of_date?: string[];
 }
 
 /** The colour and axis limits as typed in the viewer's boxes. */

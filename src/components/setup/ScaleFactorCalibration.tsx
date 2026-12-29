@@ -21,24 +21,21 @@ import { CameraSubfolderInputs, Im7SubfolderToggle, usesCameraFolders } from "@/
 import { sanitizePath, withSourceAt } from "@/lib/sourcePath";
 import { PathPicker } from "@/components/shared/PathPicker";
 import { CalibrationSourceLine } from "@/components/setup/CalibrationSourceLine";
-import { ApplyDatasetButtons, ApplyJobsStatus, defaultDatasetIdx } from "@/components/setup/ApplyToDatasets";
 import { FirstFrameNumber } from "@/components/setup/FirstFrameNumber";
 import { SourceDiagnosis } from "@/components/setup/SourceDiagnosis";
-import { isApplyJobActive } from "@/lib/applyJob";
 import { DiagnosisEntry, SuggestionApply, parseDiagnosis } from "@/lib/sourceDiagnosis";
 import {
-  CameraValidationResult, PIV_TYPES, PivType, SidecarSettings, calibrationIdentities, emptyValidation, loaded, loadedChoice,
+  CameraValidationResult, SidecarSettings, calibrationIdentities, emptyValidation, loaded, loadedChoice,
   loadedFlag, loadedNumberText, loadedRequired, numOrNull, SETTINGS_NOT_SAVED,
 } from "@/hooks/calibration/shared";
 import {
-  RefusedField, putBack, putBackChoice, putBackNumberText, putBackRefusedSave, restoreFields, storedFlag, storedText, storedTextList,
+  RefusedField, putBack, putBackNumberText, putBackRefusedSave, restoreFields, storedFlag, storedText, storedTextList,
 } from "@/hooks/calibration/refusedSave";
 import { NO_IDENTITIES } from "@/lib/cameraIdentity";
 import { applyCalibrationSuggestion } from "@/lib/calibrationApply";
 import { commitCalibrationPath } from "@/hooks/calibration/commitCalibrationPath";
 import { useCalibrationFill } from "@/contexts/SourceFillContext";
 import { CommitKind } from "@/lib/sourceFill";
-import { CalibrationJobFamily, useCalibrationJobs } from "@/contexts/CalibrationJobContext";
 import { backendError, fetchJson, postJson, errorMessage, saveErrorText } from "@/lib/api";
 import { fetchCalibrationSources } from "@/lib/configBody";
 import { retrySource, settingsFilePointer } from "@/lib/settingsFileRefusal";
@@ -242,9 +239,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   // answer is the result on screen, so a loaded model or another camera's never carries it.
   const [generated, setGenerated] = useState<ScaleFactorGenerated | null>(null);
 
-  // --- Vector calibration type (rig.piv_type in the settings sidecar) ------------
-  const [vectorTypeName, setVectorTypeName] = useState<PivType | null>(null);
-
   // --- After a refused settings save: put the sent controls back (`putBackRefusedSave`) ---
   // One restorer per field either settings save below sends.
   const restoreSent = useCallback((fields: RefusedField[]) => {
@@ -255,32 +249,12 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
       "image.zero_based_indexing": (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
       "image.use_camera_subfolders": (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       "image.camera_subfolders": (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),
-      "rig.piv_type": (f) => putBackChoice(setVectorTypeName, f, PIV_TYPES),
       "methods.scale_factor.px_per_mm": (f) => putBackNumberText(setPxPerMm, f),
       "methods.scale_factor.use_images": (f) => putBack<boolean | null>(setUseImages, f.sent as boolean, storedFlag(f)),
       "methods.scale_factor.x_dir": (f) => putBackAxis("x_dir", f),
       "methods.scale_factor.y_dir": (f) => putBackAxis("y_dir", f),
     });
   }, []);
-
-  const handleVectorTypeChange = useCallback(async (value: PivType) => {
-    setVectorTypeName(value);
-    const sent = { rig: { piv_type: value } };
-    // The form's source as this save starts; a newer load means it shows another source.
-    const seq = settingsSeqRef.current;
-    try {
-      await postJson("/backend/calibration/settings", { source_path_idx: sourcePathIdx, settings: sent });
-      setSaveError(null);
-    } catch (e) {
-      // A refused change wrote nothing: the choice goes back to what the file holds.
-      const putBackProblem = await putBackRefusedSave(e, {
-        sourcePathIdx, sent, isCurrent: () => settingsSeqRef.current === seq, restore: restoreSent,
-      });
-      // A file refused on disk goes to the panel; this line points there.
-      noteSettingsAnswer(sourcePathIdx, e);
-      setSaveError([`PIV type not saved: ${settingsFilePointer(e) ?? saveErrorText(e)}`, putBackProblem].filter(Boolean).join(" "));
-    }
-  }, [sourcePathIdx, restoreSent, noteSettingsAnswer]);
 
   // --- Source path validation (folder/pattern diagnosis with one-click fixes) ---
   const [validation, setValidation] = useState<CameraValidationResult | null>(null);
@@ -362,14 +336,12 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         // changes.
         const settings = data.settings as SidecarSettings;
         const img = loadedRequired(settings.image, 'image');
-        const rig = loadedRequired(settings.rig, 'rig');
         const sf = loadedRequired(loadedRequired(settings.methods, 'methods').scale_factor, 'methods.scale_factor');
         const format = loadedRequired(img.image_format, 'image.image_format');
         const type = loadedRequired(img.image_type, 'image.image_type');
         const zeroBased = loadedFlag(img.zero_based_indexing, 'image.zero_based_indexing');
         const useSubfolders = loadedFlag(img.use_camera_subfolders, 'image.use_camera_subfolders');
         const subfolders = loadedRequired(img.camera_subfolders, 'image.camera_subfolders');
-        const piv = loadedChoice(rig.piv_type, 'rig.piv_type', PIV_TYPES);
         const pxPerMmText = loadedNumberText(sf.px_per_mm, 'methods.scale_factor.px_per_mm');
         const images = loadedFlag(sf.use_images, 'methods.scale_factor.use_images');
         const axisPair: AxisPair = {
@@ -381,7 +353,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
         setZeroBasedIndexing(zeroBased);
         setUseCameraSubfolders(useSubfolders);
         setCameraSubfolders(subfolders);
-        setVectorTypeName(piv);
         setPxPerMm(pxPerMmText);
         setUseImages(images);
         setAxes(axisPair);
@@ -884,28 +855,6 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
   }, [sourcePathSet, originPx, originMm, pxPerMm, axes, frameIdx,
       imageFormat, imageType, useImages, locator, postSettled]);
 
-  // --- Apply (model-agnostic mono apply job) ------------------------------------
-  // Jobs live in CalibrationJobContext so they keep polling across tab switches; one slot per
-  // target dataset selection, so different datasets can run side by side.
-  const jobs = useCalibrationJobs();
-  const basePaths: string[] = config.paths.base_paths;
-  const calibrationSource = calibrationSources[sourcePathIdx] ?? "";
-  const applyFamily: CalibrationJobFamily = useMemo(
-    () => ({ method: SCALE_FACTOR_METHOD, sourcePathIdx, calibrationSource }), [sourcePathIdx, calibrationSource]);
-  const applyJobs = jobs.jobsFor(applyFamily);
-  const applyRunning = applyJobs.some(j => isApplyJobActive(j.status));
-  const runApply = useCallback(async (datasets: number[]) => {
-    // The apply buttons wait for the settings; a press before them is a bug, not a choice.
-    if (vectorTypeName === null) throw new Error("the PIV type has not loaded from the calibration settings");
-    const sorted = [...datasets].sort((a, b) => a - b);
-    await jobs.startApply({ ...applyFamily, datasets: sorted }, {
-      method: SCALE_FACTOR_METHOD, source_path_idx: sourcePathIdx,
-      type_name: vectorTypeName,
-      // Always explicit, so the request states which datasets it applies to.
-      active_paths: sorted,
-    }, postSettled);
-  }, [jobs, applyFamily, vectorTypeName, sourcePathIdx, postSettled]);
-
   // --- Set as active ------------------------------------------------------------
 
   const clickActive = pickMode !== "none" || gcIsSelecting;
@@ -1244,42 +1193,8 @@ export const ScaleFactorCalibration: React.FC<ScaleFactorCalibrationProps> = ({
               {c2.busy ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Generating…</> : "Generate Model"}
             </Button>
 
-            {/* Calibrate Vectors: PIV type + target datasets (same control as the other tabs). The
-                type is the settings file's, so both wait for it to load. */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-medium">Calibrate vectors:</span>
-              {vectorTypeName !== null && (
-                <Select value={vectorTypeName} onValueChange={handleVectorTypeChange}
-                        disabled={applyRunning}>
-                  <SelectTrigger className="w-[130px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="instantaneous">Instantaneous</SelectItem>
-                    <SelectItem value="ensemble">Ensemble</SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
-              <ApplyDatasetButtons
-                basePaths={basePaths}
-                defaultIdx={defaultDatasetIdx(config)}
-                jobs={applyJobs}
-                onApply={runApply}
-                disabled={!result || vectorTypeName === null}
-                title={!result
-                  ? "Generate the model first"
-                  : vectorTypeName === null ? "Wait for the calibration settings to load" : "Calibrate vectors"}
-                buttonClassName="bg-green-600 hover:bg-green-700 text-white"
-                cameraCount={cameraOptions.length}
-              />
-            </div>
-
             <SetActiveButton method="scale_factor" config={config} updateConfig={updateConfig} />
           </div>
-
-          {/* Apply progress / results (shared with every other calibration tab) */}
-          <ApplyJobsStatus jobs={applyJobs} basePaths={basePaths} title="Vector calibration"
-            onCancel={job => void jobs.cancelApply(job)} />
 
           <GlobalFrameSummary
             gc={gc} cameraOptions={cameraOptions} method={SCALE_FACTOR_METHOD} sourcePathIdx={sourcePathIdx} />
