@@ -23,7 +23,7 @@ import { type FiguresUnwritten, readFiguresUnwritten } from '@/lib/figuresUnwrit
 import { type ViewOverlay, readViewOverlay } from '@/lib/boardOverlay';
 import { parseJobStart } from '@/lib/applyJob';
 import { JOB_STARTING, type JobStatus, pollJob, readDetectViewsStart } from '@/lib/detectJob';
-import { depthsFor, readDepths } from '@/lib/boardDepths';
+import { depthsFor, readDepths, type BoardDepths } from '@/lib/boardDepths';
 import { type BoardBlock, boardBackend, boardGeometryDiff, readBoardBlock } from '@/lib/calibrationBoard';
 import {
   type Pixel, type StoredClicks, type ViewState, type WorldFramePayload, readClicksIgnored,
@@ -237,8 +237,8 @@ export function useCalibrationCore({
   const [calibrationSources, setCalibrationSources] = useState<string[]>([]);
   const [useCameraSubfolders, setUseCameraSubfolders] = useState<boolean | null>(null);
   const [cameraSubfolders, setCameraSubfolders] = useState<string[]>([]);
-  // image.depths_mm: the depth typed for each image of a moved board, null when it was not moved.
-  const [depthsMm, setDepthsMm] = useState<number[] | null>(null);
+  // image.depths_mm: the depth typed for each image of a moved board (null: not typed yet), null when it was not moved.
+  const [depthsMm, setDepthsMm] = useState<BoardDepths | null>(null);
   const [datumFrame, setDatumFrame] = useState<number | null>(null);
   // The source's board block (null: none chosen yet), shared by the Planar and Stereo tabs.
   const [board, setBoard] = useState<BoardBlock | null>(null);
@@ -665,7 +665,7 @@ export function useCalibrationCore({
       'image.image_format': (f) => putBack(setImageFormat, (f.sent as string | null) ?? '', storedText(f)),
       'image.image_type': (f) => putBack(setImageType, (f.sent as string | null) ?? '', storedText(f)),
       'image.n_views': (f) => putBackNumberText(setNumImages, f),
-      'image.depths_mm': (f) => putBack(setDepthsMm, f.sent as number[] | null, readDepths(f.stored ?? null)),
+      'image.depths_mm': (f) => putBack(setDepthsMm, f.sent as BoardDepths | null, readDepths(f.stored ?? null)),
       'image.zero_based_indexing': (f) => putBack<boolean | null>(setZeroBasedIndexing, f.sent as boolean, storedFlag(f)),
       'image.use_camera_subfolders': (f) => putBack<boolean | null>(setUseCameraSubfolders, f.sent as boolean, storedFlag(f)),
       'image.camera_subfolders': (f) => putBack(setCameraSubfolders, f.sent as string[], storedTextList(f)),

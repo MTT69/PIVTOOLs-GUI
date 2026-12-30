@@ -21,7 +21,7 @@ describe('parseJobStart', () => {
     }, 'calibration apply');
     expect(start).toEqual({
       kind: 'refused',
-      error: 'nothing was converted: every run waits for its light sheet\nrun_c: its light sheet did not settle.',
+      error: ['nothing was converted: every run waits for its light sheet', 'run_c: its light sheet did not settle.'].join('\n'),
     });
   });
   it('passes a refusal without waiting runs as it is, and a job id through', () => {

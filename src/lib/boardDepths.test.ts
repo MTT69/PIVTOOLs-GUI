@@ -5,14 +5,15 @@ describe('typed board depths', () => {
   it('reads null and numbers, and refuses anything else by name', () => {
     expect(readDepths(null)).toBeNull();
     expect(readDepths([-5, 0, 2.5])).toEqual([-5, 0, 2.5]);
+    expect(readDepths([-5, null])).toEqual([-5, null]);
     expect(() => readDepths(['0', 5])).toThrow('image.depths_mm');
     expect(() => readDepths(undefined)).toThrow('image.depths_mm');
   });
 
   it('keeps what was typed when the image count changes', () => {
-    expect(depthsFor([-5, 5], 3)).toEqual([-5, 5, 0]);
+    expect(depthsFor([-5, 5], 3)).toEqual([-5, 5, null]);
     expect(depthsFor([-5, 0, 5], 2)).toEqual([-5, 0]);
-    expect(depthsFor(null, 2)).toEqual([0, 0]);
+    expect(depthsFor(null, 2)).toEqual([null, null]);
   });
 
   it('needs one depth per image and two that differ', () => {
@@ -20,6 +21,10 @@ describe('typed board depths', () => {
     expect(depthsProblem([0, 5], 3)).toBe('Depths are typed for 2 images and there are 3');
     expect(depthsProblem([0, 5, 5], 3)).toBeNull();
     expect(depthsProblem([0, 5], null)).toBeNull();
+  });
+
+  it('asks for the depth of an image nobody typed one for', () => {
+    expect(depthsProblem([-5, 0, null, 5], 4)).toBe('Type the board depth of image 3');
   });
 
   it('names each image a fit left out', () => {

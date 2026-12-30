@@ -236,7 +236,7 @@ export interface SidecarSettings {
     image_format?: string | null;
     image_type?: string | null;
     n_views?: number | null;
-    depths_mm?: number[] | null;
+    depths_mm?: (number | null)[] | null;
     zero_based_indexing?: boolean;
     use_camera_subfolders?: boolean;
     camera_subfolders?: string[];

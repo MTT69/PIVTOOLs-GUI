@@ -12,6 +12,7 @@ import { InterpolatorSelect } from "@/components/setup/InterpolatorSelect";
 import { useCalibrationJobs, type CalibrationJobFamily } from "@/contexts/CalibrationJobContext";
 import { useRunFacts } from "@/contexts/RunFactsContext";
 import type { Interpolator } from "@/hooks/calibration/shared";
+import { useWaitingSheets } from "@/hooks/useWaitingSheets";
 import { errorMessage, fetchJson, postJson, saveErrorText } from "@/lib/api";
 import { isApplyJobActive } from "@/lib/applyJob";
 import { METHOD_LABEL, methodInUse, methodsFor, type CalibrationMethod, type VectorType } from "@/lib/convert";
@@ -55,7 +56,6 @@ export default function ConvertCard({ config, updateConfig, type }: ConvertCardP
 
   // ---------- Stereo: the pair, the kernel, and which runs wait for their light sheet ----------
   const [rig, setRig] = useState<StereoRig | null>(null);
-  const [waits, setWaits] = useState<ReadonlyMap<number, string>>(new Map());
   const [rigError, setRigError] = useState<string | null>(null);
   const isStereo = method === "stereo";
   const hasSource = sources[sourceIdx] !== undefined;
@@ -71,22 +71,7 @@ export default function ConvertCard({ config, updateConfig, type }: ConvertCardP
     return () => { stale = true; };
   }, [isStereo, hasSource, sourceIdx]);
 
-  // Asked again whenever a sheet changes, since the answer is about the sheets.
-  const sheetsKey = JSON.stringify(runs.map((run) => run.sheets));
-  useEffect(() => {
-    setWaits(new Map());
-    if (rig === null) return;
-    let stale = false;
-    fetchJson(`/backend/runs/facts/sheets?source_path_idx=${sourceIdx}&camera_pair=${rig.pair.join(",")}`).then(
-      (reply: { success: boolean; error?: string; runs?: { index: number; waits: string | null }[] }) => {
-        if (stale) return;
-        setRigError(reply.success ? null : reply.error ?? "The light sheets could not be checked");
-        setWaits(new Map((reply.runs ?? []).flatMap((run) => (run.waits === null ? [] : [[run.index, run.waits] as const]))));
-      },
-      (e) => { if (!stale) setRigError(errorMessage(e)); },
-    );
-    return () => { stale = true; };
-  }, [rig, sourceIdx, sheetsKey]);
+  const { waits, error: sheetsError } = useWaitingSheets(sourceIdx, rig?.pair ?? null, runs);
 
   const saveInterpolator = async (interpolator: Interpolator) => {
     if (rig === null) return;
@@ -132,7 +117,7 @@ export default function ConvertCard({ config, updateConfig, type }: ConvertCardP
     });
   };
 
-  const problem = saveError ?? rigError ?? factsError;
+  const problem = saveError ?? rigError ?? sheetsError ?? factsError;
   return (
     <Card>
       <CardHeader>

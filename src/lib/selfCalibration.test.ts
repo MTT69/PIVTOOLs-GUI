@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Sheet } from '@/lib/runFacts';
-import { newlyEnded, pairKey, readSheetJob, runStageText, sheetDegrees, sheetFound, sheetStateText, sheetWaits } from './selfCalibration';
+import { newlyEnded, pairKey, readSheetJob, runStageText, sheetDegrees, sheetFound, sheetStateText, waitingRuns } from './selfCalibration';
 
 const run = (index: number, state: string, more = {}) => ({ index, source: `C:\\r${index}`, label: `r${index}`, state, stage: null, sheet: null, error: null, ...more });
 const job = (...runs: object[]) => readSheetJob({ status: 'running', error: null, notes: [], runs });
@@ -41,13 +41,14 @@ describe('words', () => {
     expect(sheetStateText(sheet({ copied_from: 'D:\\data\\run 3\\' }))).toBe('Settled, from run 3');
     expect(sheetStateText(sheet({ state: 'at_board' }))).toBe('At the board');
   });
-  it('waits for a run where none was found, which has no numbers to show or use', () => {
+  it('shows no numbers for a run where no sheet was found', () => {
     const none = sheet({ state: 'not_found' });
-    expect([sheetWaits(none), sheetFound(none), sheetStateText(none)]).toEqual([true, false, 'No sheet found']);
+    expect([sheetFound(none), sheetStateText(none)]).toEqual([false, 'No sheet found']);
     expect([sheetFound(null), sheetFound(sheet({ state: 'not_settled' }))]).toEqual([false, true]);
   });
-  it('waits for a sheet that did not settle', () => {
-    expect([null, sheet(), sheet({ state: 'accepted' }), sheet({ state: 'not_settled' })].map(sheetWaits)).toEqual([false, false, false, true]);
+  it('takes which runs wait from the backend, which knows the present camera model', () => {
+    const waits = waitingRuns({ success: true, runs: [{ index: 0, waits: null }, { index: 2, waits: 'the camera model was made again' }] });
+    expect([...waits]).toEqual([[2, 'the camera model was made again']]);
   });
   it('keys a pair by its lower camera and shows tilts in degrees', () => {
     expect(pairKey([4, 2])).toBe('Cam2_Cam4');

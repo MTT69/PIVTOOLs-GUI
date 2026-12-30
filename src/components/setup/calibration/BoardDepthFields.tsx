@@ -11,7 +11,7 @@ import { DEPTH_RULE, depthsFor } from "@/lib/boardDepths";
 export function BoardDepthFields({ core, idPrefix }: { core: CalibrationCore; idPrefix: string }) {
   const { depthsMm, setDepthsMm, frameCount } = core;
   const id = `${idPrefix}-moved`;
-  const setDepth = (i: number, depth: number) => {
+  const setDepth = (i: number, depth: number | null) => {
     setDepthsMm((held) => (held === null ? held : held.map((d, k) => (k === i ? depth : d))));
     return true;
   };
@@ -30,7 +30,7 @@ export function BoardDepthFields({ core, idPrefix }: { core: CalibrationCore; id
               <div key={i}>
                 <Label htmlFor={`${id}-${i + 1}`} className="text-xs text-muted-foreground">Image {i + 1}</Label>
                 <NumberField id={`${id}-${i + 1}`} value={depth} rule={DEPTH_RULE} className="h-8"
-                  onCommit={(v) => (v === null ? false : setDepth(i, v))} />
+                  onCommit={(v) => setDepth(i, v)} />
               </div>
             ))}
           </div>

@@ -11,12 +11,13 @@ import { NumberField } from "@/components/shared/NumberField";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
 import { INTERPOLATOR_LABEL } from "@/components/setup/InterpolatorSelect";
 import { INTERPOLATORS, type Interpolator } from "@/hooks/calibration/shared";
+import { useWaitingSheets } from "@/hooks/useWaitingSheets";
 import { useRunFacts } from "@/contexts/RunFactsContext";
 import { useSelfCalibrationJob } from "@/contexts/SelfCalibrationContext";
 import { errorMessage, fetchJson } from "@/lib/api";
 import type { NumberFieldRule } from "@/lib/numberField";
 import type { RunFacts, Sheet } from "@/lib/runFacts";
-import { pairKey, runStageText, sheetDegrees, sheetFound, sheetMm, sheetStateText, sheetWaits } from "@/lib/selfCalibration";
+import { pairKey, runStageText, sheetDegrees, sheetFound, sheetMm, sheetStateText } from "@/lib/selfCalibration";
 
 const IMAGE_COUNT = { kind: "integer", min: 1 } as const satisfies NumberFieldRule;
 /** Window sides offered, px. */
@@ -88,6 +89,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
   });
 
   const pair = model.kind === "ready" ? model.pair : null;
+  const { waits, error: sheetsError } = useWaitingSheets(sourceIdx, pair, runs);
   const sheetOf = (run: RunFacts): Sheet | null => (pair === null ? null : run.sheets[pairKey(pair)] ?? null);
   const find = (indices: number[]) => {
     if (pair === null || images === null || windowSize === null || interpolator === null) return;
@@ -104,7 +106,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
   }, [pair, saveSheets, sourceIdx]);
 
   const busy = running || pair === null;
-  const problem = saveError ?? jobError ?? factsError;
+  const problem = saveError ?? jobError ?? sheetsError ?? factsError;
   const copyable = readable.filter((run) => sheetFound(sheetOf(run)) && !ticked.has(run.index));
   const picturedRun = runs.find((run) => run.index === pictured) ?? null;
   const picturedSheet = picturedRun === null ? null : sheetOf(picturedRun);
@@ -184,6 +186,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
               const failed = run.error ?? jobRun?.error ?? null;
               // A run the job has finished can be decided while the others go on.
               const held = pair === null || stage !== null;
+              const waitsFor = waits.get(run.index);
               return (
                 <TableRow key={run.index}>
                   <TableCell>
@@ -200,7 +203,10 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                         {jobRun?.state === "running" && <Loader2 className="h-3 w-3 animate-spin" />}{stage}
                       </span>
                     ) : (
-                      <span className={sheetWaits(sheet) ? "text-amber-700" : ""}>{sheetStateText(sheet)}</span>
+                      <span className={waitsFor !== undefined ? "text-amber-700" : ""}>{sheetStateText(sheet)}</span>
+                    )}
+                    {stage === null && waitsFor !== undefined && (
+                      <span className="block text-xs text-amber-700">Waits: {waitsFor}</span>
                     )}
                     {stage === null && jobRun?.windowsTotal != null && (
                       <span className="block text-xs text-muted-foreground">
@@ -215,7 +221,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                     )}
                   </TableCell>
                   <TableCell className="text-right space-x-2 whitespace-nowrap">
-                    {sheetWaits(sheet) && (
+                    {waitsFor !== undefined && (
                       <>
                         {sheetFound(sheet) && (
                           <Button size="sm" variant="outline" disabled={held} onClick={() => void decide([run.index], "accept")}>Use anyway</Button>

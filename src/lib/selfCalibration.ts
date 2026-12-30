@@ -20,7 +20,7 @@ export interface SheetRun {
   /** Windows whose correlation was measured, of how many; null until it is done. */
   windowsMeasured: number | null;
   windowsTotal: number | null;
-  /** Why no sheet could be found, its saved one being "not settled"; null otherwise. */
+  /** Why no sheet could be found, its saved one being "not found"; null otherwise. */
   lost: string | null;
   figuresUnwritten: FiguresUnwritten;
 }
@@ -86,8 +86,15 @@ export function runStageText(run: SheetRun): string | null {
   return run.stage === null ? 'Starting…' : STAGES[run.stage] ?? `Working (${run.stage})`;
 }
 
-/** Whether a saved sheet needs the user's decision before the run converts. */
-export const sheetWaits = (sheet: Sheet | null): boolean => sheet?.state === 'not_settled' || sheet?.state === 'not_found';
+/** The reply of `/runs/facts/sheets`: `waits` is why the apply would leave a run out, else null. */
+export type SheetsReply =
+  | { success: false; error: string }
+  | { success: true; runs: { index: number; waits: string | null }[] };
+
+/** The runs that wait for a decision on their sheet, and why, by run index. */
+export function waitingRuns(reply: SheetsReply & { success: true }): Map<number, string> {
+  return new Map(reply.runs.flatMap((run) => (run.waits === null ? [] : [[run.index, run.waits] as const])));
+}
 
 /** Whether a run holds a measured or chosen sheet: its numbers mean something. */
 export const sheetFound = (sheet: Sheet | null): sheet is Sheet => sheet !== null && sheet.state !== 'not_found';
