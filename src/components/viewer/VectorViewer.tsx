@@ -748,12 +748,12 @@ export default function VectorViewer({ backendUrl = "/backend", config }: { back
                   {/* Merged options - only for calibrated, multi-camera, non-stereo */}
                   {availableDataSources.merged_instantaneous?.exists && cameraOptions.length > 1 && !isStereo && (
                     <SelectItem value="merged_instantaneous">
-                      Merged Instantaneous ({availableDataSources.merged_instantaneous.frame_count} frames)
+                      Merged Instantaneous ({availableDataSources.merged_instantaneous.frame_count} frames){outOfDateText(availableDataSources.merged_instantaneous.out_of_date) !== null && " (out of date)"}
                     </SelectItem>
                   )}
                   {availableDataSources.merged_ensemble?.exists && cameraOptions.length > 1 && !isStereo && (
                     <SelectItem value="merged_ensemble">
-                      Merged Ensemble (Mean)
+                      Merged Ensemble (Mean){outOfDateText(availableDataSources.merged_ensemble.out_of_date) !== null && " (out of date)"}
                     </SelectItem>
                   )}
                   {/* Mean Statistics removed - now accessible via Variable dropdown with mean: prefix */}
