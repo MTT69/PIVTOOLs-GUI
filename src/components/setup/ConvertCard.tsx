@@ -168,7 +168,7 @@ export default function ConvertCard({ config, updateConfig, type }: ConvertCardP
           {isStereo && rig !== null && (
             <>
               <p className="text-sm pb-2">Cameras {rig.pair[0]} and {rig.pair[1]}</p>
-              <InterpolatorSelect value={rig.interpolator} onValueChange={(v) => void saveInterpolator(v)} disabled={busy} />
+              <InterpolatorSelect title="How each camera's vectors are read between windows" value={rig.interpolator} onValueChange={(v) => void saveInterpolator(v)} disabled={busy} />
             </>
           )}
         </div>

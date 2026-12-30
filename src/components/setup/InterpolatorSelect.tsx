@@ -1,34 +1,32 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { INTERPOLATORS, type Interpolator } from "@/hooks/calibration/shared";
 
-/** The name shown for each of the settings file's `rig.interpolator` choices. */
-const LABEL: Record<Interpolator, string> = { linear: "Linear", cubic: "Cubic", lanczos: "Lanczos" };
+/** The name shown for each kernel. */
+export const INTERPOLATOR_LABEL: Record<Interpolator, string> = { cubic: "Cubic", lanczos3: "Lanczos-3", lanczos4: "Lanczos-4" };
 
-/**
- * Stereo 3C reconstruction resample kernel (`rig.interpolator`): how both cameras'
- * displacement fields are resampled onto the regular world grid. Blank until the settings
- * file loads.
- */
+/** Which kernel reads vectors or images between their points; `title` says which. Blank until its value loads. */
 export function InterpolatorSelect({
+  title,
   value,
   onValueChange,
   disabled,
 }: {
+  title: string;
   value: Interpolator | null;
   onValueChange: (v: Interpolator) => void;
   disabled?: boolean;
 }) {
   return (
     <div className="flex items-center gap-1.5">
-      <span className="text-xs text-muted-foreground whitespace-nowrap" title="Resample kernel for 3C reconstruction">
+      <span className="text-xs text-muted-foreground whitespace-nowrap" title={title}>
         Interpolation
       </span>
       <Select value={value ?? undefined} onValueChange={(v) => onValueChange(v as Interpolator)} disabled={disabled}>
-        <SelectTrigger className="w-[120px]">
+        <SelectTrigger className="w-[120px]" aria-label="Interpolation">
           <SelectValue placeholder="loading" />
         </SelectTrigger>
         <SelectContent>
-          {INTERPOLATORS.map((k) => <SelectItem key={k} value={k}>{LABEL[k]}</SelectItem>)}
+          {INTERPOLATORS.map((k) => <SelectItem key={k} value={k}>{INTERPOLATOR_LABEL[k]}</SelectItem>)}
         </SelectContent>
       </Select>
     </div>

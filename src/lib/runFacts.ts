@@ -18,6 +18,8 @@ export interface Sheet {
   state: SheetState;
   n_images: number | null;
   window_size: number | null;
+  /** The kernel that flattened the images; null at the board. */
+  interpolator: string | null;
   rms_px: number | null;
   iterations: number | null;
   copied_from: string | null;

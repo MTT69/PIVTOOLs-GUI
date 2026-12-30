@@ -1,5 +1,6 @@
 'use client';
 
+import type { Interpolator } from '@/hooks/calibration/shared';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage, fetchJson, postJson } from '@/lib/api';
 import { parseJobStart, POLL_INTERVAL_MS } from '@/lib/applyJob';
@@ -15,6 +16,7 @@ export interface FindSheetRequest {
   runs: readonly number[];
   n_images: number;
   window_size: number;
+  interpolator: Interpolator;
 }
 
 interface SelfCalibrationState {

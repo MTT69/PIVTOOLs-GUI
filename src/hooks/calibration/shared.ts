@@ -273,8 +273,8 @@ export const STAMPED_MODEL_TYPES: Record<CameraModelType, readonly string[]> = {
   pinhole: ['pinhole'],
 };
 
-/** The sidecar's `rig.interpolator` choices for a stereo rig's image remap. */
-export const INTERPOLATORS = ['linear', 'cubic', 'lanczos'] as const;
+/** PIV's own kernels, which calibration offers too: `rig.interpolator` for a stereo pair's vectors, and self-calibration's images. */
+export const INTERPOLATORS = ['cubic', 'lanczos3', 'lanczos4'] as const;
 export type Interpolator = (typeof INTERPOLATORS)[number];
 
 /** Raw `/calibration/model` or generate response; each tab maps it to its card shape. */

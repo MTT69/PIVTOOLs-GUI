@@ -9,6 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { NumberField } from "@/components/shared/NumberField";
 import { FiguresUnwrittenLines } from "@/components/setup/calibration/FiguresUnwrittenLines";
+import { INTERPOLATOR_LABEL } from "@/components/setup/InterpolatorSelect";
+import { INTERPOLATORS, type Interpolator } from "@/hooks/calibration/shared";
 import { useRunFacts } from "@/contexts/RunFactsContext";
 import { useSelfCalibrationJob } from "@/contexts/SelfCalibrationContext";
 import { errorMessage, fetchJson } from "@/lib/api";
@@ -65,10 +67,11 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
 
   const [images, setImages] = useState<number | null>(null);
   const [windowSize, setWindowSize] = useState<number | null>(null);
+  const [interpolator, setInterpolator] = useState<Interpolator | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   useEffect(() => {
-    fetchJson<{ n_images: number; window_size: number }>("/backend/self_calibration/defaults").then(
-      (d) => { setImages(d.n_images); setWindowSize(d.window_size); },
+    fetchJson<{ n_images: number; window_size: number; interpolator: Interpolator }>("/backend/self_calibration/defaults").then(
+      (d) => { setImages(d.n_images); setWindowSize(d.window_size); setInterpolator(d.interpolator); },
       (e) => setSaveError(errorMessage(e)),
     );
   }, []);
@@ -87,8 +90,8 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
   const pair = model.kind === "ready" ? model.pair : null;
   const sheetOf = (run: RunFacts): Sheet | null => (pair === null ? null : run.sheets[pairKey(pair)] ?? null);
   const find = (indices: number[]) => {
-    if (pair === null || images === null || windowSize === null) return;
-    void start({ source_path_idx: sourceIdx, camera_pair: pair, runs: indices, n_images: images, window_size: windowSize });
+    if (pair === null || images === null || windowSize === null || interpolator === null) return;
+    void start({ source_path_idx: sourceIdx, camera_pair: pair, runs: indices, n_images: images, window_size: windowSize, interpolator });
   };
   const decide = useCallback(async (indices: number[], action: "accept" | "at_board" | "copy", from?: number) => {
     if (pair === null) return;
@@ -102,7 +105,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
 
   const busy = running || pair === null;
   const problem = saveError ?? jobError ?? factsError;
-  const copyable = readable.filter((run) => sheetOf(run) !== null && !ticked.has(run.index));
+  const copyable = readable.filter((run) => sheetFound(sheetOf(run)) && !ticked.has(run.index));
   const picturedRun = runs.find((run) => run.index === pictured) ?? null;
   const picturedSheet = picturedRun === null ? null : sheetOf(picturedRun);
 
@@ -115,7 +118,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        <div className="grid md:grid-cols-3 gap-4">
+        <div className="grid md:grid-cols-4 gap-4">
           <div>
             <Label htmlFor="self-cal-source" className="text-sm font-medium">Stereo model</Label>
             {sources.length > 1 && (
@@ -145,6 +148,16 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                 {WINDOW_SIZES.map((side) => <SelectItem key={side} value={String(side)}>{side} × {side}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+          <div>
+            <Label htmlFor="self-cal-interpolator" className="text-sm font-medium">Interpolation</Label>
+            <Select value={interpolator ?? undefined} onValueChange={(v) => setInterpolator(v as Interpolator)}>
+              <SelectTrigger id="self-cal-interpolator"><SelectValue placeholder="Loading" /></SelectTrigger>
+              <SelectContent>
+                {INTERPOLATORS.map((k) => <SelectItem key={k} value={k}>{INTERPOLATOR_LABEL[k]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground mt-1">How the images are read between pixels. Cubic makes tilts about 5 % too large on small fields.</p>
           </div>
         </div>
 
@@ -224,7 +237,7 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
         </Table>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={busy || chosen.length === 0 || images === null || windowSize === null} onClick={() => find(chosen)}>
+          <Button disabled={busy || chosen.length === 0 || images === null || windowSize === null || interpolator === null} onClick={() => find(chosen)}>
             {running ? "Finding the sheet…" : `Find the sheet in ${chosen.length} ${chosen.length === 1 ? "run" : "runs"}`}
           </Button>
           <Button variant="outline" disabled={busy || chosen.length === 0} onClick={() => void decide(chosen, "at_board")}>

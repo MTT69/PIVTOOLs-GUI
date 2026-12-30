@@ -5,7 +5,7 @@ import { newlyEnded, pairKey, readSheetJob, runStageText, sheetDegrees, sheetFou
 const run = (index: number, state: string, more = {}) => ({ index, source: `C:\\r${index}`, label: `r${index}`, state, stage: null, sheet: null, error: null, ...more });
 const job = (...runs: object[]) => readSheetJob({ status: 'running', error: null, notes: [], runs });
 const sheet = (more: Partial<Sheet> = {}): Sheet => ({
-  z_mm: 0.6, tilt_x_rad: 0, tilt_y_rad: 0, state: 'settled', n_images: 20, window_size: 64, rms_px: 0.1, iterations: 2,
+  z_mm: 0.6, tilt_x_rad: 0, tilt_y_rad: 0, state: 'settled', n_images: 20, window_size: 64, interpolator: 'lanczos4', rms_px: 0.1, iterations: 2,
   copied_from: null, model_fingerprint: 'a', corner_shift_px: [[0, 0], [0, 0]], ...more,
 });
 
