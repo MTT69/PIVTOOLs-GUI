@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Sheet } from '@/lib/runFacts';
-import { newlyEnded, pairKey, readSheetJob, runStageText, sheetDegrees, sheetStateText, sheetWaits } from './selfCalibration';
+import { newlyEnded, pairKey, readSheetJob, runStageText, sheetDegrees, sheetFound, sheetStateText, sheetWaits } from './selfCalibration';
 
 const run = (index: number, state: string, more = {}) => ({ index, source: `C:\\r${index}`, label: `r${index}`, state, stage: null, sheet: null, error: null, ...more });
 const job = (...runs: object[]) => readSheetJob({ status: 'running', error: null, notes: [], runs });
@@ -41,7 +41,12 @@ describe('words', () => {
     expect(sheetStateText(sheet({ copied_from: 'D:\\data\\run 3\\' }))).toBe('Settled, from run 3');
     expect(sheetStateText(sheet({ state: 'at_board' }))).toBe('At the board');
   });
-  it('waits only for a sheet that did not settle', () => {
+  it('waits for a run where none was found, which has no numbers to show or use', () => {
+    const none = sheet({ state: 'not_found' });
+    expect([sheetWaits(none), sheetFound(none), sheetStateText(none)]).toEqual([true, false, 'No sheet found']);
+    expect([sheetFound(null), sheetFound(sheet({ state: 'not_settled' }))]).toEqual([false, true]);
+  });
+  it('waits for a sheet that did not settle', () => {
     expect([null, sheet(), sheet({ state: 'accepted' }), sheet({ state: 'not_settled' })].map(sheetWaits)).toEqual([false, false, false, true]);
   });
   it('keys a pair by its lower camera and shows tilts in degrees', () => {

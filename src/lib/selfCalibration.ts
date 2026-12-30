@@ -87,7 +87,10 @@ export function runStageText(run: SheetRun): string | null {
 }
 
 /** Whether a saved sheet needs the user's decision before the run converts. */
-export const sheetWaits = (sheet: Sheet | null): boolean => sheet?.state === 'not_settled';
+export const sheetWaits = (sheet: Sheet | null): boolean => sheet?.state === 'not_settled' || sheet?.state === 'not_found';
+
+/** Whether a run holds a measured or chosen sheet: its numbers mean something. */
+export const sheetFound = (sheet: Sheet | null): sheet is Sheet => sheet !== null && sheet.state !== 'not_found';
 
 /** A saved sheet's state in words; a run with none is converted on the board plane. */
 export function sheetStateText(sheet: Sheet | null): string {
@@ -96,6 +99,7 @@ export function sheetStateText(sheet: Sheet | null): string {
   switch (sheet.state) {
     case 'settled': return `Settled${from}`;
     case 'not_settled': return `Not settled${from}`;
+    case 'not_found': return `No sheet found${from}`;
     case 'accepted': return `Accepted${from}`;
     case 'at_board': return `At the board${from}`;
   }

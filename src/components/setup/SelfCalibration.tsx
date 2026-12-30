@@ -14,7 +14,7 @@ import { useSelfCalibrationJob } from "@/contexts/SelfCalibrationContext";
 import { errorMessage, fetchJson } from "@/lib/api";
 import type { NumberFieldRule } from "@/lib/numberField";
 import type { RunFacts, Sheet } from "@/lib/runFacts";
-import { pairKey, runStageText, sheetDegrees, sheetMm, sheetStateText, sheetWaits } from "@/lib/selfCalibration";
+import { pairKey, runStageText, sheetDegrees, sheetFound, sheetMm, sheetStateText, sheetWaits } from "@/lib/selfCalibration";
 
 const IMAGE_COUNT = { kind: "integer", min: 1 } as const satisfies NumberFieldRule;
 /** Window sides offered, px. */
@@ -178,9 +178,9 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                       checked={ticked.has(run.index) && run.error === null} onChange={() => toggle(run.index)} />
                   </TableCell>
                   <TableCell title={run.source}>{run.label}</TableCell>
-                  <TableCell className="text-right tabular-nums">{sheet === null ? "" : sheetMm(sheet.z_mm)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{sheet === null ? "" : sheetDegrees(sheet.tilt_x_rad)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{sheet === null ? "" : sheetDegrees(sheet.tilt_y_rad)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{!sheetFound(sheet) ? "" : sheetMm(sheet.z_mm)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{!sheetFound(sheet) ? "" : sheetDegrees(sheet.tilt_x_rad)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{!sheetFound(sheet) ? "" : sheetDegrees(sheet.tilt_y_rad)}</TableCell>
                   <TableCell>
                     {stage !== null ? (
                       <span className="flex items-center gap-1 text-muted-foreground">
@@ -204,7 +204,9 @@ export default function SelfCalibration({ config }: SelfCalibrationProps) {
                   <TableCell className="text-right space-x-2 whitespace-nowrap">
                     {sheetWaits(sheet) && (
                       <>
-                        <Button size="sm" variant="outline" disabled={held} onClick={() => void decide([run.index], "accept")}>Use anyway</Button>
+                        {sheetFound(sheet) && (
+                          <Button size="sm" variant="outline" disabled={held} onClick={() => void decide([run.index], "accept")}>Use anyway</Button>
+                        )}
                         <Button size="sm" variant="outline" disabled={busy} onClick={() => find([run.index])}>Retry</Button>
                       </>
                     )}

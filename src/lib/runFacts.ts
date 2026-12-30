@@ -8,7 +8,7 @@ import type { NumberFieldRule } from '@/lib/numberField';
 /** Where a run's time step comes from: its own recording, or typed by the user. */
 export type TimeStepOrigin = 'recording' | 'typed';
 
-export type SheetState = 'settled' | 'not_settled' | 'accepted' | 'at_board';
+export type SheetState = 'settled' | 'not_settled' | 'not_found' | 'accepted' | 'at_board';
 
 /** One camera pair's light sheet, relative to the calibration board's plane. */
 export interface Sheet {
